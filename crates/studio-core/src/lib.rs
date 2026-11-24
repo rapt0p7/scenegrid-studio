@@ -55,7 +55,10 @@ mod tests {
         assert_eq!(status.version, env!("CARGO_PKG_VERSION"));
         assert_eq!(status.refresh_count, 0);
         assert_eq!(status.scenegrid.status, CompatibilityStatus::Unverified);
-        assert_eq!(status.scenegrid.status.label(), "Unverified (not implemented)");
+        assert_eq!(
+            status.scenegrid.status.label(),
+            "Unverified (not implemented)"
+        );
     }
 
     #[test]
