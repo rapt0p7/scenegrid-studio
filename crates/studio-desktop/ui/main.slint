@@ -1,0 +1,175 @@
+import { Button, Palette } from "std-widgets.slint";
+
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <brush> bg: dark ? #12151a : #f4f6f9;
+    out property <brush> surface: dark ? #1b2028 : #ffffff;
+    out property <brush> surface-border: dark ? #2b323d : #dce2ea;
+    out property <brush> text-primary: dark ? #edf1f7 : #161b22;
+    out property <brush> text-secondary: dark ? #9aa5b4 : #525f70;
+    out property <brush> accent: dark ? #2dd4bf : #0f766e;
+    out property <brush> accent-soft: dark ? #133532 : #e6f6f4;
+}
+
+export global AppState {
+    in property <string> app-name: "SceneGrid Studio";
+    in property <string> app-version: "0.1.0";
+    in property <string> tagline: "";
+    in property <string> phase-summary: "";
+    in property <string> scenegrid-status: "";
+    in property <string> scenegrid-summary: "";
+    in property <string> mcp-summary: "";
+    in property <int> refresh-count: 0;
+}
+
+export global AppActions {
+    callback refresh-status();
+}
+
+component InfoCard inherits Rectangle {
+    in property <string> heading;
+    in property <string> badge;
+    in property <string> body;
+
+    background: Theme.surface;
+    border-color: Theme.surface-border;
+    border-width: 1px;
+    border-radius: 8px;
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 6px;
+
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                text: root.heading;
+                color: Theme.text-primary;
+                font-size: 13px;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if root.badge != "" : Rectangle {
+                background: Theme.accent-soft;
+                border-radius: 4px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    padding-top: 2px;
+                    padding-bottom: 2px;
+                    Text {
+                        text: root.badge;
+                        color: Theme.accent;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: root.body;
+            color: Theme.text-secondary;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: AppState.app-name;
+    preferred-width: 720px;
+    preferred-height: 460px;
+    min-width: 560px;
+    min-height: 380px;
+    background: Theme.bg;
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 16px;
+
+        VerticalLayout {
+            spacing: 4px;
+
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    text: AppState.app-name;
+                    color: Theme.text-primary;
+                    font-size: 22px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Rectangle {
+                    background: Theme.accent-soft;
+                    border-radius: 4px;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 3px;
+                        padding-bottom: 3px;
+                        Text {
+                            text: "v\{AppState.app-version}";
+                            color: Theme.accent;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+            }
+
+            Text {
+                text: AppState.tagline;
+                color: Theme.text-secondary;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+        }
+
+        VerticalLayout {
+            spacing: 10px;
+            vertical-stretch: 1;
+
+            InfoCard {
+                heading: "Foundation Scope";
+                badge: "Placeholder Shell";
+                body: AppState.phase-summary;
+            }
+
+            InfoCard {
+                heading: "SceneGrid Boundary";
+                badge: AppState.scenegrid-status;
+                body: AppState.scenegrid-summary;
+            }
+
+            InfoCard {
+                heading: "MCP & Shared Core";
+                badge: "UI-Independent";
+                body: AppState.mcp-summary;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+            Text {
+                text: "Core status checks: \{AppState.refresh-count}";
+                color: Theme.text-secondary;
+                font-size: 12px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            Button {
+                text: "Refresh Status";
+                clicked => {
+                    AppActions.refresh-status();
+                }
+            }
+        }
+    }
+}

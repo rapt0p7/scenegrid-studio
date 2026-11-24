@@ -1,0 +1,13 @@
+[package]
+name = "scenegrid-studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Slint desktop shell for SceneGrid Studio"
+
+[dependencies]
+slint = "1.19"
+studio-core = { path = "../studio-core" }
+
+[build-dependencies]
+slint-build = "1.19"
