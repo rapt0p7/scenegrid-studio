@@ -1,0 +1,11 @@
+provider: gemini
+model: gemini-3.5-flash-lite
+embedder: gemini
+reasoning: auto
+distill:
+  commands:
+    enabled: true
+hooks:
+  read_skeleton: true
+  search_digest: true
+  read_reread: true
