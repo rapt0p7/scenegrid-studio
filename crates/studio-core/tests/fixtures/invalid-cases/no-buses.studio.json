@@ -1,0 +1,14 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "invalid-no-buses"
+  },
+  "buses": {},
+  "sounds": {},
+  "banks": {},
+  "snapshots": {},
+  "events": {},
+  "assets": {}
+}

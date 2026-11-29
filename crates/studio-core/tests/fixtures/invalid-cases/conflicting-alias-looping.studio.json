@@ -1,0 +1,49 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "invalid-conflicting-alias-looping"
+  },
+  "export_settings": {
+    "emit_cli_handoff": true
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    }
+  },
+  "sounds": {
+    "loop_a": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "shared_stem",
+      "cli_alias": {
+        "chunk_is_looping": true
+      }
+    },
+    "oneshot_b": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "shared_stem",
+      "cli_alias": {
+        "chunk_is_looping": false
+      }
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": ["loop_a", "oneshot_b"]
+    }
+  },
+  "snapshots": {},
+  "events": {},
+  "assets": {
+    "shared_stem": {
+      "stem": "shared_stem",
+      "duration_sec": 2.0,
+      "channels": 1,
+      "sample_rate": 48000
+    }
+  }
+}

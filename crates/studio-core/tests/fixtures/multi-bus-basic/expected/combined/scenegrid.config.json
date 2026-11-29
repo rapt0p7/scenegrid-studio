@@ -1,0 +1,88 @@
+{
+  "manifest": {
+    "ambient_loop": {
+      "url": "assets/ambient_loop.wav",
+      "priority": "high"
+    },
+    "click_sfx": {
+      "url": "assets/click_sfx.wav",
+      "priority": "low"
+    }
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    },
+    "sfx": {
+      "gain": 0.85,
+      "sends": {
+        "master": 0.5
+      }
+    }
+  },
+  "snapshots": {
+    "quiet": {
+      "buses": {
+        "master": {
+          "gain": 0.5
+        },
+        "sfx": {
+          "gain": 0.25
+        }
+      }
+    }
+  },
+  "soundMap": {
+    "ambient_loop": {
+      "busId": "master",
+      "isLoop": true
+    },
+    "click_sfx": {
+      "busId": "sfx",
+      "variation": {
+        "pitchVar": 0.05,
+        "volumeVar": 0.1
+      },
+      "voice": {
+        "priority": 10.0,
+        "virtualization": "kill"
+      }
+    }
+  },
+  "events": {
+    "ui_click": {
+      "actions": [
+        {
+          "type": "play",
+          "target": "click_sfx"
+        },
+        {
+          "type": "stop",
+          "target": "ambient_loop",
+          "options": {
+            "allowTail": true,
+            "fadeOut": 250.0
+          }
+        }
+      ]
+    }
+  },
+  "banks": {
+    "music": {
+      "sounds": [
+        "ambient_loop"
+      ]
+    },
+    "sfx": {
+      "sounds": [
+        "click_sfx"
+      ]
+    }
+  },
+  "precalculatedSizes": {
+    "ambient_loop": 2.9296875,
+    "click_sfx": 0.0457763671875
+  },
+  "ramQuotaMb": 32.0,
+  "globalVoiceLimit": 16
+}

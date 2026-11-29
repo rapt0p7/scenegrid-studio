@@ -1,0 +1,8 @@
+{
+  "ambient_loop": {
+    "file": "ambient_loop",
+    "priority": "high",
+    "isLooping": true
+  },
+  "click_sfx": "click_sfx"
+}

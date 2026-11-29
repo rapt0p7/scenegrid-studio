@@ -1,0 +1,10 @@
+{
+  "ambient_loop": {
+    "url": "assets/ambient_loop.wav",
+    "priority": "high"
+  },
+  "click_sfx": {
+    "url": "assets/click_sfx.wav",
+    "priority": "low"
+  }
+}

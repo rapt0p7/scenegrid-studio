@@ -1,0 +1,30 @@
+{
+  "manifest": {
+    "ping": {
+      "url": "assets/ping.wav",
+      "priority": "low"
+    }
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    }
+  },
+  "snapshots": {},
+  "soundMap": {
+    "ping": {
+      "busId": "master"
+    }
+  },
+  "events": {},
+  "banks": {
+    "core": {
+      "sounds": [
+        "ping"
+      ]
+    }
+  },
+  "precalculatedSizes": {
+    "ping": 0.18310546875
+  }
+}

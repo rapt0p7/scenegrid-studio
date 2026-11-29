@@ -63,6 +63,8 @@ openwiki/.run.json
 openwiki/.page-manifest.json
 .vitest/
 
+node_modules
+
 .repowise/*
 !.repowise/config.yaml
 

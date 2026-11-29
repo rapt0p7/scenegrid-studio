@@ -1,0 +1,116 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "multi-bus-basic",
+    "project_paths": {
+      "source_wav_dir": "raw-assets",
+      "export_output_dir": "dist/audio"
+    }
+  },
+  "export_settings": {
+    "packaging_mode": "combined_json",
+    "asset_base_url": "assets",
+    "emit_bank_id": false,
+    "emit_cli_handoff": true,
+    "ram_quota_mb": 32.0,
+    "global_voice_limit": 16
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    },
+    "sfx": {
+      "gain": 0.85,
+      "sends": {
+        "master": 0.5
+      }
+    }
+  },
+  "sounds": {
+    "ambient_loop": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "ambient_loop",
+      "manifest_priority": "high",
+      "is_loop": true,
+      "cli_alias": {
+        "chunk_is_looping": true,
+        "force_structured": false
+      }
+    },
+    "click_sfx": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "click_sfx",
+      "manifest_priority": "low",
+      "variation": {
+        "pitch_var": 0.05,
+        "volume_var": 0.1
+      },
+      "voice": {
+        "priority": 10.0,
+        "virtualization": "kill"
+      }
+    }
+  },
+  "banks": {
+    "music": {
+      "sounds": [
+        "ambient_loop"
+      ]
+    },
+    "sfx": {
+      "sounds": [
+        "click_sfx"
+      ]
+    }
+  },
+  "snapshots": {
+    "quiet": {
+      "buses": {
+        "master": {
+          "gain": 0.5
+        },
+        "sfx": {
+          "gain": 0.25
+        }
+      }
+    }
+  },
+  "events": {
+    "ui_click": {
+      "actions": [
+        {
+          "type": "play",
+          "target": "click_sfx"
+        },
+        {
+          "type": "stop",
+          "target": "ambient_loop",
+          "options": {
+            "allow_tail": true,
+            "fade_out": 250.0
+          }
+        }
+      ]
+    }
+  },
+  "assets": {
+    "ambient_loop": {
+      "stem": "ambient_loop",
+      "duration_sec": 8.0,
+      "channels": 2,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/ambient_loop.wav"
+    },
+    "click_sfx": {
+      "stem": "click_sfx",
+      "duration_sec": 0.25,
+      "channels": 1,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/click_sfx.wav"
+    }
+  }
+}

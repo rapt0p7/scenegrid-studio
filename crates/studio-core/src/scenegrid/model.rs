@@ -1,0 +1,357 @@
+//! Canonical Milestone 1 Rust project domain model for SceneGrid Studio.
+//!
+//! All dictionaries use `BTreeMap` so serialization and exports are completely deterministic.
+//! Studio-only metadata lives on `ProjectMetadata` and `ExportSettings` and is never emitted in
+//! exported SceneGrid runtime payloads.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+/// Current SceneGrid Studio project file format version.
+pub const STUDIO_PROJECT_FORMAT_VERSION: &str = "1.0.0";
+/// Target `@scene-grid/engine` and `@scene-grid/cli` version audited for Milestone 1.
+pub const PINNED_SCENEGRID_ENGINE_VERSION: &str = "0.3.0";
+/// Exact `rapt0p7/scenegrid-console` commit SHA pinned by `docs/SCENEGRID-COMPATIBILITY.md`.
+pub const PINNED_SCENEGRID_COMMIT_SHA: &str = "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5";
+/// Default relative URL base directory for exported WAV assets.
+pub const DEFAULT_ASSET_BASE_URL: &str = "assets";
+/// Default RAM quota used when `ram_quota_mb` is omitted, matching `RamQuotaRule.ts`.
+pub const DEFAULT_RAM_QUOTA_MB: f64 = 50.0;
+/// Individual asset MiB threshold above which a streaming recommendation warning is emitted.
+pub const LARGE_ASSET_WARNING_MB: f64 = 15.0;
+
+fn default_asset_base_url() -> String {
+    DEFAULT_ASSET_BASE_URL.to_string()
+}
+
+/// User-selectable export packaging mode generated from one normalized project model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportPackagingMode {
+    /// Single `scenegrid.config.json` matching `IAudioEngineConfig`.
+    #[default]
+    CombinedJson,
+    /// Separate per-domain JSON files (`buses.json`, `snapshots.json`, `sound-map.json`, etc.).
+    SplitJson,
+    /// ES/TypeScript modules and `index.ts` barrel matching `examples/audio-config/`.
+    EsTypeScriptBarrel,
+}
+
+/// Optional filesystem paths stored in the Studio project file only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectPaths {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_wav_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_output_dir: Option<String>,
+}
+
+/// Studio-only compatibility and project metadata; never emitted to SceneGrid payloads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectMetadata {
+    pub studio_format_version: String,
+    pub target_console_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_console_commit: Option<String>,
+    pub project_name: String,
+    #[serde(default)]
+    pub project_paths: ProjectPaths,
+}
+
+impl ProjectMetadata {
+    /// Creates metadata pinned to the verified Milestone 1 Console contract.
+    pub fn new(project_name: impl Into<String>) -> Self {
+        Self {
+            studio_format_version: STUDIO_PROJECT_FORMAT_VERSION.to_string(),
+            target_console_version: PINNED_SCENEGRID_ENGINE_VERSION.to_string(),
+            target_console_commit: Some(PINNED_SCENEGRID_COMMIT_SHA.to_string()),
+            project_name: project_name.into(),
+            project_paths: ProjectPaths::default(),
+        }
+    }
+}
+
+/// Export configuration options persisted with the Studio project.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportSettings {
+    #[serde(default)]
+    pub packaging_mode: ExportPackagingMode,
+    #[serde(default = "default_asset_base_url")]
+    pub asset_base_url: String,
+    /// Whether to emit optional `id` inside bank entries; omitted by default since map key is authoritative.
+    #[serde(default)]
+    pub emit_bank_id: bool,
+    /// Whether to generate `@scene-grid/cli` hand-off outputs (`raw-assets/` plan and `aliases.json`).
+    #[serde(default)]
+    pub emit_cli_handoff: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ram_quota_mb: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_voice_limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+}
+
+impl Default for ExportSettings {
+    fn default() -> Self {
+        Self {
+            packaging_mode: ExportPackagingMode::CombinedJson,
+            asset_base_url: default_asset_base_url(),
+            emit_bank_id: false,
+            emit_cli_handoff: false,
+            ram_quota_mb: None,
+            global_voice_limit: None,
+            seed: None,
+        }
+    }
+}
+
+/// Milestone 1 bus definition (`IBus` subset: explicit numeric `gain` and optional acyclic `sends`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BusConfig {
+    /// Explicit numeric gain. Stored as `Option<f64>` so preflight catches missing gains structurally.
+    #[serde(default)]
+    pub gain: Option<f64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sends: BTreeMap<String, f64>,
+}
+
+impl BusConfig {
+    /// Creates a Milestone 1 bus with explicit gain and no sends.
+    pub fn new(gain: f64) -> Self {
+        Self {
+            gain: Some(gain),
+            sends: BTreeMap::new(),
+        }
+    }
+}
+
+/// Discriminator used by preflight to enforce Milestone 1 leaf-only sound scope.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SoundKind {
+    #[default]
+    Leaf,
+    Container,
+    Layered,
+    SmartLoop,
+    Switch,
+    Scatterer,
+}
+
+/// Asset manifest loading & RAM-quota priority (separate from `VoiceConfig.priority`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ManifestPriority {
+    #[default]
+    Low,
+    High,
+}
+
+/// Voice stealing behavior on polyphony exhaustion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VoiceVirtualization {
+    Kill,
+    Virtualize,
+}
+
+/// Optional playback randomization on a leaf sound (`IVariationConfig`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct VariationConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch_var: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_var: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub random_offset: Option<f64>,
+}
+
+/// Optional voice priority and virtualization settings (`IVoiceConfig`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct VoiceConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtualization: Option<VoiceVirtualization>,
+}
+
+/// Optional `@scene-grid/cli` alias hand-off hints for a sound.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CliAliasMetadata {
+    /// Emitted as `"isLooping": true` in structured `aliases.json` entries for chunk-routed loops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunk_is_looping: Option<bool>,
+    /// Forces structured `{ "file": ... }` output even when shorthand would otherwise suffice.
+    #[serde(default)]
+    pub force_structured: bool,
+}
+
+/// Leaf sound definition targeting a single canonical `SoundId` and WAV stem.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SoundConfig {
+    #[serde(default)]
+    pub kind: SoundKind,
+    pub bus_id: String,
+    /// Single-dot WAV filename stem (`<asset_stem>.wav`), key into `StudioProject.assets`.
+    pub asset_stem: String,
+    #[serde(default)]
+    pub manifest_priority: ManifestPriority,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_loop: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variation: Option<VariationConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<VoiceConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_alias: Option<CliAliasMetadata>,
+}
+
+impl SoundConfig {
+    /// Creates a Milestone 1 leaf sound referencing an existing bus and WAV asset stem.
+    pub fn leaf(bus_id: impl Into<String>, asset_stem: impl Into<String>) -> Self {
+        Self {
+            kind: SoundKind::Leaf,
+            bus_id: bus_id.into(),
+            asset_stem: asset_stem.into(),
+            manifest_priority: ManifestPriority::Low,
+            is_loop: None,
+            variation: None,
+            voice: None,
+            cli_alias: None,
+        }
+    }
+}
+
+/// Named sound bank (`IBankConfig`). Map key is authoritative; optional `id` must match key if set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BankConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub sounds: Vec<String>,
+}
+
+impl BankConfig {
+    /// Creates a bank containing the given list of canonical `SoundId`s.
+    pub fn new(sounds: Vec<String>) -> Self {
+        Self { id: None, sounds }
+    }
+}
+
+/// Simple bus-gain override inside a Milestone 1 snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SnapshotBusConfig {
+    #[serde(default)]
+    pub gain: Option<f64>,
+}
+
+impl SnapshotBusConfig {
+    /// Creates a snapshot bus gain entry.
+    pub fn new(gain: f64) -> Self {
+        Self { gain: Some(gain) }
+    }
+}
+
+/// Milestone 1 mixer snapshot containing bus-gain overrides only.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SnapshotConfig {
+    #[serde(default)]
+    pub buses: BTreeMap<String, SnapshotBusConfig>,
+}
+
+/// Optional stop action parameters (`IStopOptions`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StopOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_tail: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_out: Option<f64>,
+}
+
+/// Minimal Milestone 1 event actions (`play` and `stop`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EventAction {
+    Play {
+        target: String,
+    },
+    Stop {
+        target: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        options: Option<StopOptions>,
+    },
+}
+
+/// Milestone 1 event definition (`IEventConfig`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct EventConfig {
+    #[serde(default)]
+    pub actions: Vec<EventAction>,
+}
+
+/// Authored WAV asset metadata used for asset planning and PCM MiB calculation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WavAssetSpec {
+    pub stem: String,
+    pub duration_sec: f64,
+    pub channels: u16,
+    pub sample_rate: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
+}
+
+impl WavAssetSpec {
+    /// Creates WAV metadata for an asset stem.
+    pub fn new(
+        stem: impl Into<String>,
+        duration_sec: f64,
+        channels: u16,
+        sample_rate: u32,
+    ) -> Self {
+        Self {
+            stem: stem.into(),
+            duration_sec,
+            channels,
+            sample_rate,
+            source_path: None,
+        }
+    }
+}
+
+/// Root Milestone 1 SceneGrid Studio project aggregate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StudioProject {
+    pub metadata: ProjectMetadata,
+    #[serde(default)]
+    pub export_settings: ExportSettings,
+    #[serde(default)]
+    pub buses: BTreeMap<String, BusConfig>,
+    #[serde(default)]
+    pub sounds: BTreeMap<String, SoundConfig>,
+    #[serde(default)]
+    pub banks: BTreeMap<String, BankConfig>,
+    #[serde(default)]
+    pub snapshots: BTreeMap<String, SnapshotConfig>,
+    #[serde(default)]
+    pub events: BTreeMap<String, EventConfig>,
+    #[serde(default)]
+    pub assets: BTreeMap<String, WavAssetSpec>,
+}
+
+impl StudioProject {
+    /// Creates an empty Milestone 1 Studio project with pinned Console metadata.
+    pub fn new(project_name: impl Into<String>) -> Self {
+        Self {
+            metadata: ProjectMetadata::new(project_name),
+            export_settings: ExportSettings::default(),
+            buses: BTreeMap::new(),
+            sounds: BTreeMap::new(),
+            banks: BTreeMap::new(),
+            snapshots: BTreeMap::new(),
+            events: BTreeMap::new(),
+            assets: BTreeMap::new(),
+        }
+    }
+}

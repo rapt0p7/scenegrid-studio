@@ -1,11 +1,14 @@
 //! Boundary crate for future Model Context Protocol (MCP) integration.
 //!
-//! No MCP server, protocol framing, or network transport is implemented in this foundation
-//! phase. This crate depends only on `studio-core` (never on Slint or `scenegrid-studio`) so
-//! future MCP tool handlers will invoke the exact same application operations as the desktop UI.
+//! No MCP server, protocol framing, or network transport is implemented in this phase.
+//! This crate depends only on `studio-core` (never on Slint or `scenegrid-studio`) so
+//! future MCP tool handlers invoke the exact same application operations as the desktop UI.
 
 use studio_core::StudioCore;
-use studio_core::operations::ApplicationStatus;
+use studio_core::operations::{ApplicationStatus, OperationError};
+use studio_core::scenegrid::export::{ExportBundle, WavAssetPlan};
+use studio_core::scenegrid::model::{ExportPackagingMode, StudioProject};
+use studio_core::scenegrid::validation::ValidationReport;
 
 /// Adapter boundary through which future MCP tool handlers will call `StudioCore`.
 pub struct McpAdapter<'a> {
@@ -28,6 +31,44 @@ impl<'a> McpAdapter<'a> {
         self.core.refresh_status()
     }
 
+    /// Creates a new active Studio project via `StudioCore`.
+    pub fn create_project(&mut self, project_name: impl Into<String>) -> &StudioProject {
+        self.core.create_project(project_name)
+    }
+
+    /// Opens a Studio project from JSON via `StudioCore`.
+    pub fn open_project_from_str(&mut self, json: &str) -> Result<&StudioProject, OperationError> {
+        self.core.open_project_from_str(json)
+    }
+
+    /// Saves the active Studio project JSON via `StudioCore`.
+    pub fn save_project_to_string(&self) -> Result<String, OperationError> {
+        self.core.save_project_to_string()
+    }
+
+    /// Sets the export packaging mode via `StudioCore`.
+    pub fn set_export_packaging_mode(
+        &mut self,
+        mode: ExportPackagingMode,
+    ) -> Result<(), OperationError> {
+        self.core.set_export_packaging_mode(mode)
+    }
+
+    /// Runs Milestone 1 preflight validation via `StudioCore`.
+    pub fn preflight_validate(&self) -> Result<ValidationReport, OperationError> {
+        self.core.preflight_validate()
+    }
+
+    /// Plans deterministic WAV assets via `StudioCore`.
+    pub fn plan_wav_assets(&self) -> Result<WavAssetPlan, OperationError> {
+        self.core.plan_wav_assets()
+    }
+
+    /// Exports the active project via `StudioCore`.
+    pub fn export_project(&self) -> Result<ExportBundle, OperationError> {
+        self.core.export_project()
+    }
+
     /// Reports the current MCP transport state.
     pub const fn transport_status() -> &'static str {
         "Not implemented (adapter boundary only)"
@@ -37,6 +78,7 @@ impl<'a> McpAdapter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use studio_core::scenegrid::model::{BankConfig, BusConfig, SoundConfig, WavAssetSpec};
 
     #[test]
     fn mcp_adapter_delegates_to_same_core_operations() {
@@ -56,5 +98,31 @@ mod tests {
             McpAdapter::transport_status(),
             "Not implemented (adapter boundary only)"
         );
+    }
+
+    #[test]
+    fn mcp_adapter_delegates_project_validation_and_export() {
+        let mut core = StudioCore::new();
+        core.create_project("mcp-roundtrip");
+        core.add_bus("master", BusConfig::new(1.0)).unwrap();
+        core.add_wav_asset(WavAssetSpec::new("ping", 1.0, 1, 48_000))
+            .unwrap();
+        core.add_sound("ping", SoundConfig::leaf("master", "ping"))
+            .unwrap();
+        core.add_bank("core", BankConfig::new(vec!["ping".to_string()]))
+            .unwrap();
+
+        let direct_export = core.export_project().unwrap();
+
+        let adapter = McpAdapter::new(&mut core);
+        let report = adapter.preflight_validate().unwrap();
+        assert!(report.is_valid());
+
+        let plan = adapter.plan_wav_assets().unwrap();
+        assert_eq!(plan.assets.len(), 1);
+        assert_eq!(plan.assets[0].relative_path, "assets/ping.wav");
+
+        let mcp_export = adapter.export_project().unwrap();
+        assert_eq!(mcp_export, direct_export);
     }
 }

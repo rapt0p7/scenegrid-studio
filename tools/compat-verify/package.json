@@ -1,0 +1,13 @@
+{
+  "name": "scenegrid-studio-compat-verify",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "External SceneGrid Console schema and ConsistencyChecker verification harness for SceneGrid Studio Milestone 1 fixtures",
+  "scripts": {
+    "verify": "node verify.mjs"
+  },
+  "dependencies": {
+    "ajv": "^8.17.1"
+  }
+}

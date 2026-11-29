@@ -1,0 +1,889 @@
+//! Pure-Rust Milestone 1 preflight validator with typed structured diagnostics.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use super::model::{
+    DEFAULT_RAM_QUOTA_MB, EventAction, LARGE_ASSET_WARNING_MB, ManifestPriority, SoundKind,
+    StudioProject,
+};
+use super::pcm;
+
+/// Severity level for a preflight validation finding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiagnosticSeverity {
+    Error,
+    Warning,
+}
+
+/// Configuration domain owning the diagnosed field or relationship.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntityType {
+    Project,
+    Bus,
+    Sound,
+    Bank,
+    Snapshot,
+    Event,
+    Asset,
+    Alias,
+}
+
+/// Machine-readable diagnostic codes for Milestone 1 preflight checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticCode {
+    EmptyIdentifier,
+    NoBusesDefined,
+    MissingBusGain,
+    InvalidBusGain,
+    SelfBusSend,
+    UnknownBusReference,
+    InvalidSendGain,
+    CyclicBusSend,
+    DeferredFeatureUnsupported,
+    InvalidSoundOption,
+    InvalidAssetStem,
+    MissingAssetSpec,
+    MismatchedAssetStem,
+    InvalidWavMetadata,
+    NoBanksDefined,
+    EmptyBank,
+    BankIdMismatch,
+    UnknownBankReference,
+    UnknownSoundReference,
+    DuplicateSoundInBank,
+    SoundMissingFromBanks,
+    SoundInMultipleBanks,
+    MissingSnapshotBusGain,
+    InvalidSnapshotBusGain,
+    InvalidEventActionOption,
+    InvalidExportSetting,
+    LargeAssetWarning,
+    RamQuotaBreach,
+    ConflictingAliasLooping,
+}
+
+/// Structured diagnostic returned by preflight validation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diagnostic {
+    pub severity: DiagnosticSeverity,
+    pub code: DiagnosticCode,
+    pub entity_type: EntityType,
+    pub entity_id: String,
+    pub field_path: String,
+    pub message: String,
+}
+
+/// Full preflight validation report.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ValidationReport {
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl ValidationReport {
+    /// Returns `true` when zero error-severity diagnostics are present (warnings allowed).
+    pub fn is_valid(&self) -> bool {
+        !self
+            .diagnostics
+            .iter()
+            .any(|diag| diag.severity == DiagnosticSeverity::Error)
+    }
+
+    /// Iterates over error diagnostics only.
+    pub fn errors(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.diagnostics
+            .iter()
+            .filter(|diag| diag.severity == DiagnosticSeverity::Error)
+    }
+
+    /// Iterates over warning diagnostics only.
+    pub fn warnings(&self) -> impl Iterator<Item = &Diagnostic> {
+        self.diagnostics
+            .iter()
+            .filter(|diag| diag.severity == DiagnosticSeverity::Warning)
+    }
+
+    /// Returns `true` if any diagnostic matches `code`.
+    pub fn has_code(&self, code: DiagnosticCode) -> bool {
+        self.diagnostics.iter().any(|diag| diag.code == code)
+    }
+
+    /// Returns `true` if any diagnostic matches `code` and `entity_type`.
+    pub fn has_code_for_entity(&self, code: DiagnosticCode, entity_type: EntityType) -> bool {
+        self.diagnostics
+            .iter()
+            .any(|diag| diag.code == code && diag.entity_type == entity_type)
+    }
+
+    fn push_error(
+        &mut self,
+        code: DiagnosticCode,
+        entity_type: EntityType,
+        entity_id: impl Into<String>,
+        field_path: impl Into<String>,
+        message: impl Into<String>,
+    ) {
+        self.diagnostics.push(Diagnostic {
+            severity: DiagnosticSeverity::Error,
+            code,
+            entity_type,
+            entity_id: entity_id.into(),
+            field_path: field_path.into(),
+            message: message.into(),
+        });
+    }
+
+    fn push_warning(
+        &mut self,
+        code: DiagnosticCode,
+        entity_type: EntityType,
+        entity_id: impl Into<String>,
+        field_path: impl Into<String>,
+        message: impl Into<String>,
+    ) {
+        self.diagnostics.push(Diagnostic {
+            severity: DiagnosticSeverity::Warning,
+            code,
+            entity_type,
+            entity_id: entity_id.into(),
+            field_path: field_path.into(),
+            message: message.into(),
+        });
+    }
+}
+
+/// Validates a `StudioProject` against Milestone 1 SceneGrid Console compatibility rules.
+pub fn validate_project(project: &StudioProject) -> ValidationReport {
+    let mut report = ValidationReport::default();
+
+    validate_export_settings(project, &mut report);
+    validate_buses(project, &mut report);
+    validate_assets(project, &mut report);
+    validate_sounds(project, &mut report);
+    validate_banks(project, &mut report);
+    validate_snapshots(project, &mut report);
+    validate_events(project, &mut report);
+    validate_ram_quota(project, &mut report);
+    validate_alias_looping(project, &mut report);
+
+    report
+}
+
+fn validate_export_settings(project: &StudioProject, report: &mut ValidationReport) {
+    let base_url = project.export_settings.asset_base_url.trim();
+    let lower = base_url.to_ascii_lowercase();
+    let has_invalid_scheme = lower.starts_with("http://localhost")
+        || lower.starts_with("https://localhost")
+        || lower.starts_with("http://127.0.0.1")
+        || lower.starts_with("https://127.0.0.1")
+        || lower.starts_with("http://[::1]")
+        || lower.starts_with("https://[::1]");
+
+    if base_url.is_empty()
+        || base_url.starts_with("//")
+        || base_url.contains("..")
+        || base_url.chars().any(char::is_whitespace)
+        || has_invalid_scheme
+    {
+        report.push_error(
+            DiagnosticCode::InvalidExportSetting,
+            EntityType::Project,
+            "project",
+            "export_settings.asset_base_url",
+            format!(
+                "Invalid asset_base_url '{}': must be a non-empty relative or allowed base path without whitespace, '..', protocol-relative '//', or loopback URLs.",
+                project.export_settings.asset_base_url
+            ),
+        );
+    }
+
+    if let Some(quota) = project.export_settings.ram_quota_mb
+        && (!quota.is_finite() || quota <= 0.0)
+    {
+        report.push_error(
+            DiagnosticCode::InvalidExportSetting,
+            EntityType::Project,
+            "project",
+            "export_settings.ram_quota_mb",
+            format!("ram_quota_mb must be a finite positive number, got {quota}."),
+        );
+    }
+
+    if let Some(limit) = project.export_settings.global_voice_limit
+        && limit == 0
+    {
+        report.push_error(
+            DiagnosticCode::InvalidExportSetting,
+            EntityType::Project,
+            "project",
+            "export_settings.global_voice_limit",
+            "global_voice_limit must be greater than 0 when specified.",
+        );
+    }
+}
+
+fn validate_buses(project: &StudioProject, report: &mut ValidationReport) {
+    if project.buses.is_empty() {
+        report.push_error(
+            DiagnosticCode::NoBusesDefined,
+            EntityType::Project,
+            "project",
+            "buses",
+            "No buses defined in project. At least one bus is required.",
+        );
+        return;
+    }
+
+    for (bus_id, bus) in &project.buses {
+        if bus_id.is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::Bus,
+                bus_id,
+                "buses",
+                "Bus identifier must not be empty.",
+            );
+        }
+
+        match bus.gain {
+            None => report.push_error(
+                DiagnosticCode::MissingBusGain,
+                EntityType::Bus,
+                bus_id,
+                format!("buses.{bus_id}.gain"),
+                format!("Bus '{bus_id}' is missing explicit numeric gain."),
+            ),
+            Some(gain) if !gain.is_finite() || gain < 0.0 => report.push_error(
+                DiagnosticCode::InvalidBusGain,
+                EntityType::Bus,
+                bus_id,
+                format!("buses.{bus_id}.gain"),
+                format!("Bus '{bus_id}' has invalid gain {gain}: expected finite number >= 0.0."),
+            ),
+            Some(_) => {}
+        }
+
+        for (target_bus, send_gain) in &bus.sends {
+            let field_path = format!("buses.{bus_id}.sends.{target_bus}");
+            if !send_gain.is_finite() || *send_gain < 0.0 {
+                report.push_error(
+                    DiagnosticCode::InvalidSendGain,
+                    EntityType::Bus,
+                    bus_id,
+                    &field_path,
+                    format!(
+                        "Bus '{bus_id}' send to '{target_bus}' has invalid gain {send_gain}: expected finite number >= 0.0."
+                    ),
+                );
+            }
+
+            if target_bus == bus_id {
+                report.push_error(
+                    DiagnosticCode::SelfBusSend,
+                    EntityType::Bus,
+                    bus_id,
+                    &field_path,
+                    format!("Bus '{bus_id}' sends to itself (feedback loop)."),
+                );
+            } else if !project.buses.contains_key(target_bus) {
+                report.push_error(
+                    DiagnosticCode::UnknownBusReference,
+                    EntityType::Bus,
+                    bus_id,
+                    &field_path,
+                    format!("Bus '{bus_id}' sends to unknown bus '{target_bus}'."),
+                );
+            }
+        }
+    }
+
+    detect_bus_send_cycles(project, report);
+}
+
+fn detect_bus_send_cycles(project: &StudioProject, report: &mut ValidationReport) {
+    let mut visited = BTreeSet::<&str>::new();
+    let mut visiting = BTreeSet::<&str>::new();
+    let mut path = Vec::<&str>::new();
+
+    fn dfs<'a>(
+        bus_id: &'a str,
+        project: &'a StudioProject,
+        visited: &mut BTreeSet<&'a str>,
+        visiting: &mut BTreeSet<&'a str>,
+        path: &mut Vec<&'a str>,
+        report: &mut ValidationReport,
+    ) {
+        if visiting.contains(bus_id) {
+            if let Some(cycle_start) = path.iter().position(|id| *id == bus_id) {
+                let mut cycle: Vec<&str> = path[cycle_start..].to_vec();
+                cycle.push(bus_id);
+                let origin_bus = path.last().copied().unwrap_or(bus_id);
+                report.push_error(
+                    DiagnosticCode::CyclicBusSend,
+                    EntityType::Bus,
+                    origin_bus,
+                    format!("buses.{origin_bus}.sends.{bus_id}"),
+                    format!(
+                        "Audio routing loop detected in bus sends: {}.",
+                        cycle.join(" -> ")
+                    ),
+                );
+            }
+            return;
+        }
+
+        if visited.contains(bus_id) {
+            return;
+        }
+
+        visiting.insert(bus_id);
+        path.push(bus_id);
+
+        if let Some(bus) = project.buses.get(bus_id) {
+            for target_bus in bus.sends.keys() {
+                if target_bus != bus_id && project.buses.contains_key(target_bus) {
+                    dfs(target_bus, project, visited, visiting, path, report);
+                }
+            }
+        }
+
+        path.pop();
+        visiting.remove(bus_id);
+        visited.insert(bus_id);
+    }
+
+    for bus_id in project.buses.keys() {
+        if !visited.contains(bus_id.as_str()) {
+            dfs(
+                bus_id.as_str(),
+                project,
+                &mut visited,
+                &mut visiting,
+                &mut path,
+                report,
+            );
+        }
+    }
+}
+
+fn validate_assets(project: &StudioProject, report: &mut ValidationReport) {
+    for (asset_key, spec) in &project.assets {
+        if !pcm::is_valid_single_dot_stem(asset_key) {
+            report.push_error(
+                DiagnosticCode::InvalidAssetStem,
+                EntityType::Asset,
+                asset_key,
+                format!("assets.{asset_key}"),
+                format!(
+                    "Asset map key '{asset_key}' must be a valid single-dot stem ([A-Za-z0-9_-]+, no spaces or dots)."
+                ),
+            );
+        }
+
+        if !pcm::is_valid_single_dot_stem(&spec.stem) {
+            report.push_error(
+                DiagnosticCode::InvalidAssetStem,
+                EntityType::Asset,
+                asset_key,
+                format!("assets.{asset_key}.stem"),
+                format!(
+                    "Asset spec stem '{}' must be a valid single-dot stem ([A-Za-z0-9_-]+, no spaces or dots).",
+                    spec.stem
+                ),
+            );
+        }
+
+        if asset_key != &spec.stem {
+            report.push_error(
+                DiagnosticCode::MismatchedAssetStem,
+                EntityType::Asset,
+                asset_key,
+                format!("assets.{asset_key}.stem"),
+                format!(
+                    "Asset entry key '{asset_key}' does not match spec.stem '{}'.",
+                    spec.stem
+                ),
+            );
+        }
+
+        if !spec.duration_sec.is_finite() || spec.duration_sec <= 0.0 {
+            report.push_error(
+                DiagnosticCode::InvalidWavMetadata,
+                EntityType::Asset,
+                asset_key,
+                format!("assets.{asset_key}.duration_sec"),
+                format!(
+                    "WAV asset '{asset_key}' must have finite duration_sec > 0.0, got {}.",
+                    spec.duration_sec
+                ),
+            );
+        }
+
+        if spec.channels == 0 {
+            report.push_error(
+                DiagnosticCode::InvalidWavMetadata,
+                EntityType::Asset,
+                asset_key,
+                format!("assets.{asset_key}.channels"),
+                format!("WAV asset '{asset_key}' must have channels > 0."),
+            );
+        }
+
+        if spec.sample_rate == 0 {
+            report.push_error(
+                DiagnosticCode::InvalidWavMetadata,
+                EntityType::Asset,
+                asset_key,
+                format!("assets.{asset_key}.sample_rate"),
+                format!("WAV asset '{asset_key}' must have sample_rate > 0."),
+            );
+        }
+    }
+}
+
+fn validate_sounds(project: &StudioProject, report: &mut ValidationReport) {
+    for (sound_id, sound) in &project.sounds {
+        if sound_id.is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::Sound,
+                sound_id,
+                "sounds",
+                "Sound identifier must not be empty.",
+            );
+        }
+
+        if sound.kind != SoundKind::Leaf {
+            report.push_error(
+                DiagnosticCode::DeferredFeatureUnsupported,
+                EntityType::Sound,
+                sound_id,
+                format!("sounds.{sound_id}.kind"),
+                format!(
+                    "Sound '{sound_id}' uses deferred Milestone kind '{:?}'. Milestone 1 supports leaf sounds only.",
+                    sound.kind
+                ),
+            );
+            continue;
+        }
+
+        if !project.buses.contains_key(&sound.bus_id) {
+            report.push_error(
+                DiagnosticCode::UnknownBusReference,
+                EntityType::Sound,
+                sound_id,
+                format!("sounds.{sound_id}.bus_id"),
+                format!(
+                    "Sound '{sound_id}' references unknown bus '{}'.",
+                    sound.bus_id
+                ),
+            );
+        }
+
+        if !pcm::is_valid_single_dot_stem(&sound.asset_stem) {
+            report.push_error(
+                DiagnosticCode::InvalidAssetStem,
+                EntityType::Sound,
+                sound_id,
+                format!("sounds.{sound_id}.asset_stem"),
+                format!(
+                    "Sound '{sound_id}' has invalid asset_stem '{}': expected single-dot stem ([A-Za-z0-9_-]+).",
+                    sound.asset_stem
+                ),
+            );
+        } else if !project.assets.contains_key(&sound.asset_stem) {
+            report.push_error(
+                DiagnosticCode::MissingAssetSpec,
+                EntityType::Sound,
+                sound_id,
+                format!("sounds.{sound_id}.asset_stem"),
+                format!(
+                    "Sound '{sound_id}' references asset stem '{}', which is missing from project assets.",
+                    sound.asset_stem
+                ),
+            );
+        }
+
+        if let Some(ref variation) = sound.variation {
+            if let Some(pitch) = variation.pitch_var
+                && (!pitch.is_finite() || pitch < 0.0)
+            {
+                report.push_error(
+                    DiagnosticCode::InvalidSoundOption,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("sounds.{sound_id}.variation.pitch_var"),
+                    format!("Sound '{sound_id}' pitch_var must be finite and >= 0.0, got {pitch}."),
+                );
+            }
+            if let Some(vol) = variation.volume_var
+                && (!vol.is_finite() || vol < 0.0)
+            {
+                report.push_error(
+                    DiagnosticCode::InvalidSoundOption,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("sounds.{sound_id}.variation.volume_var"),
+                    format!("Sound '{sound_id}' volume_var must be finite and >= 0.0, got {vol}."),
+                );
+            }
+            if let Some(offset) = variation.random_offset
+                && (!offset.is_finite() || offset < 0.0)
+            {
+                report.push_error(
+                    DiagnosticCode::InvalidSoundOption,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("sounds.{sound_id}.variation.random_offset"),
+                    format!(
+                        "Sound '{sound_id}' random_offset must be finite and >= 0.0, got {offset}."
+                    ),
+                );
+            }
+        }
+
+        if let Some(ref voice) = sound.voice
+            && let Some(priority) = voice.priority
+            && !priority.is_finite()
+        {
+            report.push_error(
+                DiagnosticCode::InvalidSoundOption,
+                EntityType::Sound,
+                sound_id,
+                format!("sounds.{sound_id}.voice.priority"),
+                format!("Sound '{sound_id}' voice.priority must be finite."),
+            );
+        }
+    }
+}
+
+fn validate_banks(project: &StudioProject, report: &mut ValidationReport) {
+    if project.banks.is_empty() {
+        report.push_error(
+            DiagnosticCode::NoBanksDefined,
+            EntityType::Project,
+            "project",
+            "banks",
+            "No banks defined in project. At least one bank is required.",
+        );
+        return;
+    }
+
+    let mut sound_to_banks = BTreeMap::<&str, Vec<&str>>::new();
+
+    for (bank_id, bank) in &project.banks {
+        if bank_id.is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::Bank,
+                bank_id,
+                "banks",
+                "Bank identifier must not be empty.",
+            );
+        }
+
+        if let Some(ref declared_id) = bank.id {
+            if declared_id.is_empty() {
+                report.push_error(
+                    DiagnosticCode::EmptyIdentifier,
+                    EntityType::Bank,
+                    bank_id,
+                    format!("banks.{bank_id}.id"),
+                    format!("Bank '{bank_id}' specifies an empty optional id."),
+                );
+            } else if declared_id != bank_id {
+                if !project.banks.contains_key(declared_id) {
+                    report.push_error(
+                        DiagnosticCode::UnknownBankReference,
+                        EntityType::Bank,
+                        bank_id,
+                        format!("banks.{bank_id}.id"),
+                        format!(
+                            "Bank '{bank_id}' declares optional id '{declared_id}', which does not match any known bank."
+                        ),
+                    );
+                } else {
+                    report.push_error(
+                        DiagnosticCode::BankIdMismatch,
+                        EntityType::Bank,
+                        bank_id,
+                        format!("banks.{bank_id}.id"),
+                        format!(
+                            "Bank '{bank_id}' declares optional id '{declared_id}' that mismatches map key '{bank_id}'."
+                        ),
+                    );
+                }
+            }
+        }
+
+        if bank.sounds.is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyBank,
+                EntityType::Bank,
+                bank_id,
+                format!("banks.{bank_id}.sounds"),
+                format!("Bank '{bank_id}' must contain at least one sound."),
+            );
+        }
+
+        let mut seen_in_bank = BTreeSet::<&str>::new();
+        for (idx, sound_ref) in bank.sounds.iter().enumerate() {
+            let field_path = format!("banks.{bank_id}.sounds[{idx}]");
+            if !seen_in_bank.insert(sound_ref.as_str()) {
+                report.push_error(
+                    DiagnosticCode::DuplicateSoundInBank,
+                    EntityType::Bank,
+                    bank_id,
+                    &field_path,
+                    format!("Bank '{bank_id}' lists sound '{sound_ref}' more than once."),
+                );
+            } else {
+                sound_to_banks
+                    .entry(sound_ref.as_str())
+                    .or_default()
+                    .push(bank_id.as_str());
+            }
+
+            if !project.sounds.contains_key(sound_ref) {
+                report.push_error(
+                    DiagnosticCode::UnknownSoundReference,
+                    EntityType::Bank,
+                    bank_id,
+                    &field_path,
+                    format!("Bank '{bank_id}' references unknown sound '{sound_ref}'."),
+                );
+            }
+        }
+    }
+
+    for (sound_id, bank_list) in &sound_to_banks {
+        if bank_list.len() > 1 {
+            report.push_error(
+                DiagnosticCode::SoundInMultipleBanks,
+                EntityType::Sound,
+                *sound_id,
+                "banks",
+                format!(
+                    "Sound '{sound_id}' belongs to multiple banks [{}]; Milestone 1 requires exactly one bank per leaf sound.",
+                    bank_list.join(", ")
+                ),
+            );
+        }
+    }
+
+    for (sound_id, sound) in &project.sounds {
+        if sound.kind == SoundKind::Leaf && !sound_to_banks.contains_key(sound_id.as_str()) {
+            report.push_error(
+                DiagnosticCode::SoundMissingFromBanks,
+                EntityType::Sound,
+                sound_id,
+                "banks",
+                format!(
+                    "Leaf sound '{sound_id}' is not assigned to any bank and cannot be loaded."
+                ),
+            );
+        }
+    }
+}
+
+fn validate_snapshots(project: &StudioProject, report: &mut ValidationReport) {
+    for (snapshot_id, snapshot) in &project.snapshots {
+        if snapshot_id.is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::Snapshot,
+                snapshot_id,
+                "snapshots",
+                "Snapshot identifier must not be empty.",
+            );
+        }
+
+        for (bus_id, bus_state) in &snapshot.buses {
+            let bus_field = format!("snapshots.{snapshot_id}.buses.{bus_id}");
+            if !project.buses.contains_key(bus_id) {
+                report.push_error(
+                    DiagnosticCode::UnknownBusReference,
+                    EntityType::Snapshot,
+                    snapshot_id,
+                    &bus_field,
+                    format!("Snapshot '{snapshot_id}' references unknown bus '{bus_id}'."),
+                );
+            }
+
+            match bus_state.gain {
+                None => report.push_error(
+                    DiagnosticCode::MissingSnapshotBusGain,
+                    EntityType::Snapshot,
+                    snapshot_id,
+                    format!("{bus_field}.gain"),
+                    format!("Snapshot '{snapshot_id}' bus '{bus_id}' is missing numeric gain."),
+                ),
+                Some(gain) if !gain.is_finite() || gain < 0.0 => report.push_error(
+                    DiagnosticCode::InvalidSnapshotBusGain,
+                    EntityType::Snapshot,
+                    snapshot_id,
+                    format!("{bus_field}.gain"),
+                    format!(
+                        "Snapshot '{snapshot_id}' bus '{bus_id}' has invalid gain {gain}: expected finite number >= 0.0."
+                    ),
+                ),
+                Some(_) => {}
+            }
+        }
+    }
+}
+
+fn validate_events(project: &StudioProject, report: &mut ValidationReport) {
+    for (event_id, event) in &project.events {
+        if event_id.is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::Event,
+                event_id,
+                "events",
+                "Event identifier must not be empty.",
+            );
+        }
+
+        for (idx, action) in event.actions.iter().enumerate() {
+            let target_field = format!("events.{event_id}.actions[{idx}].target");
+            match action {
+                EventAction::Play { target } => {
+                    if !project.sounds.contains_key(target) {
+                        report.push_error(
+                            DiagnosticCode::UnknownSoundReference,
+                            EntityType::Event,
+                            event_id,
+                            target_field,
+                            format!(
+                                "Event '{event_id}' action[{idx}] targets unknown sound '{target}'."
+                            ),
+                        );
+                    }
+                }
+                EventAction::Stop { target, options } => {
+                    if !project.sounds.contains_key(target) {
+                        report.push_error(
+                            DiagnosticCode::UnknownSoundReference,
+                            EntityType::Event,
+                            event_id,
+                            target_field,
+                            format!(
+                                "Event '{event_id}' action[{idx}] targets unknown sound '{target}'."
+                            ),
+                        );
+                    }
+                    if let Some(opts) = options
+                        && let Some(fade_out) = opts.fade_out
+                        && (!fade_out.is_finite() || fade_out < 0.0)
+                    {
+                        report.push_error(
+                            DiagnosticCode::InvalidEventActionOption,
+                            EntityType::Event,
+                            event_id,
+                            format!("events.{event_id}.actions[{idx}].options.fade_out"),
+                            format!(
+                                "Event '{event_id}' action[{idx}] fade_out must be finite and >= 0.0, got {fade_out}."
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn validate_ram_quota(project: &StudioProject, report: &mut ValidationReport) {
+    let effective_quota = project
+        .export_settings
+        .ram_quota_mb
+        .unwrap_or(DEFAULT_RAM_QUOTA_MB);
+
+    let mut total_high_priority_mib = 0.0_f64;
+
+    for (sound_id, sound) in &project.sounds {
+        if sound.kind != SoundKind::Leaf {
+            continue;
+        }
+        let Some(spec) = project.assets.get(&sound.asset_stem) else {
+            continue;
+        };
+        if !spec.duration_sec.is_finite()
+            || spec.duration_sec <= 0.0
+            || spec.channels == 0
+            || spec.sample_rate == 0
+        {
+            continue;
+        }
+
+        let size_mib = pcm::calculate_pcm_mib(spec.duration_sec, spec.channels, spec.sample_rate);
+        if size_mib > LARGE_ASSET_WARNING_MB {
+            report.push_warning(
+                DiagnosticCode::LargeAssetWarning,
+                EntityType::Sound,
+                sound_id,
+                format!("sounds.{sound_id}.asset_stem"),
+                format!(
+                    "Asset '{}' for sound '{sound_id}' is ~{size_mib:.1} MB (> {LARGE_ASSET_WARNING_MB:.1} MB threshold).",
+                    spec.stem
+                ),
+            );
+        }
+
+        if sound.manifest_priority == ManifestPriority::High {
+            total_high_priority_mib += size_mib;
+        }
+    }
+
+    if effective_quota.is_finite()
+        && effective_quota > 0.0
+        && total_high_priority_mib > effective_quota
+    {
+        report.push_error(
+            DiagnosticCode::RamQuotaBreach,
+            EntityType::Project,
+            "project",
+            "export_settings.ram_quota_mb",
+            format!(
+                "RAM quota breach: high-priority assets require {total_high_priority_mib:.2} MiB, exceeding quota of {effective_quota:.2} MiB."
+            ),
+        );
+    }
+}
+
+fn validate_alias_looping(project: &StudioProject, report: &mut ValidationReport) {
+    let mut looping_by_stem = BTreeMap::<&str, Vec<(&str, bool)>>::new();
+
+    for (sound_id, sound) in &project.sounds {
+        if let Some(ref alias) = sound.cli_alias
+            && let Some(is_looping) = alias.chunk_is_looping
+        {
+            looping_by_stem
+                .entry(sound.asset_stem.as_str())
+                .or_default()
+                .push((sound_id.as_str(), is_looping));
+        }
+    }
+
+    for (stem, entries) in looping_by_stem {
+        let has_true = entries.iter().any(|(_, val)| *val);
+        let has_false = entries.iter().any(|(_, val)| !*val);
+        if has_true && has_false {
+            let names: Vec<&str> = entries.iter().map(|(id, _)| *id).collect();
+            report.push_error(
+                DiagnosticCode::ConflictingAliasLooping,
+                EntityType::Alias,
+                stem,
+                format!("aliases.{stem}.isLooping"),
+                format!(
+                    "Conflicting CLI alias isLooping values for shared asset stem '{stem}' across sounds [{}].",
+                    names.join(", ")
+                ),
+            );
+        }
+    }
+}

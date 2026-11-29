@@ -1,0 +1,35 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "invalid-mismatched-asset-stem"
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    }
+  },
+  "sounds": {
+    "kick": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "kick.v1"
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": ["kick"]
+    }
+  },
+  "snapshots": {},
+  "events": {},
+  "assets": {
+    "kick_v1": {
+      "stem": "kick_other",
+      "duration_sec": 1.0,
+      "channels": 1,
+      "sample_rate": 48000
+    }
+  }
+}
