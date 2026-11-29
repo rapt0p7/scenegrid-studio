@@ -1,0 +1,199 @@
+import { Palette } from "std-widgets.slint";
+
+export struct BusRow {
+    id: string,
+    gain: string,
+    sends-summary: string,
+}
+
+export struct SoundRow {
+    id: string,
+    bus-id: string,
+    stem: string,
+    bank-id: string,
+    priority: string,
+    is-loop: bool,
+    source-path: string,
+}
+
+export struct BankRow {
+    id: string,
+    declared-id: string,
+    sounds-summary: string,
+}
+
+export struct SnapshotRow {
+    id: string,
+    buses-summary: string,
+}
+
+export struct EventRow {
+    id: string,
+    actions-summary: string,
+}
+
+export struct AssetPreviewRow {
+    sound-id: string,
+    stem: string,
+    source-path: string,
+    resolved-path: string,
+    export-asset-path: string,
+    pcm-mib-display: string,
+    manifest-entry: string,
+    alias-entry: string,
+    loop-metadata: string,
+}
+
+export struct DiagnosticRow {
+    severity: string,
+    code: string,
+    entity-id: string,
+    field-path: string,
+    message: string,
+}
+
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <brush> bg: dark ? #12151a : #f4f6f9;
+    out property <brush> surface: dark ? #1b2028 : #ffffff;
+    out property <brush> surface-alt: dark ? #222832 : #f8fafc;
+    out property <brush> surface-border: dark ? #2b323d : #dce2ea;
+    out property <brush> text-primary: dark ? #edf1f7 : #161b22;
+    out property <brush> text-secondary: dark ? #9aa5b4 : #525f70;
+    out property <brush> accent: dark ? #2dd4bf : #0f766e;
+    out property <brush> accent-soft: dark ? #133532 : #e6f6f4;
+    out property <brush> error: dark ? #f87171 : #b91c1c;
+    out property <brush> error-soft: dark ? #3a1a1d : #fee2e2;
+    out property <brush> warn: dark ? #fbbf24 : #b45309;
+    out property <brush> warn-soft: dark ? #362812 : #fef3c7;
+    out property <brush> ok: dark ? #34d399 : #047857;
+    out property <brush> ok-soft: dark ? #123328 : #d1fae5;
+}
+
+export global AppState {
+    in property <string> app-name: "SceneGrid Studio";
+    in property <string> app-version: "0.1.0";
+    in property <string> scenegrid-status: "";
+    in property <int> active-tab: 0;
+
+    in property <string> studio-format-version: "1.0.0";
+    in-out property <string> project-path-input: "";
+    in-out property <string> project-name: "Untitled Project";
+    in-out property <string> target-console-version: "0.3.0";
+    in-out property <string> target-console-commit: "";
+    in-out property <string> source-wav-dir: "";
+
+    in property <string> status-banner: "Ready";
+    in property <bool> status-is-error: false;
+    in property <int> error-count: 0;
+    in property <int> warning-count: 0;
+
+    in property <[BusRow]> buses: [];
+    in property <[SoundRow]> sounds: [];
+    in property <[BankRow]> banks: [];
+    in property <[SnapshotRow]> snapshots: [];
+    in property <[EventRow]> events: [];
+    in property <[AssetPreviewRow]> assets: [];
+    in property <[DiagnosticRow]> diagnostics: [];
+
+    in property <int> bus-count: 0;
+    in property <int> sound-count: 0;
+    in property <int> bank-count: 0;
+    in property <int> snapshot-count: 0;
+    in property <int> event-count: 0;
+    in property <int> asset-count: 0;
+
+    // Bus editor form
+    in-out property <string> bus-form-id: "master";
+    in-out property <string> bus-form-gain: "1.0";
+    in-out property <string> bus-form-send-target: "";
+    in-out property <string> bus-form-send-gain: "0.5";
+
+    // Leaf sound editor form (no unsupported `src`)
+    in-out property <string> sound-form-id: "";
+    in-out property <string> sound-form-bus-id: "master";
+    in-out property <string> sound-form-source-path: "";
+    in-out property <string> sound-form-stem: "";
+    in-out property <string> sound-form-bank-id: "core";
+    in-out property <int> sound-form-priority-index: 0;
+    in-out property <bool> sound-form-is-loop: false;
+    in-out property <bool> sound-form-chunk-loop: false;
+    in-out property <string> sound-form-pitch-var: "";
+    in-out property <string> sound-form-volume-var: "";
+    in-out property <string> sound-form-random-offset: "";
+    in-out property <string> sound-form-voice-priority: "";
+    in-out property <int> sound-form-voice-virt-index: 0;
+
+    // Bank editor form
+    in-out property <string> bank-form-id: "core";
+    in-out property <string> bank-form-sounds: "";
+
+    // Snapshot editor form
+    in-out property <string> snap-form-id: "";
+    in-out property <string> snap-form-bus-id: "master";
+    in-out property <string> snap-form-gain: "0.5";
+
+    // Event editor form
+    in-out property <string> event-form-id: "";
+    in-out property <int> event-form-action-index: 0;
+    in-out property <string> event-form-target: "";
+    in-out property <bool> event-form-allow-tail: false;
+    in-out property <string> event-form-fade-out: "";
+
+    // Asset reference form
+    in-out property <string> asset-form-stem: "";
+    in-out property <string> asset-form-source-path: "";
+
+    // Export panel state & preview
+    in-out property <int> packaging-mode-index: 0;
+    in-out property <string> export-output-dir: "export_out";
+    in-out property <string> asset-base-url: "assets";
+    in-out property <bool> emit-cli-handoff: false;
+    in-out property <bool> emit-bank-id: false;
+    in property <string> export-preview-title: "No dry-run export planned yet";
+    in property <[string]> export-preview-lines: [];
+}
+
+export global AppActions {
+    callback new-project();
+    callback browse-project();
+    callback open-project();
+    callback save-project();
+    callback save-project-as();
+    callback apply-metadata();
+
+    callback select-tab(int);
+
+    callback save-bus();
+    callback remove-bus(string);
+    callback remove-bus-send(string, string);
+    callback select-bus(string);
+
+    callback save-sound();
+    callback browse-wav-for-sound();
+    callback remove-sound(string);
+    callback select-sound(string);
+
+    callback save-bank();
+    callback remove-bank(string);
+    callback select-bank(string);
+
+    callback save-snapshot-gain();
+    callback remove-snapshot(string);
+    callback select-snapshot(string);
+
+    callback save-event-action();
+    callback remove-event(string);
+    callback select-event(string);
+
+    callback save-asset();
+    callback browse-wav-for-asset();
+    callback remove-asset(string);
+    callback validate-asset(string);
+    callback select-asset(string);
+
+    callback apply-export-settings();
+    callback run-preflight();
+    callback plan-export();
+    callback export-package();
+}

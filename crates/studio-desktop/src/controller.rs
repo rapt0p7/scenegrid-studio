@@ -1,0 +1,1019 @@
+//! Thin UI state controller mediating between Slint bindings and `studio-core`.
+//!
+//! Uses only `StudioCore` and `studio_core::operations::*` — never parses WAVs,
+//! never computes PCM MiB, never builds SceneGrid JSON, and never calls filesystem APIs directly.
+
+use std::path::Path;
+
+use studio_core::StudioCore;
+use studio_core::operations::{
+    ApplicationStatus, BankUpsertInput, BusUpsertInput, DiagnosticView, EventActionInput,
+    ExportConfigUpdate, LeafSoundUpsertInput, OperationError, PackagingModeOption,
+    ProjectMetadataUpdate, ProjectSnapshotView, SnapshotBusGainInput, WavAssetUpsertInput,
+    diagnostics_to_views,
+};
+
+#[derive(Debug, Clone, Default)]
+pub struct BusFormState {
+    pub id: String,
+    pub gain: String,
+    pub send_target: String,
+    pub send_gain: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SoundFormState {
+    pub id: String,
+    pub bus_id: String,
+    pub source_path: String,
+    pub stem: String,
+    pub bank_id: String,
+    pub priority_index: i32,
+    pub is_loop: bool,
+    pub chunk_loop: bool,
+    pub pitch_var: String,
+    pub volume_var: String,
+    pub random_offset: String,
+    pub voice_priority: String,
+    pub voice_virt_index: i32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BankFormState {
+    pub id: String,
+    pub sounds: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotFormState {
+    pub id: String,
+    pub bus_id: String,
+    pub gain: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct EventFormState {
+    pub id: String,
+    pub action_index: i32,
+    pub target: String,
+    pub allow_tail: bool,
+    pub fade_out: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AssetFormState {
+    pub stem: String,
+    pub source_path: String,
+}
+
+/// Pure-Rust view-model backing `MainWindow` without owning any domain logic.
+pub struct DesktopController {
+    core: StudioCore,
+    pub active_tab: i32,
+    pub project_path_input: String,
+    pub project_name_input: String,
+    pub target_console_version_input: String,
+    pub target_console_commit_input: String,
+    pub source_wav_dir_input: String,
+    pub export_output_dir_input: String,
+    pub packaging_mode_index: i32,
+    pub asset_base_url_input: String,
+    pub emit_cli_handoff: bool,
+    pub emit_bank_id: bool,
+    pub bus_form: BusFormState,
+    pub sound_form: SoundFormState,
+    pub bank_form: BankFormState,
+    pub snapshot_form: SnapshotFormState,
+    pub event_form: EventFormState,
+    pub asset_form: AssetFormState,
+    pub status_banner: String,
+    pub status_is_error: bool,
+    pub export_preview_title: String,
+    pub export_preview_lines: Vec<String>,
+    pub snapshot: ProjectSnapshotView,
+    pub diagnostics: Vec<DiagnosticView>,
+}
+
+impl Default for DesktopController {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DesktopController {
+    /// Initializes `StudioCore` with a fresh Milestone 1 project ready for editing.
+    pub fn new() -> Self {
+        let mut core = StudioCore::new();
+        core.create_project("Untitled Project");
+        let snapshot = core
+            .project_snapshot_view()
+            .expect("new project always produces a valid snapshot view");
+
+        let mut controller = Self {
+            core,
+            active_tab: 0,
+            project_path_input: String::new(),
+            project_name_input: snapshot.summary.project_name.clone(),
+            target_console_version_input: snapshot.summary.target_console_version.clone(),
+            target_console_commit_input: snapshot.summary.target_console_commit.clone(),
+            source_wav_dir_input: snapshot.summary.source_wav_dir.clone(),
+            export_output_dir_input: "export_out".to_string(),
+            packaging_mode_index: snapshot.summary.packaging_mode.to_index(),
+            asset_base_url_input: snapshot.summary.asset_base_url.clone(),
+            emit_cli_handoff: snapshot.summary.emit_cli_handoff,
+            emit_bank_id: snapshot.summary.emit_bank_id,
+            bus_form: BusFormState {
+                id: "master".to_string(),
+                gain: "1.0".to_string(),
+                send_target: String::new(),
+                send_gain: "0.5".to_string(),
+            },
+            sound_form: SoundFormState {
+                bus_id: "master".to_string(),
+                bank_id: "core".to_string(),
+                ..SoundFormState::default()
+            },
+            bank_form: BankFormState {
+                id: "core".to_string(),
+                sounds: String::new(),
+            },
+            snapshot_form: SnapshotFormState {
+                bus_id: "master".to_string(),
+                gain: "0.5".to_string(),
+                ..SnapshotFormState::default()
+            },
+            event_form: EventFormState {
+                fade_out: String::new(),
+                ..EventFormState::default()
+            },
+            asset_form: AssetFormState::default(),
+            status_banner: "New Milestone 1 project initialized.".to_string(),
+            status_is_error: false,
+            export_preview_title: "No dry-run export planned yet.".to_string(),
+            export_preview_lines: Vec::new(),
+            diagnostics: snapshot.diagnostics.clone(),
+            snapshot,
+        };
+        controller.sync_forms_from_snapshot();
+        controller
+    }
+
+    pub fn application_status(&self) -> ApplicationStatus {
+        self.core.application_status()
+    }
+
+    pub fn project_file_path(&self) -> Option<&Path> {
+        self.core.project_file_path()
+    }
+
+    pub fn project_dir(&self) -> Option<&Path> {
+        self.core.project_dir()
+    }
+
+    pub fn set_status_info(&mut self, msg: impl Into<String>) {
+        self.status_banner = msg.into();
+        self.status_is_error = false;
+    }
+
+    pub fn preferred_wav_input_for(&self, chosen_path: &str) -> String {
+        let cleaned = sanitize_path_input(chosen_path);
+        if let Some(proj_dir) = self.core.project_dir()
+            && let Ok(rel) = Path::new(&cleaned).strip_prefix(proj_dir)
+        {
+            return rel.to_string_lossy().replace('\\', "/");
+        }
+        cleaned
+    }
+
+    pub fn new_project(&mut self) {
+        self.core.create_project("Untitled Project");
+        self.project_path_input.clear();
+        self.export_output_dir_input = "export_out".to_string();
+        self.export_preview_title = "No dry-run export planned yet.".to_string();
+        self.export_preview_lines.clear();
+        self.refresh_snapshot("Created new Milestone 1 project.", false);
+        self.sync_forms_from_snapshot();
+    }
+
+    pub fn open_project(&mut self) {
+        let raw_path = sanitize_path_input(&self.project_path_input);
+        self.project_path_input = raw_path.clone();
+        if raw_path.is_empty() {
+            self.set_error_banner("Enter a .studio.json file path before clicking Open.");
+            return;
+        }
+        match self.core.open_project_file(&raw_path) {
+            Ok(_) => {
+                self.export_preview_title =
+                    "Opened project (run Plan Export to preview).".to_string();
+                self.export_preview_lines.clear();
+                self.refresh_snapshot(format!("Opened project '{raw_path}'."), false);
+                self.sync_forms_from_snapshot();
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn save_project(&mut self) {
+        let sanitized = sanitize_path_input(&self.project_path_input);
+        self.project_path_input = sanitized.clone();
+        match self.core.save_active_project() {
+            Ok(path) => {
+                self.project_path_input = path.to_string_lossy().into_owned();
+                self.refresh_snapshot(format!("Saved project to '{}'.", path.display()), false);
+            }
+            Err(_) if !sanitized.is_empty() => {
+                self.save_project_as();
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn save_project_as(&mut self) {
+        let raw_path = sanitize_path_input(&self.project_path_input);
+        self.project_path_input = raw_path.clone();
+        if raw_path.is_empty() {
+            self.set_error_banner("Enter a destination .studio.json path for Save As.");
+            return;
+        }
+        match self.core.save_project_file(Path::new(&raw_path)) {
+            Ok(()) => {
+                self.refresh_snapshot(format!("Saved project as '{raw_path}'."), false);
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn apply_metadata(&mut self) {
+        let update = ProjectMetadataUpdate {
+            project_name: self.project_name_input.clone(),
+            target_console_version: self.target_console_version_input.clone(),
+            target_console_commit: optional_trimmed(&self.target_console_commit_input),
+            source_wav_dir: optional_trimmed(&self.source_wav_dir_input),
+            export_output_dir: optional_trimmed(&self.export_output_dir_input),
+        };
+        match self.core.update_project_metadata(update) {
+            Ok(()) => self.refresh_snapshot("Updated Studio project metadata.", false),
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn save_bus(&mut self) {
+        let gain = match parse_required_f64(&self.bus_form.gain, "Bus gain") {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+
+        let send_target = optional_trimmed(&self.bus_form.send_target);
+        let send_gain = if send_target.is_some() {
+            match parse_required_f64(&self.bus_form.send_gain, "Send gain") {
+                Ok(v) => Some(v),
+                Err(msg) => {
+                    self.set_error_banner(msg);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+
+        let input = BusUpsertInput {
+            id: self.bus_form.id.clone(),
+            gain,
+            send_target,
+            send_gain,
+        };
+        match self.core.upsert_bus_from_input(input) {
+            Ok(()) => self.refresh_snapshot("Saved bus configuration.", false),
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn select_bus(&mut self, id: &str) {
+        if let Some(bus) = self.snapshot.buses.iter().find(|b| b.id == id) {
+            self.bus_form.id = bus.id.clone();
+            self.bus_form.gain = bus.gain.map(|g| g.to_string()).unwrap_or_default();
+            if let Some((target, sg)) = bus.sends.first() {
+                self.bus_form.send_target = target.clone();
+                self.bus_form.send_gain = sg.to_string();
+            } else {
+                self.bus_form.send_target.clear();
+            }
+        }
+    }
+
+    pub fn remove_bus(&mut self, id: &str) {
+        match self.core.remove_bus(id) {
+            Ok(_) => self.refresh_snapshot(format!("Removed bus '{id}'."), false),
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn remove_bus_send(&mut self, bus_id: &str, target: &str) {
+        match self.core.remove_bus_send(bus_id, target) {
+            Ok(()) => {
+                self.refresh_snapshot(format!("Removed send '{bus_id}' -> '{target}'."), false)
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn save_sound(&mut self) {
+        let pitch_var = match parse_optional_f64(&self.sound_form.pitch_var, "Variation pitchVar") {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let volume_var =
+            match parse_optional_f64(&self.sound_form.volume_var, "Variation volumeVar") {
+                Ok(v) => v,
+                Err(msg) => {
+                    self.set_error_banner(msg);
+                    return;
+                }
+            };
+        let random_offset =
+            match parse_optional_f64(&self.sound_form.random_offset, "Variation randomOffset") {
+                Ok(v) => v,
+                Err(msg) => {
+                    self.set_error_banner(msg);
+                    return;
+                }
+            };
+        let voice_priority =
+            match parse_optional_f64(&self.sound_form.voice_priority, "Voice priority") {
+                Ok(v) => v,
+                Err(msg) => {
+                    self.set_error_banner(msg);
+                    return;
+                }
+            };
+
+        let voice_virtualization = match self.sound_form.voice_virt_index {
+            1 => Some("kill".to_string()),
+            2 => Some("virtualize".to_string()),
+            _ => None,
+        };
+
+        let input = LeafSoundUpsertInput {
+            id: self.sound_form.id.clone(),
+            bus_id: self.sound_form.bus_id.clone(),
+            asset_stem: optional_trimmed(&self.sound_form.stem),
+            source_path: optional_trimmed(&sanitize_path_input(&self.sound_form.source_path)),
+            bank_id: optional_trimmed(&self.sound_form.bank_id),
+            manifest_priority_high: self.sound_form.priority_index == 1,
+            is_loop: self.sound_form.is_loop,
+            pitch_var,
+            volume_var,
+            random_offset,
+            voice_priority,
+            voice_virtualization,
+            chunk_is_looping: self.sound_form.chunk_loop,
+        };
+
+        match self.core.upsert_leaf_sound_from_input(input) {
+            Ok(()) => self.refresh_snapshot("Saved leaf sound configuration.", false),
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn select_sound(&mut self, id: &str) {
+        if let Some(s) = self.snapshot.sounds.iter().find(|s| s.id == id) {
+            self.sound_form.id = s.id.clone();
+            self.sound_form.bus_id = s.bus_id.clone();
+            self.sound_form.source_path = s.source_path.clone();
+            self.sound_form.stem = s.asset_stem.clone();
+            self.sound_form.bank_id = s.bank_id.clone();
+            self.sound_form.priority_index = i32::from(s.manifest_priority == "high");
+            self.sound_form.is_loop = s.is_loop;
+            self.sound_form.chunk_loop = s.chunk_is_looping;
+            self.sound_form.pitch_var = format_opt_f64(s.pitch_var);
+            self.sound_form.volume_var = format_opt_f64(s.volume_var);
+            self.sound_form.random_offset = format_opt_f64(s.random_offset);
+            self.sound_form.voice_priority = format_opt_f64(s.voice_priority);
+            self.sound_form.voice_virt_index = match s.voice_virtualization.as_str() {
+                "kill" => 1,
+                "virtualize" => 2,
+                _ => 0,
+            };
+        }
+    }
+
+    pub fn remove_sound(&mut self, id: &str) {
+        match self.core.remove_sound(id) {
+            Ok(_) => self.refresh_snapshot(format!("Removed sound '{id}'."), false),
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn save_bank(&mut self) {
+        let sounds: Vec<String> = self
+            .bank_form
+            .sounds
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let input = BankUpsertInput {
+            id: self.bank_form.id.clone(),
+            sounds,
+        };
+        match self.core.upsert_bank_from_input(input) {
+            Ok(()) => self.refresh_snapshot("Saved bank configuration.", false),
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn select_bank(&mut self, id: &str) {
+        if let Some(bank) = self.snapshot.banks.iter().find(|b| b.id == id) {
+            self.bank_form.id = bank.id.clone();
+            self.bank_form.sounds = bank.sounds.join(", ");
+        }
+    }
+
+    pub fn remove_bank(&mut self, id: &str) {
+        match self.core.remove_bank(id) {
+            Ok(_) => self.refresh_snapshot(format!("Removed bank '{id}'."), false),
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn save_snapshot_gain(&mut self) {
+        let gain = match parse_required_f64(&self.snapshot_form.gain, "Snapshot bus gain") {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let input = SnapshotBusGainInput {
+            snapshot_id: self.snapshot_form.id.clone(),
+            bus_id: self.snapshot_form.bus_id.clone(),
+            gain,
+        };
+        match self.core.upsert_snapshot_bus_gain(input) {
+            Ok(()) => self.refresh_snapshot("Saved snapshot bus gain.", false),
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn select_snapshot(&mut self, id: &str) {
+        if let Some(snap) = self.snapshot.snapshots.iter().find(|s| s.id == id) {
+            self.snapshot_form.id = snap.id.clone();
+            if let Some((bus_id, gain)) = snap.bus_gains.first() {
+                self.snapshot_form.bus_id = bus_id.clone();
+                self.snapshot_form.gain = gain.map(|g| g.to_string()).unwrap_or_default();
+            }
+        }
+    }
+
+    pub fn remove_snapshot(&mut self, id: &str) {
+        match self.core.remove_snapshot(id) {
+            Ok(_) => self.refresh_snapshot(format!("Removed snapshot '{id}'."), false),
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn save_event_action(&mut self) {
+        let fade_out = match parse_optional_f64(&self.event_form.fade_out, "Fade-out ms") {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let action_type = if self.event_form.action_index == 1 {
+            "stop"
+        } else {
+            "play"
+        }
+        .to_string();
+
+        let input = EventActionInput {
+            event_id: self.event_form.id.clone(),
+            action_type,
+            target: self.event_form.target.clone(),
+            allow_tail: self.event_form.allow_tail,
+            fade_out,
+        };
+        match self.core.upsert_event_action(input) {
+            Ok(()) => self.refresh_snapshot("Saved event action.", false),
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn select_event(&mut self, id: &str) {
+        if let Some(evt) = self.snapshot.events.iter().find(|e| e.id == id) {
+            self.event_form.id = evt.id.clone();
+            if let Some(act) = evt.actions.first() {
+                self.event_form.action_index = i32::from(act.action_type == "stop");
+                self.event_form.target = act.target.clone();
+                self.event_form.allow_tail = act.allow_tail.unwrap_or(false);
+                self.event_form.fade_out = format_opt_f64(act.fade_out);
+            }
+        }
+    }
+
+    pub fn remove_event(&mut self, id: &str) {
+        match self.core.remove_event(id) {
+            Ok(_) => self.refresh_snapshot(format!("Removed event '{id}'."), false),
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn save_asset(&mut self) {
+        let cleaned = sanitize_path_input(&self.asset_form.source_path);
+        self.asset_form.source_path = cleaned.clone();
+        let input = WavAssetUpsertInput {
+            stem: self.asset_form.stem.clone(),
+            source_path: cleaned,
+        };
+        match self.core.upsert_wav_asset_from_input(input) {
+            Ok(()) => self.refresh_snapshot("Saved WAV asset reference.", false),
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn select_asset(&mut self, stem: &str) {
+        if let Some(asset) = self.snapshot.assets.iter().find(|a| a.stem == stem) {
+            self.asset_form.stem = asset.stem.clone();
+            self.asset_form.source_path = asset.source_path.clone();
+        }
+    }
+
+    pub fn validate_asset(&mut self, stem: &str) {
+        match self.core.validate_wav_asset(stem) {
+            Ok(info) => {
+                self.refresh_snapshot(
+                    format!(
+                        "WAV '{stem}' valid: {}ch, {} Hz, {}-bit PCM, {} frames ({:.6} MiB).",
+                        info.channels,
+                        info.sample_rate,
+                        info.bits_per_sample,
+                        info.sample_frames,
+                        info.pcm_size_mib
+                    ),
+                    false,
+                );
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn remove_asset(&mut self, stem: &str) {
+        match self.core.remove_wav_asset(stem) {
+            Ok(_) => self.refresh_snapshot(format!("Removed WAV asset '{stem}'."), false),
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn apply_export_settings(&mut self) {
+        let update = ExportConfigUpdate {
+            packaging_mode: PackagingModeOption::from_index(self.packaging_mode_index),
+            asset_base_url: self.asset_base_url_input.clone(),
+            emit_bank_id: self.emit_bank_id,
+            emit_cli_handoff: self.emit_cli_handoff,
+            export_output_dir: optional_trimmed(&self.export_output_dir_input),
+        };
+        match self.core.update_export_config(update) {
+            Ok(()) => self.refresh_snapshot("Updated export packaging settings.", false),
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn run_preflight(&mut self) {
+        match self.core.preflight_diagnostics_view() {
+            Ok(diags) => {
+                let err_count = diags.iter().filter(|d| d.severity == "error").count();
+                let warn_count = diags.iter().filter(|d| d.severity == "warning").count();
+                self.diagnostics = diags;
+                if let Ok(snap) = self.core.project_snapshot_view() {
+                    self.snapshot = snap;
+                }
+                if err_count == 0 {
+                    self.status_banner =
+                        format!("Preflight passed with 0 errors and {warn_count} warning(s).");
+                    self.status_is_error = false;
+                } else {
+                    self.status_banner = format!(
+                        "Preflight found {err_count} error(s) and {warn_count} warning(s)."
+                    );
+                    self.status_is_error = true;
+                }
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn plan_export(&mut self) {
+        self.export_output_dir_input = sanitize_path_input(&self.export_output_dir_input);
+        self.apply_export_settings();
+        if self.status_is_error {
+            return;
+        }
+        let dest = self.export_output_dir_input.clone();
+        if dest.is_empty() {
+            self.set_error_banner("Specify an export destination directory before planning.");
+            return;
+        }
+        match self.core.plan_wav_package_preview(&dest) {
+            Ok(preview) => {
+                self.export_preview_title = format!(
+                    "Dry-Run Export Plan ({}) -> {} (no files written)",
+                    preview.packaging_mode.label(),
+                    preview.output_dir
+                );
+                let mut lines = Vec::new();
+                for file in &preview.planned_files {
+                    lines.push(format!("[FILE] {file}"));
+                }
+                for asset in &preview.assets {
+                    lines.push(format!(
+                        "[WAV] {} -> {} | {} | manifest={}",
+                        asset.sound_id,
+                        asset.export_asset_path,
+                        asset.pcm_mib_display,
+                        asset.manifest_entry
+                    ));
+                }
+                self.export_preview_lines = lines;
+                self.refresh_snapshot(
+                    format!(
+                        "Dry-run plan ready ({} file(s), {} WAV asset(s)); 0 files written.",
+                        preview.planned_files.len(),
+                        preview.assets.len()
+                    ),
+                    false,
+                );
+                if !preview.warnings.is_empty() {
+                    self.diagnostics = preview.warnings;
+                }
+            }
+            Err(err) => {
+                self.export_preview_title =
+                    "Dry-run plan blocked by validation diagnostics.".to_string();
+                self.export_preview_lines.clear();
+                self.handle_operation_error(err);
+            }
+        }
+    }
+
+    pub fn export_package(&mut self) {
+        self.export_output_dir_input = sanitize_path_input(&self.export_output_dir_input);
+        self.apply_export_settings();
+        if self.status_is_error {
+            return;
+        }
+        let dest = self.export_output_dir_input.clone();
+        if dest.is_empty() {
+            self.set_error_banner("Specify an export destination directory before exporting.");
+            return;
+        }
+
+        // Run preflight automatically and fail cleanly on project diagnostics.
+        if let Ok(diags) = self.core.preflight_diagnostics_view()
+            && diags.iter().any(|d| d.severity == "error")
+        {
+            self.diagnostics = diags;
+            self.set_error_banner("Export aborted: resolve preflight diagnostics first.");
+            self.export_preview_title = "Export aborted due to preflight errors.".to_string();
+            self.export_preview_lines.clear();
+            return;
+        }
+
+        match self.core.export_wav_package_view(&dest) {
+            Ok(outcome) => {
+                self.export_preview_title = format!(
+                    "Exported {} Package -> {}",
+                    outcome.packaging_mode.label(),
+                    outcome.output_dir
+                );
+                let mut lines = Vec::new();
+                for file in &outcome.written_files {
+                    lines.push(format!("[WRITTEN] {file}"));
+                }
+                for wav in &outcome.copied_wavs {
+                    lines.push(format!("[WAV COPIED] {wav}"));
+                }
+                self.export_preview_lines = lines;
+                self.refresh_snapshot(
+                    format!(
+                        "Export succeeded to '{}': {} file(s), {} WAV(s).",
+                        outcome.output_dir,
+                        outcome.written_files.len(),
+                        outcome.copied_wavs.len()
+                    ),
+                    false,
+                );
+                if !outcome.warnings.is_empty() {
+                    self.diagnostics = outcome.warnings;
+                }
+            }
+            Err(err) => {
+                self.export_preview_title = "Package export failed.".to_string();
+                self.export_preview_lines.clear();
+                self.handle_operation_error(err);
+            }
+        }
+    }
+
+    fn refresh_snapshot(&mut self, banner: impl Into<String>, is_error: bool) {
+        if let Ok(snap) = self.core.project_snapshot_view() {
+            self.diagnostics = snap.diagnostics.clone();
+            self.snapshot = snap;
+        }
+        self.status_banner = banner.into();
+        self.status_is_error = is_error;
+    }
+
+    fn sync_forms_from_snapshot(&mut self) {
+        let s = &self.snapshot.summary;
+        if !s.project_file_path.is_empty() {
+            self.project_path_input = s.project_file_path.clone();
+        }
+        self.project_name_input = s.project_name.clone();
+        self.target_console_version_input = s.target_console_version.clone();
+        self.target_console_commit_input = s.target_console_commit.clone();
+        self.source_wav_dir_input = s.source_wav_dir.clone();
+        if !s.export_output_dir.is_empty() {
+            self.export_output_dir_input = s.export_output_dir.clone();
+        }
+        self.packaging_mode_index = s.packaging_mode.to_index();
+        self.asset_base_url_input = s.asset_base_url.clone();
+        self.emit_cli_handoff = s.emit_cli_handoff;
+        self.emit_bank_id = s.emit_bank_id;
+
+        if let Some(first_bus) = self.snapshot.buses.first().map(|b| b.id.clone()) {
+            self.select_bus(&first_bus);
+        }
+        if let Some(first_sound) = self.snapshot.sounds.first().map(|s| s.id.clone()) {
+            self.select_sound(&first_sound);
+        }
+        if let Some(first_bank) = self.snapshot.banks.first().map(|b| b.id.clone()) {
+            self.select_bank(&first_bank);
+        }
+        if let Some(first_snap) = self.snapshot.snapshots.first().map(|s| s.id.clone()) {
+            self.select_snapshot(&first_snap);
+        }
+        if let Some(first_evt) = self.snapshot.events.first().map(|e| e.id.clone()) {
+            self.select_event(&first_evt);
+        }
+        if let Some(first_asset) = self.snapshot.assets.first().map(|a| a.stem.clone()) {
+            self.select_asset(&first_asset);
+        }
+    }
+
+    fn handle_operation_error(&mut self, err: OperationError) {
+        match err {
+            OperationError::ValidationFailed(report) => {
+                let err_count = report.errors().count();
+                self.diagnostics = diagnostics_to_views(&report);
+                if let Ok(snap) = self.core.project_snapshot_view() {
+                    self.snapshot = snap;
+                }
+                self.set_error_banner(format!(
+                    "Validation failed with {err_count} structured error(s); see Diagnostics."
+                ));
+            }
+            other => self.set_error_banner(other.to_string()),
+        }
+    }
+
+    fn set_error_banner(&mut self, msg: impl Into<String>) {
+        self.status_banner = msg.into();
+        self.status_is_error = true;
+    }
+}
+
+pub fn sanitize_path_input(raw: &str) -> String {
+    let mut trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed = trimmed[1..trimmed.len() - 1].trim();
+    }
+    trimmed.to_string()
+}
+
+fn optional_trimmed(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn parse_required_f64(raw: &str, label: &str) -> Result<f64, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{label} is required and must be a finite number."));
+    }
+    let val: f64 = trimmed
+        .parse()
+        .map_err(|_| format!("{label} '{trimmed}' is not a valid number."))?;
+    if !val.is_finite() {
+        return Err(format!("{label} must be finite."));
+    }
+    Ok(val)
+}
+
+fn parse_optional_f64(raw: &str, label: &str) -> Result<Option<f64>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let val: f64 = trimmed
+        .parse()
+        .map_err(|_| format!("{label} '{trimmed}' is not a valid number."))?;
+    if !val.is_finite() {
+        return Err(format!("{label} must be finite."));
+    }
+    Ok(Some(val))
+}
+
+fn format_opt_f64(v: Option<f64>) -> String {
+    v.map(|val| val.to_string()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_test_wav(channels: u16, sample_rate: u32, bits: u16, frames: usize) -> Vec<u8> {
+        let block_align = channels * (bits / 8);
+        let byte_rate = sample_rate * u32::from(block_align);
+        let data_size = frames * usize::from(block_align);
+        let riff_size = 4 + 24 + 8 + data_size;
+        let mut out = Vec::with_capacity(8 + riff_size);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(riff_size as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&channels.to_le_bytes());
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&byte_rate.to_le_bytes());
+        out.extend_from_slice(&block_align.to_le_bytes());
+        out.extend_from_slice(&bits.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&(data_size as u32).to_le_bytes());
+        out.resize(out.len() + data_size, 0x1Au8);
+        out
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let p = std::env::temp_dir().join(format!(
+            "scenegrid-studio-ui-{tag}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn desktop_controller_smoke_workflow_exercises_save_open_preflight_plan_and_export() {
+        let root = temp_dir("smoke");
+        let wav_path = root.join("raw/ping.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 48_000)).unwrap();
+
+        let proj_path = root.join("smoke.studio.json");
+        let out_dir = root.join("dist");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_name_input = "UI Smoke Project".to_string();
+        ctrl.target_console_version_input = "0.3.0".to_string();
+        ctrl.apply_metadata();
+
+        // Save As first so relative WAV path resolves against smoke.studio.json.
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            send_target: String::new(),
+            send_gain: String::new(),
+        };
+        ctrl.save_bus();
+
+        ctrl.sound_form = SoundFormState {
+            id: "ping".to_string(),
+            bus_id: "master".to_string(),
+            source_path: "raw/ping.wav".to_string(),
+            stem: String::new(),
+            bank_id: "core".to_string(),
+            priority_index: 0,
+            is_loop: false,
+            chunk_loop: false,
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "quiet".to_string(),
+            bus_id: "master".to_string(),
+            gain: "0.5".to_string(),
+        };
+        ctrl.save_snapshot_gain();
+
+        ctrl.event_form = EventFormState {
+            id: "play_ping".to_string(),
+            action_index: 0,
+            target: "ping".to_string(),
+            allow_tail: false,
+            fade_out: String::new(),
+        };
+        ctrl.save_event_action();
+
+        ctrl.packaging_mode_index = 1; // Split JSON
+        ctrl.emit_cli_handoff = true;
+        ctrl.export_output_dir_input = out_dir.to_string_lossy().into_owned();
+        ctrl.apply_export_settings();
+        ctrl.save_project();
+        assert!(!ctrl.status_is_error);
+
+        // Reopen into a fresh controller and run preflight + dry-run plan + export.
+        let mut reopened = DesktopController::new();
+        reopened.project_path_input = proj_path.to_string_lossy().into_owned();
+        reopened.open_project();
+        assert!(!reopened.status_is_error);
+
+        reopened.run_preflight();
+        assert!(!reopened.status_is_error);
+        assert_eq!(reopened.diagnostics.len(), 0);
+
+        reopened.plan_export();
+        assert!(!reopened.status_is_error);
+        assert!(!out_dir.exists());
+
+        reopened.export_package();
+        assert!(!reopened.status_is_error);
+        assert!(out_dir.join("buses.json").is_file());
+        assert!(out_dir.join("aliases.json").is_file());
+        assert!(out_dir.join("assets/ping.wav").is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_surfaces_validation_failures_without_writing() {
+        let root = temp_dir("neg");
+        let out_dir = root.join("blocked_out");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.export_output_dir_input = out_dir.to_string_lossy().into_owned();
+        ctrl.export_package();
+
+        assert!(ctrl.status_is_error);
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.code == "no_buses_defined")
+        );
+        assert!(!out_dir.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_sanitizes_quoted_paths_and_rejects_directories_cleanly() {
+        let root = temp_dir("quotes");
+        let proj_path = root.join("quoted.studio.json");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = format!("  \"{}\"  ", proj_path.display());
+        ctrl.save_project_as();
+        assert!(!ctrl.status_is_error);
+        assert!(proj_path.is_file());
+
+        let mut opener = DesktopController::new();
+        opener.project_path_input = root.to_string_lossy().into_owned();
+        opener.open_project();
+        assert!(opener.status_is_error);
+        assert!(opener.status_banner.contains("is a directory"));
+
+        opener.project_path_input = format!("\"{}\"", proj_path.display());
+        opener.open_project();
+        assert!(!opener.status_is_error);
+        assert_eq!(opener.project_path_input, proj_path.to_string_lossy());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

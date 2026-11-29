@@ -1,173 +1,928 @@
-import { Button, Palette } from "std-widgets.slint";
+import {
+    Button,
+    CheckBox,
+    ComboBox,
+    LineEdit,
+    ScrollView,
+} from "std-widgets.slint";
+import { Theme, AppState, AppActions } from "types.slint";
+export {
+    AppState,
+    AppActions,
+    BusRow,
+    SoundRow,
+    BankRow,
+    SnapshotRow,
+    EventRow,
+    AssetPreviewRow,
+    DiagnosticRow,
+} from "types.slint";
 
-export global Theme {
-    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
-    out property <brush> bg: dark ? #12151a : #f4f6f9;
-    out property <brush> surface: dark ? #1b2028 : #ffffff;
-    out property <brush> surface-border: dark ? #2b323d : #dce2ea;
-    out property <brush> text-primary: dark ? #edf1f7 : #161b22;
-    out property <brush> text-secondary: dark ? #9aa5b4 : #525f70;
-    out property <brush> accent: dark ? #2dd4bf : #0f766e;
-    out property <brush> accent-soft: dark ? #133532 : #e6f6f4;
+component NavTabButton inherits Rectangle {
+    in property <string> label;
+    in property <int> count: -1;
+    in property <bool> active: false;
+    callback clicked();
+
+    background: root.active ? Theme.accent-soft : transparent;
+    border-color: root.active ? Theme.accent : Theme.surface-border;
+    border-width: 1px;
+    border-radius: 6px;
+    height: 34px;
+
+    TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 6px;
+
+        Text {
+            text: root.label;
+            color: root.active ? Theme.accent : Theme.text-primary;
+            font-size: 12px;
+            font-weight: root.active ? 700 : 500;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+
+        if root.count >= 0 : Text {
+            text: "\{root.count}";
+            color: Theme.text-secondary;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
 }
 
-export global AppState {
-    in property <string> app-name: "SceneGrid Studio";
-    in property <string> app-version: "0.1.0";
-    in property <string> tagline: "";
-    in property <string> phase-summary: "";
-    in property <string> scenegrid-status: "";
-    in property <string> scenegrid-summary: "";
-    in property <string> mcp-summary: "";
-    in property <int> refresh-count: 0;
-}
-
-export global AppActions {
-    callback refresh-status();
-}
-
-component InfoCard inherits Rectangle {
-    in property <string> heading;
-    in property <string> badge;
-    in property <string> body;
-
+component SectionCard inherits Rectangle {
+    in property <string> title;
     background: Theme.surface;
     border-color: Theme.surface-border;
     border-width: 1px;
     border-radius: 8px;
 
     VerticalLayout {
-        padding: 14px;
-        spacing: 6px;
-
-        HorizontalLayout {
-            spacing: 8px;
-            Text {
-                text: root.heading;
-                color: Theme.text-primary;
-                font-size: 13px;
-                font-weight: 600;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-            }
-            if root.badge != "" : Rectangle {
-                background: Theme.accent-soft;
-                border-radius: 4px;
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    padding-top: 2px;
-                    padding-bottom: 2px;
-                    Text {
-                        text: root.badge;
-                        color: Theme.accent;
-                        font-size: 11px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-        }
+        padding: 12px;
+        spacing: 10px;
 
         Text {
-            text: root.body;
-            color: Theme.text-secondary;
-            font-size: 12px;
-            wrap: word-wrap;
+            text: root.title;
+            color: Theme.text-primary;
+            font-size: 14px;
+            font-weight: 700;
         }
+
+        @children
     }
+}
+
+component FieldLabel inherits Text {
+    color: Theme.text-secondary;
+    font-size: 11px;
+    font-weight: 600;
+    vertical-alignment: center;
+    width: 120px;
 }
 
 export component MainWindow inherits Window {
     title: AppState.app-name;
-    preferred-width: 720px;
-    preferred-height: 460px;
-    min-width: 560px;
-    min-height: 380px;
+    preferred-width: 1160px;
+    preferred-height: 760px;
+    min-width: 900px;
+    min-height: 600px;
     background: Theme.bg;
 
     VerticalLayout {
-        padding: 24px;
-        spacing: 16px;
+        padding: 12px;
+        spacing: 10px;
 
-        VerticalLayout {
-            spacing: 4px;
+        // Top Project Bar
+        Rectangle {
+            background: Theme.surface;
+            border-color: Theme.surface-border;
+            border-width: 1px;
+            border-radius: 8px;
 
-            HorizontalLayout {
-                spacing: 10px;
-                Text {
-                    text: AppState.app-name;
-                    color: Theme.text-primary;
-                    font-size: 22px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
-                Rectangle {
-                    background: Theme.accent-soft;
-                    border-radius: 4px;
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        padding-top: 3px;
-                        padding-bottom: 3px;
-                        Text {
-                            text: "v\{AppState.app-version}";
-                            color: Theme.accent;
-                            font-size: 11px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
+            VerticalLayout {
+                padding: 10px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: AppState.app-name;
+                        color: Theme.text-primary;
+                        font-size: 16px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Button {
+                        text: "New";
+                        clicked => { AppActions.new-project(); }
+                    }
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        placeholder-text: "Path to .studio.json (or use Browse / Save As)";
+                        text <=> AppState.project-path-input;
+                    }
+                    Button {
+                        text: "Browse...";
+                        clicked => { AppActions.browse-project(); }
+                    }
+                    Button {
+                        text: "Open .studio.json";
+                        clicked => { AppActions.open-project(); }
+                    }
+                    Button {
+                        text: "Save";
+                        clicked => { AppActions.save-project(); }
+                    }
+                    Button {
+                        text: "Save As";
+                        clicked => { AppActions.save-project-as(); }
                     }
                 }
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
-            }
 
-            Text {
-                text: AppState.tagline;
-                color: Theme.text-secondary;
-                font-size: 13px;
-                wrap: word-wrap;
+                // Studio Project Metadata Strip
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "Project:";
+                        color: Theme.text-secondary;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    LineEdit {
+                        width: 160px;
+                        placeholder-text: "Project Name";
+                        text <=> AppState.project-name;
+                    }
+                    Text {
+                        text: "Target Console:";
+                        color: Theme.text-secondary;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    LineEdit {
+                        width: 72px;
+                        placeholder-text: "0.3.0";
+                        text <=> AppState.target-console-version;
+                    }
+                    Text {
+                        text: "Commit:";
+                        color: Theme.text-secondary;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        placeholder-text: "Pinned commit SHA (optional)";
+                        text <=> AppState.target-console-commit;
+                    }
+                    Text {
+                        text: "Fmt v\{AppState.studio-format-version}";
+                        color: Theme.text-secondary;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    Button {
+                        text: "Apply Metadata";
+                        clicked => { AppActions.apply-metadata(); }
+                    }
+                }
             }
         }
 
-        VerticalLayout {
+        // Main Workspace: Left Sidebar + Right Editor Area
+        HorizontalLayout {
             spacing: 10px;
             vertical-stretch: 1;
 
-            InfoCard {
-                heading: "Foundation Scope";
-                badge: "Placeholder Shell";
-                body: AppState.phase-summary;
+            // Entity Navigation
+            Rectangle {
+                width: 175px;
+                background: Theme.surface;
+                border-color: Theme.surface-border;
+                border-width: 1px;
+                border-radius: 8px;
+
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 6px;
+
+                    Text {
+                        text: "Milestone 1 Entities";
+                        color: Theme.text-secondary;
+                        font-size: 11px;
+                        font-weight: 700;
+                    }
+
+                    NavTabButton {
+                        label: "Buses";
+                        count: AppState.bus-count;
+                        active: AppState.active-tab == 0;
+                        clicked => { AppActions.select-tab(0); }
+                    }
+                    NavTabButton {
+                        label: "Sounds";
+                        count: AppState.sound-count;
+                        active: AppState.active-tab == 1;
+                        clicked => { AppActions.select-tab(1); }
+                    }
+                    NavTabButton {
+                        label: "Banks";
+                        count: AppState.bank-count;
+                        active: AppState.active-tab == 2;
+                        clicked => { AppActions.select-tab(2); }
+                    }
+                    NavTabButton {
+                        label: "Snapshots";
+                        count: AppState.snapshot-count;
+                        active: AppState.active-tab == 3;
+                        clicked => { AppActions.select-tab(3); }
+                    }
+                    NavTabButton {
+                        label: "Events";
+                        count: AppState.event-count;
+                        active: AppState.active-tab == 4;
+                        clicked => { AppActions.select-tab(4); }
+                    }
+                    NavTabButton {
+                        label: "Assets";
+                        count: AppState.asset-count;
+                        active: AppState.active-tab == 5;
+                        clicked => { AppActions.select-tab(5); }
+                    }
+                    NavTabButton {
+                        label: "Export";
+                        active: AppState.active-tab == 6;
+                        clicked => { AppActions.select-tab(6); }
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    Text {
+                        text: AppState.scenegrid-status;
+                        color: Theme.text-secondary;
+                        font-size: 10px;
+                        wrap: word-wrap;
+                    }
+
+                    Button {
+                        text: "Run Preflight";
+                        clicked => { AppActions.run-preflight(); }
+                    }
+                }
             }
 
-            InfoCard {
-                heading: "SceneGrid Boundary";
-                badge: AppState.scenegrid-status;
-                body: AppState.scenegrid-summary;
-            }
+            // Active Domain Editor / Export Workspace
+            ScrollView {
+                horizontal-stretch: 1;
+                vertical-stretch: 1;
 
-            InfoCard {
-                heading: "MCP & Shared Core";
-                badge: "UI-Independent";
-                body: AppState.mcp-summary;
+                VerticalLayout {
+                    padding: 2px;
+                    spacing: 10px;
+
+                    // TAB 0: BUSES
+                    if AppState.active-tab == 0 : SectionCard {
+                        title: "Bus Editor (Explicit Gain & Acyclic Sends)";
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Bus ID"; }
+                            LineEdit {
+                                width: 160px;
+                                placeholder-text: "master";
+                                text <=> AppState.bus-form-id;
+                            }
+                            FieldLabel { text: "Gain"; width: 50px; }
+                            LineEdit {
+                                width: 90px;
+                                placeholder-text: "1.0";
+                                text <=> AppState.bus-form-gain;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Send Target Bus"; }
+                            LineEdit {
+                                width: 160px;
+                                placeholder-text: "optional target bus ID";
+                                text <=> AppState.bus-form-send-target;
+                            }
+                            FieldLabel { text: "Send Gain"; width: 70px; }
+                            LineEdit {
+                                width: 90px;
+                                placeholder-text: "0.5";
+                                text <=> AppState.bus-form-send-gain;
+                            }
+                            Button {
+                                text: "Save Bus";
+                                clicked => { AppActions.save-bus(); }
+                            }
+                        }
+
+                        Text {
+                            text: "Configured Buses";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            font-weight: 600;
+                        }
+
+                        for row in AppState.buses : Rectangle {
+                            background: Theme.surface-alt;
+                            border-color: Theme.surface-border;
+                            border-width: 1px;
+                            border-radius: 6px;
+                            HorizontalLayout {
+                                padding: 8px;
+                                spacing: 8px;
+                                Text {
+                                    text: "\{row.id}   |   gain: \{row.gain}   |   sends: \{row.sends-summary}";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                Button {
+                                    text: "Edit";
+                                    clicked => { AppActions.select-bus(row.id); }
+                                }
+                                Button {
+                                    text: "Remove";
+                                    clicked => { AppActions.remove-bus(row.id); }
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 1: LEAF SOUNDS
+                    if AppState.active-tab == 1 : SectionCard {
+                        title: "Leaf Sound Editor (No src indirection; canonical SoundId)";
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Sound ID"; }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                placeholder-text: "ping";
+                                text <=> AppState.sound-form-id;
+                            }
+                            FieldLabel { text: "Bus ID"; width: 70px; }
+                            LineEdit {
+                                width: 140px;
+                                placeholder-text: "master";
+                                text <=> AppState.sound-form-bus-id;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "WAV Source Path"; }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                placeholder-text: "relative/to/project/raw/ping.wav or absolute";
+                                text <=> AppState.sound-form-source-path;
+                            }
+                            Button {
+                                text: "Browse WAV...";
+                                clicked => { AppActions.browse-wav-for-sound(); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Asset Stem"; }
+                            LineEdit {
+                                width: 160px;
+                                placeholder-text: "optional (defaults to sound ID)";
+                                text <=> AppState.sound-form-stem;
+                            }
+                            FieldLabel { text: "Bank ID"; width: 70px; }
+                            LineEdit {
+                                width: 130px;
+                                placeholder-text: "core";
+                                text <=> AppState.sound-form-bank-id;
+                            }
+                            FieldLabel { text: "Manifest Priority"; width: 105px; }
+                            ComboBox {
+                                width: 95px;
+                                model: ["low", "high"];
+                                current-index <=> AppState.sound-form-priority-index;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 14px;
+                            CheckBox {
+                                text: "Sound isLoop";
+                                checked <=> AppState.sound-form-is-loop;
+                            }
+                            CheckBox {
+                                text: "CLI Alias isLooping";
+                                checked <=> AppState.sound-form-chunk-loop;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Variation (opt)"; }
+                            LineEdit {
+                                width: 85px;
+                                placeholder-text: "pitchVar";
+                                text <=> AppState.sound-form-pitch-var;
+                            }
+                            LineEdit {
+                                width: 85px;
+                                placeholder-text: "volumeVar";
+                                text <=> AppState.sound-form-volume-var;
+                            }
+                            LineEdit {
+                                width: 95px;
+                                placeholder-text: "randomOffset";
+                                text <=> AppState.sound-form-random-offset;
+                            }
+                            FieldLabel { text: "Voice (opt)"; width: 70px; }
+                            LineEdit {
+                                width: 75px;
+                                placeholder-text: "priority";
+                                text <=> AppState.sound-form-voice-priority;
+                            }
+                            ComboBox {
+                                width: 110px;
+                                model: ["(none)", "kill", "virtualize"];
+                                current-index <=> AppState.sound-form-voice-virt-index;
+                            }
+                            Button {
+                                text: "Save Leaf Sound";
+                                clicked => { AppActions.save-sound(); }
+                            }
+                        }
+
+                        for row in AppState.sounds : Rectangle {
+                            background: Theme.surface-alt;
+                            border-color: Theme.surface-border;
+                            border-width: 1px;
+                            border-radius: 6px;
+                            HorizontalLayout {
+                                padding: 8px;
+                                spacing: 8px;
+                                Text {
+                                    text: "\{row.id} -> bus:\{row.bus-id}, stem:\{row.stem}, bank:\{row.bank-id}, prio:\{row.priority}, src:\{row.source-path}";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                Button {
+                                    text: "Edit";
+                                    clicked => { AppActions.select-sound(row.id); }
+                                }
+                                Button {
+                                    text: "Remove";
+                                    clicked => { AppActions.remove-sound(row.id); }
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 2: BANKS
+                    if AppState.active-tab == 2 : SectionCard {
+                        title: "Bank Editor (Map Key Is Authoritative)";
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Bank Name / Key"; }
+                            LineEdit {
+                                width: 160px;
+                                placeholder-text: "core";
+                                text <=> AppState.bank-form-id;
+                            }
+                            FieldLabel { text: "Sound IDs"; width: 80px; }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                placeholder-text: "comma-separated sound IDs";
+                                text <=> AppState.bank-form-sounds;
+                            }
+                            Button {
+                                text: "Save Bank";
+                                clicked => { AppActions.save-bank(); }
+                            }
+                        }
+
+                        CheckBox {
+                            text: "Emit optional `id` matching bank key in exported JSON";
+                            checked <=> AppState.emit-bank-id;
+                            toggled => { AppActions.apply-export-settings(); }
+                        }
+
+                        for row in AppState.banks : Rectangle {
+                            background: Theme.surface-alt;
+                            border-color: Theme.surface-border;
+                            border-width: 1px;
+                            border-radius: 6px;
+                            HorizontalLayout {
+                                padding: 8px;
+                                spacing: 8px;
+                                Text {
+                                    text: "\{row.id} (\{row.declared-id}) -> sounds: [\{row.sounds-summary}]";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                Button {
+                                    text: "Edit";
+                                    clicked => { AppActions.select-bank(row.id); }
+                                }
+                                Button {
+                                    text: "Remove";
+                                    clicked => { AppActions.remove-bank(row.id); }
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 3: SNAPSHOTS
+                    if AppState.active-tab == 3 : SectionCard {
+                        title: "Snapshot Editor (Simple Bus-Gain Overrides Only)";
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Snapshot ID"; }
+                            LineEdit {
+                                width: 150px;
+                                placeholder-text: "quiet";
+                                text <=> AppState.snap-form-id;
+                            }
+                            FieldLabel { text: "Bus ID"; width: 55px; }
+                            LineEdit {
+                                width: 130px;
+                                placeholder-text: "master";
+                                text <=> AppState.snap-form-bus-id;
+                            }
+                            FieldLabel { text: "Gain"; width: 45px; }
+                            LineEdit {
+                                width: 80px;
+                                placeholder-text: "0.5";
+                                text <=> AppState.snap-form-gain;
+                            }
+                            Button {
+                                text: "Save Snapshot Gain";
+                                clicked => { AppActions.save-snapshot-gain(); }
+                            }
+                        }
+
+                        for row in AppState.snapshots : Rectangle {
+                            background: Theme.surface-alt;
+                            border-color: Theme.surface-border;
+                            border-width: 1px;
+                            border-radius: 6px;
+                            HorizontalLayout {
+                                padding: 8px;
+                                spacing: 8px;
+                                Text {
+                                    text: "\{row.id} -> \{row.buses-summary}";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                Button {
+                                    text: "Edit";
+                                    clicked => { AppActions.select-snapshot(row.id); }
+                                }
+                                Button {
+                                    text: "Remove";
+                                    clicked => { AppActions.remove-snapshot(row.id); }
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 4: EVENTS
+                    if AppState.active-tab == 4 : SectionCard {
+                        title: "Event Editor (Minimal Play / Stop Actions)";
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Event ID"; }
+                            LineEdit {
+                                width: 140px;
+                                placeholder-text: "play_ping";
+                                text <=> AppState.event-form-id;
+                            }
+                            FieldLabel { text: "Action"; width: 55px; }
+                            ComboBox {
+                                width: 90px;
+                                model: ["play", "stop"];
+                                current-index <=> AppState.event-form-action-index;
+                            }
+                            FieldLabel { text: "Target Sound"; width: 85px; }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                placeholder-text: "ping";
+                                text <=> AppState.event-form-target;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            CheckBox {
+                                text: "Stop allowTail";
+                                checked <=> AppState.event-form-allow-tail;
+                            }
+                            FieldLabel { text: "Fade-out ms (opt)"; width: 110px; }
+                            LineEdit {
+                                width: 100px;
+                                placeholder-text: "250";
+                                text <=> AppState.event-form-fade-out;
+                            }
+                            Button {
+                                text: "Save Event";
+                                clicked => { AppActions.save-event-action(); }
+                            }
+                        }
+
+                        for row in AppState.events : Rectangle {
+                            background: Theme.surface-alt;
+                            border-color: Theme.surface-border;
+                            border-width: 1px;
+                            border-radius: 6px;
+                            HorizontalLayout {
+                                padding: 8px;
+                                spacing: 8px;
+                                Text {
+                                    text: "\{row.id} -> \{row.actions-summary}";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                Button {
+                                    text: "Edit";
+                                    clicked => { AppActions.select-event(row.id); }
+                                }
+                                Button {
+                                    text: "Remove";
+                                    clicked => { AppActions.remove-event(row.id); }
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 5: ASSETS & CLI PREVIEW
+                    if AppState.active-tab == 5 : SectionCard {
+                        title: "WAV Assets & Manifest / CLI Alias Preview";
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Asset Stem"; }
+                            LineEdit {
+                                width: 150px;
+                                placeholder-text: "ping";
+                                text <=> AppState.asset-form-stem;
+                            }
+                            FieldLabel { text: "WAV Path"; width: 70px; }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                placeholder-text: "raw/ping.wav";
+                                text <=> AppState.asset-form-source-path;
+                            }
+                            Button {
+                                text: "Browse WAV...";
+                                clicked => { AppActions.browse-wav-for-asset(); }
+                            }
+                            Button {
+                                text: "Save WAV Ref";
+                                clicked => { AppActions.save-asset(); }
+                            }
+                        }
+
+                        for row in AppState.assets : Rectangle {
+                            background: Theme.surface-alt;
+                            border-color: Theme.surface-border;
+                            border-width: 1px;
+                            border-radius: 6px;
+                            VerticalLayout {
+                                padding: 8px;
+                                spacing: 4px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text {
+                                        text: "Sound: \{row.sound-id} | Stem: \{row.stem} | Export: \{row.export-asset-path}";
+                                        color: Theme.text-primary;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                    }
+                                    Button {
+                                        text: "Validate WAV";
+                                        clicked => { AppActions.validate-asset(row.stem); }
+                                    }
+                                    Button {
+                                        text: "Edit";
+                                        clicked => { AppActions.select-asset(row.stem); }
+                                    }
+                                    Button {
+                                        text: "Remove";
+                                        clicked => { AppActions.remove-asset(row.stem); }
+                                    }
+                                }
+                                Text {
+                                    text: "Source: \{row.source-path} | Resolved: \{row.resolved-path}";
+                                    color: Theme.text-secondary;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: "PCM: \{row.pcm-mib-display} | Loop: \{row.loop-metadata}";
+                                    color: Theme.text-secondary;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: "Manifest: \{row.manifest-entry} | Alias: \{row.alias-entry}";
+                                    color: Theme.text-secondary;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 6: EXPORT PANEL
+                    if AppState.active-tab == 6 : SectionCard {
+                        title: "SceneGrid WAV Package Export";
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Packaging Mode"; }
+                            ComboBox {
+                                width: 220px;
+                                model: ["Combined JSON", "Split JSON", "ES / TypeScript Barrel"];
+                                current-index <=> AppState.packaging-mode-index;
+                            }
+                            FieldLabel { text: "Base URL"; width: 70px; }
+                            LineEdit {
+                                width: 140px;
+                                placeholder-text: "assets";
+                                text <=> AppState.asset-base-url;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Export Destination"; }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                placeholder-text: "path/to/export_out";
+                                text <=> AppState.export-output-dir;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 16px;
+                            CheckBox {
+                                text: "Emit CLI hand-off (aliases.json)";
+                                checked <=> AppState.emit-cli-handoff;
+                            }
+                            CheckBox {
+                                text: "Emit optional bank.id";
+                                checked <=> AppState.emit-bank-id;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Button {
+                                text: "Apply Export Options";
+                                clicked => { AppActions.apply-export-settings(); }
+                            }
+                            Button {
+                                text: "Plan Export (Dry Run)";
+                                clicked => { AppActions.plan-export(); }
+                            }
+                            Button {
+                                text: "Export Package";
+                                clicked => { AppActions.export-package(); }
+                            }
+                        }
+
+                        Rectangle {
+                            background: Theme.surface-alt;
+                            border-color: Theme.surface-border;
+                            border-width: 1px;
+                            border-radius: 6px;
+                            VerticalLayout {
+                                padding: 10px;
+                                spacing: 4px;
+                                Text {
+                                    text: AppState.export-preview-title;
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    wrap: word-wrap;
+                                }
+                                for line in AppState.export-preview-lines : Text {
+                                    text: line;
+                                    color: Theme.text-secondary;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
-        HorizontalLayout {
-            spacing: 12px;
-            Text {
-                text: "Core status checks: \{AppState.refresh-count}";
-                color: Theme.text-secondary;
-                font-size: 12px;
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-            }
-            Button {
-                text: "Refresh Status";
-                clicked => {
-                    AppActions.refresh-status();
+        // Bottom Structured Diagnostics & Status Panel
+        Rectangle {
+            height: 175px;
+            background: Theme.surface;
+            border-color: Theme.surface-border;
+            border-width: 1px;
+            border-radius: 8px;
+
+            VerticalLayout {
+                padding: 10px;
+                spacing: 6px;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    Rectangle {
+                        background: AppState.status-is-error ? Theme.error-soft : Theme.ok-soft;
+                        border-radius: 4px;
+                        horizontal-stretch: 1;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 4px;
+                            padding-bottom: 4px;
+                            Text {
+                                text: AppState.status-banner;
+                                color: AppState.status-is-error ? Theme.error : Theme.ok;
+                                font-size: 12px;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    Text {
+                        text: "Errors: \{AppState.error-count}  |  Warnings: \{AppState.warning-count}";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 4px;
+                        for diag in AppState.diagnostics : Rectangle {
+                            background: diag.severity == "error" ? Theme.error-soft : Theme.warn-soft;
+                            border-radius: 4px;
+                            HorizontalLayout {
+                                padding: 6px;
+                                spacing: 8px;
+                                Text {
+                                    text: "[\{diag.severity}] \{diag.code}";
+                                    color: diag.severity == "error" ? Theme.error : Theme.warn;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    width: 210px;
+                                }
+                                Text {
+                                    text: "id=\{diag.entity-id} | field=\{diag.field-path}";
+                                    color: Theme.text-secondary;
+                                    font-size: 11px;
+                                    width: 230px;
+                                }
+                                Text {
+                                    text: diag.message;
+                                    color: Theme.text-primary;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

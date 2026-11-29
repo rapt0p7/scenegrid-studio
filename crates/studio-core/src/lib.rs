@@ -4,22 +4,32 @@
 //! domain operation can be invoked identically by the desktop UI, a future MCP adapter,
 //! and headless unit tests.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 pub mod operations;
 pub mod scenegrid;
 
-use operations::{ApplicationStatus, OperationError};
+use operations::{
+    ApplicationStatus, AssetPreviewView, BankUpsertInput, BankView, BusUpsertInput, BusView,
+    DiagnosticView, EventActionInput, EventActionView, EventView, ExportConfigUpdate,
+    ExportOutcomeView, ExportPlanPreview, LeafSoundUpsertInput, OperationError,
+    ProjectMetadataUpdate, ProjectSnapshotView, ProjectSummaryView, SnapshotBusGainInput,
+    SnapshotView, SoundView, WavAssetUpsertInput, diagnostics_to_views,
+};
 use scenegrid::export::{
     self, ExportBundle, ValidatedWavAsset, WavAssetPlan, WavPackageExportPlan,
     WavPackageExportResult,
 };
 use scenegrid::model::{
-    BankConfig, BusConfig, EventConfig, ExportPackagingMode, ExportSettings, SnapshotConfig,
-    SoundConfig, StudioProject, WavAssetSpec,
+    BankConfig, BusConfig, CliAliasMetadata, EventAction, EventConfig, ExportPackagingMode,
+    ExportSettings, ManifestPriority, SnapshotBusConfig, SnapshotConfig, SoundConfig, SoundKind,
+    StopOptions, StudioProject, VariationConfig, VoiceConfig, VoiceVirtualization, WavAssetSpec,
 };
+use scenegrid::pcm;
 use scenegrid::validation::{self, EntityType, ValidationReport};
+use scenegrid::wav;
 
 /// Stateful application core shared across UI and MCP adapters.
 #[derive(Debug, Default)]
@@ -83,11 +93,22 @@ impl StudioCore {
         &mut self,
         path: impl AsRef<Path>,
     ) -> Result<&StudioProject, OperationError> {
-        let path_ref = path.as_ref();
-        let content =
-            fs::read_to_string(path_ref).map_err(|err| OperationError::Io(err.to_string()))?;
+        let normalized = normalize_user_file_path(path.as_ref())?;
+        let display_path = resolve_for_display(&normalized);
+        if normalized.is_dir() {
+            return Err(OperationError::Io(format!(
+                "'{}' is a directory; choose a .studio.json file",
+                display_path.display()
+            )));
+        }
+        let content = fs::read_to_string(&normalized).map_err(|err| {
+            OperationError::Io(format!(
+                "failed to read '{}': {err}",
+                display_path.display()
+            ))
+        })?;
         self.open_project_from_str(&content)?;
-        self.record_project_paths(path_ref);
+        self.record_project_paths(&normalized);
         Ok(self
             .active_project
             .as_ref()
@@ -105,15 +126,33 @@ impl StudioCore {
 
     /// Writes the active Studio project JSON file (including Studio-only metadata) to disk.
     pub fn save_project_file(&mut self, path: impl AsRef<Path>) -> Result<(), OperationError> {
-        let path_ref = path.as_ref();
+        let normalized = normalize_user_file_path(path.as_ref())?;
+        let display_path = resolve_for_display(&normalized);
+        if normalized.is_dir() {
+            return Err(OperationError::Io(format!(
+                "'{}' is a directory; include a .studio.json filename",
+                display_path.display()
+            )));
+        }
         let json = self.save_project_to_string()?;
-        if let Some(parent) = path_ref.parent()
+        if let Some(parent) = normalized.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent).map_err(|err| OperationError::Io(err.to_string()))?;
+            fs::create_dir_all(parent).map_err(|err| {
+                OperationError::Io(format!(
+                    "failed to create directory '{}' for '{}': {err}",
+                    resolve_for_display(parent).display(),
+                    display_path.display()
+                ))
+            })?;
         }
-        fs::write(path_ref, json).map_err(|err| OperationError::Io(err.to_string()))?;
-        self.record_project_paths(path_ref);
+        fs::write(&normalized, json).map_err(|err| {
+            OperationError::Io(format!(
+                "failed to write '{}': {err}",
+                display_path.display()
+            ))
+        })?;
+        self.record_project_paths(&normalized);
         Ok(())
     }
 
@@ -125,6 +164,23 @@ impl StudioCore {
     /// Returns the base directory used to resolve relative WAV asset source paths, if any.
     pub fn project_dir(&self) -> Option<&Path> {
         self.project_dir.as_deref()
+    }
+
+    /// Returns the currently loaded or saved `.studio.json` file path, if any.
+    pub fn project_file_path(&self) -> Option<&Path> {
+        self.project_file_path.as_deref()
+    }
+
+    /// Saves the active project to its currently associated `.studio.json` file path.
+    pub fn save_active_project(&mut self) -> Result<PathBuf, OperationError> {
+        let path = self.project_file_path.clone().ok_or_else(|| {
+            OperationError::Io(
+                "project has not been saved to a file yet; use Save As with a .studio.json path"
+                    .to_string(),
+            )
+        })?;
+        self.save_project_file(&path)?;
+        Ok(path)
     }
 
     /// Returns a read-only view of the currently open project, if any.
@@ -518,6 +574,699 @@ impl StudioCore {
         .map_err(OperationError::ValidationFailed)
     }
 
+    /// Updates Studio project metadata (never emitted in exported SceneGrid payloads).
+    pub fn update_project_metadata(
+        &mut self,
+        update: ProjectMetadataUpdate,
+    ) -> Result<(), OperationError> {
+        if update.project_name.trim().is_empty() {
+            return Err(OperationError::InvalidIdentifier {
+                entity_type: EntityType::Project,
+                id: update.project_name,
+            });
+        }
+        let project = self.project_mut()?;
+        project.metadata.project_name = update.project_name.trim().to_string();
+        project.metadata.target_console_version = update.target_console_version.trim().to_string();
+        project.metadata.target_console_commit = update
+            .target_console_commit
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        project.metadata.project_paths.source_wav_dir = update
+            .source_wav_dir
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        project.metadata.project_paths.export_output_dir = update
+            .export_output_dir
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        Ok(())
+    }
+
+    /// Updates Milestone 1 export packaging settings and destination directory.
+    pub fn update_export_config(
+        &mut self,
+        update: ExportConfigUpdate,
+    ) -> Result<(), OperationError> {
+        let project = self.project_mut()?;
+        project.export_settings.packaging_mode = update.packaging_mode.into();
+        project.export_settings.asset_base_url = update.asset_base_url.trim().to_string();
+        project.export_settings.emit_bank_id = update.emit_bank_id;
+        project.export_settings.emit_cli_handoff = update.emit_cli_handoff;
+        project.metadata.project_paths.export_output_dir = update
+            .export_output_dir
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        Ok(())
+    }
+
+    /// Creates or updates a Milestone 1 bus with explicit gain and optional send edge.
+    pub fn upsert_bus_from_input(&mut self, input: BusUpsertInput) -> Result<(), OperationError> {
+        let id = input.id.trim().to_string();
+        ensure_non_empty_id(EntityType::Bus, &id)?;
+        let project = self.project_mut()?;
+        let bus = project
+            .buses
+            .entry(id)
+            .or_insert_with(|| BusConfig::new(input.gain));
+        bus.gain = Some(input.gain);
+
+        if let Some(target) = input
+            .send_target
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let send_gain = input.send_gain.unwrap_or(1.0);
+            bus.sends.insert(target.to_string(), send_gain);
+        }
+        Ok(())
+    }
+
+    /// Removes one send edge from an existing bus.
+    pub fn remove_bus_send(
+        &mut self,
+        bus_id: &str,
+        target_bus: &str,
+    ) -> Result<(), OperationError> {
+        let project = self.project_mut()?;
+        let bus = project
+            .buses
+            .get_mut(bus_id)
+            .ok_or_else(|| OperationError::EntityNotFound {
+                entity_type: EntityType::Bus,
+                id: bus_id.to_string(),
+            })?;
+        if bus.sends.remove(target_bus).is_none() {
+            return Err(OperationError::EntityNotFound {
+                entity_type: EntityType::Bus,
+                id: target_bus.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Registers or updates an authored WAV source asset reference without UI filesystem logic.
+    pub fn upsert_wav_asset_from_input(
+        &mut self,
+        input: WavAssetUpsertInput,
+    ) -> Result<(), OperationError> {
+        let stem = input.stem.trim().to_string();
+        ensure_non_empty_id(EntityType::Asset, &stem)?;
+        let project_dir = self.project_dir.clone();
+        let source_path = input.source_path.trim().to_string();
+        let resolved = export::resolve_asset_source_path(&source_path, project_dir.as_deref());
+
+        let (duration_sec, channels, sample_rate) = match wav::parse_wav_file(&resolved) {
+            Ok(parsed) => (parsed.duration_sec, parsed.channels, parsed.sample_rate),
+            Err(_) => (0.0, 0, 0),
+        };
+
+        let spec = if source_path.is_empty() {
+            WavAssetSpec::new(stem.clone(), duration_sec, channels, sample_rate)
+        } else {
+            WavAssetSpec::with_source(
+                stem.clone(),
+                source_path,
+                duration_sec,
+                channels,
+                sample_rate,
+            )
+        };
+
+        let project = self.project_mut()?;
+        project.assets.insert(stem, spec);
+        Ok(())
+    }
+
+    /// Creates or updates a Milestone 1 leaf sound, optional WAV source, and single-bank membership.
+    pub fn upsert_leaf_sound_from_input(
+        &mut self,
+        input: LeafSoundUpsertInput,
+    ) -> Result<(), OperationError> {
+        let id = input.id.trim().to_string();
+        ensure_non_empty_id(EntityType::Sound, &id)?;
+        let bus_id = input.bus_id.trim().to_string();
+        let stem = input
+            .asset_stem
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| id.clone());
+
+        if let Some(source_path) = input
+            .source_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.upsert_wav_asset_from_input(WavAssetUpsertInput {
+                stem: stem.clone(),
+                source_path: source_path.to_string(),
+            })?;
+        }
+
+        let variation = if input.pitch_var.is_some()
+            || input.volume_var.is_some()
+            || input.random_offset.is_some()
+        {
+            Some(VariationConfig {
+                pitch_var: input.pitch_var,
+                volume_var: input.volume_var,
+                random_offset: input.random_offset,
+            })
+        } else {
+            None
+        };
+
+        let virtualization = input
+            .voice_virtualization
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|s| match s {
+                "kill" => Some(VoiceVirtualization::Kill),
+                "virtualize" => Some(VoiceVirtualization::Virtualize),
+                _ => None,
+            });
+
+        let voice = if input.voice_priority.is_some() || virtualization.is_some() {
+            Some(VoiceConfig {
+                priority: input.voice_priority,
+                virtualization,
+            })
+        } else {
+            None
+        };
+
+        let mut sound = SoundConfig::leaf(bus_id, stem.clone());
+        sound.explicit_stem_mapping = stem != id;
+        sound.manifest_priority = if input.manifest_priority_high {
+            ManifestPriority::High
+        } else {
+            ManifestPriority::Low
+        };
+        sound.is_loop = if input.is_loop { Some(true) } else { None };
+        sound.variation = variation;
+        sound.voice = voice;
+        sound.cli_alias = if input.chunk_is_looping {
+            Some(CliAliasMetadata {
+                chunk_is_looping: Some(true),
+                force_structured: false,
+            })
+        } else {
+            None
+        };
+
+        let project = self.project_mut()?;
+        project.sounds.insert(id.clone(), sound);
+
+        if let Some(bank_id) = input
+            .bank_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            for (existing_bank_id, bank) in &mut project.banks {
+                if existing_bank_id != bank_id {
+                    bank.sounds.retain(|s| s != &id);
+                }
+            }
+            let target_bank = project.banks.entry(bank_id.to_string()).or_default();
+            if !target_bank.sounds.iter().any(|s| s == &id) {
+                target_bank.sounds.push(id);
+            }
+        }
+        Ok(())
+    }
+
+    /// Creates or updates a named bank preserving authoritative map-key identity.
+    pub fn upsert_bank_from_input(&mut self, input: BankUpsertInput) -> Result<(), OperationError> {
+        let id = input.id.trim().to_string();
+        ensure_non_empty_id(EntityType::Bank, &id)?;
+        let sounds: Vec<String> = input
+            .sounds
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        let project = self.project_mut()?;
+        let bank = project.banks.entry(id).or_default();
+        bank.sounds = sounds;
+        Ok(())
+    }
+
+    /// Creates or updates a single bus-gain entry inside a Milestone 1 snapshot.
+    pub fn upsert_snapshot_bus_gain(
+        &mut self,
+        input: SnapshotBusGainInput,
+    ) -> Result<(), OperationError> {
+        let snapshot_id = input.snapshot_id.trim().to_string();
+        ensure_non_empty_id(EntityType::Snapshot, &snapshot_id)?;
+        let bus_id = input.bus_id.trim().to_string();
+        ensure_non_empty_id(EntityType::Bus, &bus_id)?;
+
+        let project = self.project_mut()?;
+        let snap = project.snapshots.entry(snapshot_id).or_default();
+        snap.buses
+            .insert(bus_id, SnapshotBusConfig::new(input.gain));
+        Ok(())
+    }
+
+    /// Adds or replaces a `play`/`stop` action on a Milestone 1 event.
+    pub fn upsert_event_action(&mut self, input: EventActionInput) -> Result<(), OperationError> {
+        let event_id = input.event_id.trim().to_string();
+        ensure_non_empty_id(EntityType::Event, &event_id)?;
+        let target = input.target.trim().to_string();
+        ensure_non_empty_id(EntityType::Sound, &target)?;
+
+        let action = match input.action_type.trim().to_ascii_lowercase().as_str() {
+            "play" => EventAction::Play { target },
+            "stop" => {
+                let options = if input.allow_tail || input.fade_out.is_some() {
+                    Some(StopOptions {
+                        allow_tail: if input.allow_tail { Some(true) } else { None },
+                        fade_out: input.fade_out,
+                    })
+                } else {
+                    None
+                };
+                EventAction::Stop { target, options }
+            }
+            other => {
+                return Err(OperationError::InvalidIdentifier {
+                    entity_type: EntityType::Event,
+                    id: other.to_string(),
+                });
+            }
+        };
+
+        let project = self.project_mut()?;
+        let event = project.events.entry(event_id).or_default();
+        event.actions = vec![action];
+        Ok(())
+    }
+
+    /// Returns a complete UI/MCP-neutral snapshot of the active project and live preflight diagnostics.
+    pub fn project_snapshot_view(&self) -> Result<ProjectSnapshotView, OperationError> {
+        let project = self.project_ref()?;
+        let report = validation::validate_project(project);
+        let diagnostics = diagnostics_to_views(&report);
+
+        let summary = ProjectSummaryView {
+            project_name: project.metadata.project_name.clone(),
+            studio_format_version: project.metadata.studio_format_version.clone(),
+            target_console_version: project.metadata.target_console_version.clone(),
+            target_console_commit: project
+                .metadata
+                .target_console_commit
+                .clone()
+                .unwrap_or_default(),
+            project_file_path: self
+                .project_file_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            source_wav_dir: project
+                .metadata
+                .project_paths
+                .source_wav_dir
+                .clone()
+                .unwrap_or_default(),
+            export_output_dir: project
+                .metadata
+                .project_paths
+                .export_output_dir
+                .clone()
+                .unwrap_or_default(),
+            packaging_mode: project.export_settings.packaging_mode.into(),
+            asset_base_url: project.export_settings.asset_base_url.clone(),
+            emit_bank_id: project.export_settings.emit_bank_id,
+            emit_cli_handoff: project.export_settings.emit_cli_handoff,
+        };
+
+        let buses = project
+            .buses
+            .iter()
+            .map(|(id, bus)| BusView {
+                id: id.clone(),
+                gain: bus.gain,
+                sends: bus.sends.iter().map(|(k, v)| (k.clone(), *v)).collect(),
+            })
+            .collect();
+
+        let mut sound_to_bank = BTreeMap::<&str, &str>::new();
+        for (bank_id, bank) in &project.banks {
+            for s in &bank.sounds {
+                sound_to_bank.entry(s.as_str()).or_insert(bank_id.as_str());
+            }
+        }
+
+        let sounds = project
+            .sounds
+            .iter()
+            .map(|(id, sound)| {
+                let source_path = project
+                    .assets
+                    .get(&sound.asset_stem)
+                    .and_then(|spec| spec.source_path.clone())
+                    .unwrap_or_default();
+                let (pitch_var, volume_var, random_offset) = match sound.variation {
+                    Some(ref v) => (v.pitch_var, v.volume_var, v.random_offset),
+                    None => (None, None, None),
+                };
+                let (voice_priority, voice_virtualization) = match sound.voice {
+                    Some(ref v) => (
+                        v.priority,
+                        match v.virtualization {
+                            Some(VoiceVirtualization::Kill) => "kill".to_string(),
+                            Some(VoiceVirtualization::Virtualize) => "virtualize".to_string(),
+                            None => String::new(),
+                        },
+                    ),
+                    None => (None, String::new()),
+                };
+                SoundView {
+                    id: id.clone(),
+                    bus_id: sound.bus_id.clone(),
+                    asset_stem: sound.asset_stem.clone(),
+                    source_path,
+                    bank_id: sound_to_bank
+                        .get(id.as_str())
+                        .copied()
+                        .unwrap_or("")
+                        .to_string(),
+                    manifest_priority: match sound.manifest_priority {
+                        ManifestPriority::Low => "low".to_string(),
+                        ManifestPriority::High => "high".to_string(),
+                    },
+                    is_loop: sound.is_loop.unwrap_or(false),
+                    pitch_var,
+                    volume_var,
+                    random_offset,
+                    voice_priority,
+                    voice_virtualization,
+                    chunk_is_looping: sound
+                        .cli_alias
+                        .as_ref()
+                        .and_then(|meta| meta.chunk_is_looping)
+                        .unwrap_or(false),
+                }
+            })
+            .collect();
+
+        let banks = project
+            .banks
+            .iter()
+            .map(|(id, bank)| BankView {
+                id: id.clone(),
+                declared_id: bank.id.clone(),
+                sounds: bank.sounds.clone(),
+            })
+            .collect();
+
+        let snapshots = project
+            .snapshots
+            .iter()
+            .map(|(id, snap)| SnapshotView {
+                id: id.clone(),
+                bus_gains: snap
+                    .buses
+                    .iter()
+                    .map(|(b, g)| (b.clone(), g.gain))
+                    .collect(),
+            })
+            .collect();
+
+        let events = project
+            .events
+            .iter()
+            .map(|(id, evt)| EventView {
+                id: id.clone(),
+                actions: evt
+                    .actions
+                    .iter()
+                    .map(|action| match action {
+                        EventAction::Play { target } => EventActionView {
+                            action_type: "play".to_string(),
+                            target: target.clone(),
+                            allow_tail: None,
+                            fade_out: None,
+                        },
+                        EventAction::Stop { target, options } => EventActionView {
+                            action_type: "stop".to_string(),
+                            target: target.clone(),
+                            allow_tail: options.as_ref().and_then(|o| o.allow_tail),
+                            fade_out: options.as_ref().and_then(|o| o.fade_out),
+                        },
+                    })
+                    .collect(),
+            })
+            .collect();
+
+        let assets = self.build_asset_preview_rows(project);
+
+        Ok(ProjectSnapshotView {
+            summary,
+            buses,
+            sounds,
+            banks,
+            snapshots,
+            events,
+            assets,
+            diagnostics,
+        })
+    }
+
+    /// Runs Milestone 1 preflight validation and returns structured `DiagnosticView` records.
+    pub fn preflight_diagnostics_view(&self) -> Result<Vec<DiagnosticView>, OperationError> {
+        let report = self.preflight_validate()?;
+        Ok(diagnostics_to_views(&report))
+    }
+
+    /// Builds a dry-run WAV package export preview without writing files to disk.
+    pub fn plan_wav_package_preview(
+        &self,
+        output_dir: impl AsRef<Path>,
+    ) -> Result<ExportPlanPreview, OperationError> {
+        let plan = self.plan_wav_package_export(output_dir)?;
+        let emit_cli = self.project_ref()?.export_settings.emit_cli_handoff;
+
+        let assets = plan
+            .assets
+            .iter()
+            .map(|planned| {
+                let resolved_path = planned.source_path.to_string_lossy().into_owned();
+                let source_path = self
+                    .active_project
+                    .as_ref()
+                    .and_then(|p| p.assets.get(&planned.stem))
+                    .and_then(|spec| spec.source_path.clone())
+                    .unwrap_or_else(|| resolved_path.clone());
+                let priority_str = match planned.priority {
+                    ManifestPriority::Low => "low",
+                    ManifestPriority::High => "high",
+                };
+                let manifest_entry = format!(
+                    "{{\"url\":\"{}\",\"priority\":\"{}\"}}",
+                    planned.manifest_url, priority_str
+                );
+                let alias_entry = if emit_cli {
+                    format_alias_preview(
+                        &planned.stem,
+                        planned.priority,
+                        planned.alias_is_looping == Some(true),
+                    )
+                } else {
+                    "CLI hand-off disabled".to_string()
+                };
+                let is_loop = self
+                    .active_project
+                    .as_ref()
+                    .and_then(|p| p.sounds.get(&planned.sound_id))
+                    .and_then(|s| s.is_loop)
+                    .unwrap_or(false);
+                AssetPreviewView {
+                    sound_id: planned.sound_id.clone(),
+                    stem: planned.stem.clone(),
+                    source_path,
+                    resolved_path,
+                    export_asset_path: planned.destination_relative_path.clone(),
+                    pcm_mib_display: format!(
+                        "{:.6} MiB ({} frames, {}ch, {} Hz)",
+                        planned.pcm_size_mib,
+                        planned.sample_frames,
+                        planned.channels,
+                        planned.sample_rate
+                    ),
+                    manifest_entry,
+                    alias_entry,
+                    loop_metadata: format!(
+                        "sound.isLoop={}, cli.isLooping={}",
+                        is_loop,
+                        planned.alias_is_looping == Some(true)
+                    ),
+                }
+            })
+            .collect();
+
+        Ok(ExportPlanPreview {
+            packaging_mode: plan.packaging_mode.into(),
+            output_dir: plan.output_dir.to_string_lossy().into_owned(),
+            planned_files: plan.files.keys().cloned().collect(),
+            assets,
+            warnings: plan
+                .warnings
+                .iter()
+                .map(operations::diagnostic_to_view)
+                .collect(),
+        })
+    }
+
+    /// Executes preflight validation and transactional WAV package export, returning summary views.
+    pub fn export_wav_package_view(
+        &self,
+        output_dir: impl AsRef<Path>,
+    ) -> Result<ExportOutcomeView, OperationError> {
+        let res = self.export_wav_package(output_dir)?;
+        Ok(ExportOutcomeView {
+            packaging_mode: res.plan.packaging_mode.into(),
+            output_dir: res.plan.output_dir.to_string_lossy().into_owned(),
+            written_files: res
+                .written_files
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+            copied_wavs: res
+                .copied_wavs
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+            warnings: res
+                .plan
+                .warnings
+                .iter()
+                .map(operations::diagnostic_to_view)
+                .collect(),
+        })
+    }
+
+    fn build_asset_preview_rows(&self, project: &StudioProject) -> Vec<AssetPreviewView> {
+        let clean_base = project.export_settings.asset_base_url.trim_end_matches('/');
+        let mut rows = Vec::new();
+        let mut referenced_stems = BTreeSet::new();
+
+        for (sound_id, sound) in &project.sounds {
+            if sound.kind != SoundKind::Leaf {
+                continue;
+            }
+            referenced_stems.insert(sound.asset_stem.as_str());
+            rows.push(
+                self.preview_row_for(
+                    sound_id,
+                    &sound.asset_stem,
+                    sound.manifest_priority,
+                    sound.is_loop.unwrap_or(false),
+                    sound
+                        .cli_alias
+                        .as_ref()
+                        .and_then(|meta| meta.chunk_is_looping)
+                        == Some(true),
+                    project,
+                    clean_base,
+                ),
+            );
+        }
+
+        for stem in project.assets.keys() {
+            if !referenced_stems.contains(stem.as_str()) {
+                rows.push(self.preview_row_for(
+                    "(unassigned)",
+                    stem,
+                    ManifestPriority::Low,
+                    false,
+                    false,
+                    project,
+                    clean_base,
+                ));
+            }
+        }
+
+        rows
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn preview_row_for(
+        &self,
+        sound_id: &str,
+        stem: &str,
+        priority: ManifestPriority,
+        is_loop: bool,
+        chunk_is_looping: bool,
+        project: &StudioProject,
+        clean_base: &str,
+    ) -> AssetPreviewView {
+        let spec = project.assets.get(stem);
+        let source_path = spec.and_then(|s| s.source_path.clone()).unwrap_or_default();
+        let resolved_path = if source_path.is_empty() {
+            String::new()
+        } else {
+            let resolved =
+                export::resolve_asset_source_path(&source_path, self.project_dir.as_deref());
+            fs::canonicalize(&resolved)
+                .unwrap_or(resolved)
+                .to_string_lossy()
+                .into_owned()
+        };
+
+        let pcm_mib_display = if !resolved_path.is_empty()
+            && let Ok(parsed) = wav::parse_wav_file(Path::new(&resolved_path))
+        {
+            format!(
+                "{:.6} MiB ({} frames, {}ch, {} Hz)",
+                parsed.pcm_size_mib, parsed.sample_frames, parsed.channels, parsed.sample_rate
+            )
+        } else if let Some(s) = spec
+            && s.duration_sec > 0.0
+            && s.channels > 0
+            && s.sample_rate > 0
+        {
+            format!(
+                "{:.6} MiB (metadata)",
+                pcm::calculate_pcm_mib(s.duration_sec, s.channels, s.sample_rate)
+            )
+        } else {
+            "Unvalidated / pending source WAV".to_string()
+        };
+
+        let priority_str = match priority {
+            ManifestPriority::Low => "low",
+            ManifestPriority::High => "high",
+        };
+        let manifest_url = format!("{clean_base}/{stem}.wav");
+        let manifest_entry =
+            format!("{{\"url\":\"{manifest_url}\",\"priority\":\"{priority_str}\"}}");
+        let alias_entry = if project.export_settings.emit_cli_handoff {
+            format_alias_preview(stem, priority, chunk_is_looping)
+        } else {
+            "CLI hand-off disabled".to_string()
+        };
+
+        AssetPreviewView {
+            sound_id: sound_id.to_string(),
+            stem: stem.to_string(),
+            source_path,
+            resolved_path,
+            export_asset_path: format!("assets/{stem}.wav"),
+            pcm_mib_display,
+            manifest_entry,
+            alias_entry,
+            loop_metadata: format!("sound.isLoop={is_loop}, cli.isLooping={chunk_is_looping}"),
+        }
+    }
+
     fn record_project_paths(&mut self, file_path: &Path) {
         self.project_file_path = Some(file_path.to_path_buf());
         self.project_dir = file_path.parent().map(|parent| {
@@ -550,6 +1299,53 @@ fn ensure_non_empty_id(entity_type: EntityType, id: &str) -> Result<(), Operatio
         });
     }
     Ok(())
+}
+
+fn normalize_user_file_path(path: &Path) -> Result<PathBuf, OperationError> {
+    let raw = path.to_string_lossy();
+    let mut trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed = trimmed[1..trimmed.len() - 1].trim();
+    }
+
+    if trimmed.is_empty() {
+        return Err(OperationError::Io("project file path is empty".to_string()));
+    }
+
+    if trimmed.ends_with('/') || trimmed.ends_with('\\') {
+        return Err(OperationError::Io(format!(
+            "'{trimmed}' is a directory path; include a .studio.json filename"
+        )));
+    }
+
+    Ok(PathBuf::from(trimmed))
+}
+
+fn resolve_for_display(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn format_alias_preview(stem: &str, priority: ManifestPriority, chunk_is_looping: bool) -> String {
+    let priority_str = match priority {
+        ManifestPriority::Low => "low",
+        ManifestPriority::High => "high",
+    };
+    if chunk_is_looping {
+        format!("{{\"file\":\"{stem}\",\"priority\":\"{priority_str}\",\"isLooping\":true}}")
+    } else if priority == ManifestPriority::High {
+        format!("{{\"file\":\"{stem}\",\"priority\":\"high\"}}")
+    } else {
+        format!("\"{stem}\"")
+    }
 }
 
 #[cfg(test)]

@@ -9,5 +9,8 @@ description = "Slint desktop shell for SceneGrid Studio"
 slint = "1.19"
 studio-core = { path = "../studio-core" }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Controls_Dialogs"] }
+
 [build-dependencies]
 slint-build = "1.19"

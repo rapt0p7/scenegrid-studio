@@ -1,42 +1,677 @@
 // Prevent console window in addition to Slint window in Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod controller;
+mod dialogs;
+
 use std::cell::RefCell;
 use std::error::Error;
+use std::path::Path;
 use std::rc::Rc;
 
-use studio_core::StudioCore;
-use studio_core::operations::ApplicationStatus;
+use slint::{ModelRc, SharedString, VecModel};
+
+use controller::{DesktopController, sanitize_path_input};
 
 slint::include_modules!();
 
-fn apply_status(ui: &MainWindow, status: &ApplicationStatus) {
+fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
+    let status = ctrl.application_status();
     let state = ui.global::<AppState>();
+
     state.set_app_name(status.name.into());
     state.set_app_version(status.version.into());
-    state.set_tagline(status.tagline.into());
-    state.set_phase_summary(status.phase_summary.into());
     state.set_scenegrid_status(status.scenegrid.status.label().into());
-    state.set_scenegrid_summary(status.scenegrid.summary.into());
-    state.set_mcp_summary(status.mcp_summary.into());
-    state.set_refresh_count(status.refresh_count.min(i32::MAX as u64) as i32);
+    state.set_active_tab(ctrl.active_tab);
+
+    state.set_studio_format_version(ctrl.snapshot.summary.studio_format_version.clone().into());
+    state.set_project_path_input(ctrl.project_path_input.clone().into());
+    state.set_project_name(ctrl.project_name_input.clone().into());
+    state.set_target_console_version(ctrl.target_console_version_input.clone().into());
+    state.set_target_console_commit(ctrl.target_console_commit_input.clone().into());
+    state.set_source_wav_dir(ctrl.source_wav_dir_input.clone().into());
+
+    state.set_status_banner(ctrl.status_banner.clone().into());
+    state.set_status_is_error(ctrl.status_is_error);
+
+    let err_count = ctrl
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == "error")
+        .count() as i32;
+    let warn_count = ctrl
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == "warning")
+        .count() as i32;
+    state.set_error_count(err_count);
+    state.set_warning_count(warn_count);
+
+    let bus_rows: Vec<BusRow> = ctrl
+        .snapshot
+        .buses
+        .iter()
+        .map(|b| BusRow {
+            id: b.id.clone().into(),
+            gain: b
+                .gain
+                .map(|g| g.to_string())
+                .unwrap_or_else(|| "<missing>".to_string())
+                .into(),
+            sends_summary: if b.sends.is_empty() {
+                "none".into()
+            } else {
+                b.sends
+                    .iter()
+                    .map(|(t, g)| format!("{t}:{g}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+                    .into()
+            },
+        })
+        .collect();
+    state.set_bus_count(bus_rows.len() as i32);
+    state.set_buses(ModelRc::new(VecModel::from(bus_rows)));
+
+    let sound_rows: Vec<SoundRow> = ctrl
+        .snapshot
+        .sounds
+        .iter()
+        .map(|s| SoundRow {
+            id: s.id.clone().into(),
+            bus_id: s.bus_id.clone().into(),
+            stem: s.asset_stem.clone().into(),
+            bank_id: s.bank_id.clone().into(),
+            priority: s.manifest_priority.clone().into(),
+            is_loop: s.is_loop,
+            source_path: s.source_path.clone().into(),
+        })
+        .collect();
+    state.set_sound_count(sound_rows.len() as i32);
+    state.set_sounds(ModelRc::new(VecModel::from(sound_rows)));
+
+    let bank_rows: Vec<BankRow> = ctrl
+        .snapshot
+        .banks
+        .iter()
+        .map(|b| BankRow {
+            id: b.id.clone().into(),
+            declared_id: b
+                .declared_id
+                .as_deref()
+                .unwrap_or("omitted (key authoritative)")
+                .into(),
+            sounds_summary: b.sounds.join(", ").into(),
+        })
+        .collect();
+    state.set_bank_count(bank_rows.len() as i32);
+    state.set_banks(ModelRc::new(VecModel::from(bank_rows)));
+
+    let snap_rows: Vec<SnapshotRow> = ctrl
+        .snapshot
+        .snapshots
+        .iter()
+        .map(|s| SnapshotRow {
+            id: s.id.clone().into(),
+            buses_summary: s
+                .bus_gains
+                .iter()
+                .map(|(b, g)| {
+                    format!(
+                        "{b}={}",
+                        g.map(|v| v.to_string())
+                            .unwrap_or_else(|| "<missing>".to_string())
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+                .into(),
+        })
+        .collect();
+    state.set_snapshot_count(snap_rows.len() as i32);
+    state.set_snapshots(ModelRc::new(VecModel::from(snap_rows)));
+
+    let event_rows: Vec<EventRow> = ctrl
+        .snapshot
+        .events
+        .iter()
+        .map(|e| EventRow {
+            id: e.id.clone().into(),
+            actions_summary: e
+                .actions
+                .iter()
+                .map(|a| match a.fade_out {
+                    Some(ms) => format!("{}({}) [fadeOut={}ms]", a.action_type, a.target, ms),
+                    None => format!("{}({})", a.action_type, a.target),
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+                .into(),
+        })
+        .collect();
+    state.set_event_count(event_rows.len() as i32);
+    state.set_events(ModelRc::new(VecModel::from(event_rows)));
+
+    let asset_rows: Vec<AssetPreviewRow> = ctrl
+        .snapshot
+        .assets
+        .iter()
+        .map(|a| AssetPreviewRow {
+            sound_id: a.sound_id.clone().into(),
+            stem: a.stem.clone().into(),
+            source_path: a.source_path.clone().into(),
+            resolved_path: a.resolved_path.clone().into(),
+            export_asset_path: a.export_asset_path.clone().into(),
+            pcm_mib_display: a.pcm_mib_display.clone().into(),
+            manifest_entry: a.manifest_entry.clone().into(),
+            alias_entry: a.alias_entry.clone().into(),
+            loop_metadata: a.loop_metadata.clone().into(),
+        })
+        .collect();
+    state.set_asset_count(asset_rows.len() as i32);
+    state.set_assets(ModelRc::new(VecModel::from(asset_rows)));
+
+    let diag_rows: Vec<DiagnosticRow> = ctrl
+        .diagnostics
+        .iter()
+        .map(|d| DiagnosticRow {
+            severity: d.severity.clone().into(),
+            code: d.code.clone().into(),
+            entity_id: d.entity_id.clone().into(),
+            field_path: d.field_path.clone().into(),
+            message: d.message.clone().into(),
+        })
+        .collect();
+    state.set_diagnostics(ModelRc::new(VecModel::from(diag_rows)));
+
+    // Sync active form fields
+    state.set_bus_form_id(ctrl.bus_form.id.clone().into());
+    state.set_bus_form_gain(ctrl.bus_form.gain.clone().into());
+    state.set_bus_form_send_target(ctrl.bus_form.send_target.clone().into());
+    state.set_bus_form_send_gain(ctrl.bus_form.send_gain.clone().into());
+
+    state.set_sound_form_id(ctrl.sound_form.id.clone().into());
+    state.set_sound_form_bus_id(ctrl.sound_form.bus_id.clone().into());
+    state.set_sound_form_source_path(ctrl.sound_form.source_path.clone().into());
+    state.set_sound_form_stem(ctrl.sound_form.stem.clone().into());
+    state.set_sound_form_bank_id(ctrl.sound_form.bank_id.clone().into());
+    state.set_sound_form_priority_index(ctrl.sound_form.priority_index);
+    state.set_sound_form_is_loop(ctrl.sound_form.is_loop);
+    state.set_sound_form_chunk_loop(ctrl.sound_form.chunk_loop);
+    state.set_sound_form_pitch_var(ctrl.sound_form.pitch_var.clone().into());
+    state.set_sound_form_volume_var(ctrl.sound_form.volume_var.clone().into());
+    state.set_sound_form_random_offset(ctrl.sound_form.random_offset.clone().into());
+    state.set_sound_form_voice_priority(ctrl.sound_form.voice_priority.clone().into());
+    state.set_sound_form_voice_virt_index(ctrl.sound_form.voice_virt_index);
+
+    state.set_bank_form_id(ctrl.bank_form.id.clone().into());
+    state.set_bank_form_sounds(ctrl.bank_form.sounds.clone().into());
+
+    state.set_snap_form_id(ctrl.snapshot_form.id.clone().into());
+    state.set_snap_form_bus_id(ctrl.snapshot_form.bus_id.clone().into());
+    state.set_snap_form_gain(ctrl.snapshot_form.gain.clone().into());
+
+    state.set_event_form_id(ctrl.event_form.id.clone().into());
+    state.set_event_form_action_index(ctrl.event_form.action_index);
+    state.set_event_form_target(ctrl.event_form.target.clone().into());
+    state.set_event_form_allow_tail(ctrl.event_form.allow_tail);
+    state.set_event_form_fade_out(ctrl.event_form.fade_out.clone().into());
+
+    state.set_asset_form_stem(ctrl.asset_form.stem.clone().into());
+    state.set_asset_form_source_path(ctrl.asset_form.source_path.clone().into());
+
+    state.set_packaging_mode_index(ctrl.packaging_mode_index);
+    state.set_export_output_dir(ctrl.export_output_dir_input.clone().into());
+    state.set_asset_base_url(ctrl.asset_base_url_input.clone().into());
+    state.set_emit_cli_handoff(ctrl.emit_cli_handoff);
+    state.set_emit_bank_id(ctrl.emit_bank_id);
+    state.set_export_preview_title(ctrl.export_preview_title.clone().into());
+    let preview_lines: Vec<SharedString> = ctrl
+        .export_preview_lines
+        .iter()
+        .map(|s| s.clone().into())
+        .collect();
+    state.set_export_preview_lines(ModelRc::new(VecModel::from(preview_lines)));
+}
+
+fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
+    let state = ui.global::<AppState>();
+    ctrl.project_path_input = state.get_project_path_input().into();
+    ctrl.project_name_input = state.get_project_name().into();
+    ctrl.target_console_version_input = state.get_target_console_version().into();
+    ctrl.target_console_commit_input = state.get_target_console_commit().into();
+    ctrl.source_wav_dir_input = state.get_source_wav_dir().into();
+
+    ctrl.bus_form.id = state.get_bus_form_id().into();
+    ctrl.bus_form.gain = state.get_bus_form_gain().into();
+    ctrl.bus_form.send_target = state.get_bus_form_send_target().into();
+    ctrl.bus_form.send_gain = state.get_bus_form_send_gain().into();
+
+    ctrl.sound_form.id = state.get_sound_form_id().into();
+    ctrl.sound_form.bus_id = state.get_sound_form_bus_id().into();
+    ctrl.sound_form.source_path = state.get_sound_form_source_path().into();
+    ctrl.sound_form.stem = state.get_sound_form_stem().into();
+    ctrl.sound_form.bank_id = state.get_sound_form_bank_id().into();
+    ctrl.sound_form.priority_index = state.get_sound_form_priority_index();
+    ctrl.sound_form.is_loop = state.get_sound_form_is_loop();
+    ctrl.sound_form.chunk_loop = state.get_sound_form_chunk_loop();
+    ctrl.sound_form.pitch_var = state.get_sound_form_pitch_var().into();
+    ctrl.sound_form.volume_var = state.get_sound_form_volume_var().into();
+    ctrl.sound_form.random_offset = state.get_sound_form_random_offset().into();
+    ctrl.sound_form.voice_priority = state.get_sound_form_voice_priority().into();
+    ctrl.sound_form.voice_virt_index = state.get_sound_form_voice_virt_index();
+
+    ctrl.bank_form.id = state.get_bank_form_id().into();
+    ctrl.bank_form.sounds = state.get_bank_form_sounds().into();
+
+    ctrl.snapshot_form.id = state.get_snap_form_id().into();
+    ctrl.snapshot_form.bus_id = state.get_snap_form_bus_id().into();
+    ctrl.snapshot_form.gain = state.get_snap_form_gain().into();
+
+    ctrl.event_form.id = state.get_event_form_id().into();
+    ctrl.event_form.action_index = state.get_event_form_action_index();
+    ctrl.event_form.target = state.get_event_form_target().into();
+    ctrl.event_form.allow_tail = state.get_event_form_allow_tail();
+    ctrl.event_form.fade_out = state.get_event_form_fade_out().into();
+
+    ctrl.asset_form.stem = state.get_asset_form_stem().into();
+    ctrl.asset_form.source_path = state.get_asset_form_source_path().into();
+
+    ctrl.packaging_mode_index = state.get_packaging_mode_index();
+    ctrl.export_output_dir_input = state.get_export_output_dir().into();
+    ctrl.asset_base_url_input = state.get_asset_base_url().into();
+    ctrl.emit_cli_handoff = state.get_emit_cli_handoff();
+    ctrl.emit_bank_id = state.get_emit_bank_id();
+}
+
+macro_rules! bind_action {
+    ($actions:expr, $ui:expr, $ctrl:expr, $setter:ident, $body:expr) => {{
+        let ui_weak = $ui.as_weak();
+        let ctrl_ref = Rc::clone(&$ctrl);
+        $actions.$setter(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut ctrl = ctrl_ref.borrow_mut();
+                pull_forms_from_ui(&ui, &mut ctrl);
+                $body(&mut ctrl);
+                sync_state_to_ui(&ui, &ctrl);
+            }
+        });
+    }};
+}
+
+macro_rules! bind_arg_action {
+    ($actions:expr, $ui:expr, $ctrl:expr, $setter:ident, $arg_ty:ty, $body:expr) => {{
+        let ui_weak = $ui.as_weak();
+        let ctrl_ref = Rc::clone(&$ctrl);
+        $actions.$setter(move |arg: $arg_ty| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut ctrl = ctrl_ref.borrow_mut();
+                pull_forms_from_ui(&ui, &mut ctrl);
+                $body(&mut ctrl, arg);
+                sync_state_to_ui(&ui, &ctrl);
+            }
+        });
+    }};
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let core = Rc::new(RefCell::new(StudioCore::new()));
+    let ctrl = Rc::new(RefCell::new(DesktopController::new()));
     let ui = MainWindow::new()?;
+    sync_state_to_ui(&ui, &ctrl.borrow());
 
-    let initial_status = core.borrow().application_status();
-    apply_status(&ui, &initial_status);
+    let actions = ui.global::<AppActions>();
 
-    let ui_handle = ui.as_weak();
-    let core_for_refresh = Rc::clone(&core);
-    ui.global::<AppActions>().on_refresh_status(move || {
-        let updated = core_for_refresh.borrow_mut().refresh_status();
-        if let Some(ui) = ui_handle.upgrade() {
-            apply_status(&ui, &updated);
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_new_project,
+        |c: &mut DesktopController| c.new_project()
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_browse_project,
+        |c: &mut DesktopController| {
+            if let Some(chosen) = dialogs::pick_open_studio_project(&c.project_path_input) {
+                c.project_path_input = chosen;
+                c.open_project();
+            } else {
+                c.set_status_info("Open project cancelled.");
+            }
         }
-    });
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_open_project,
+        |c: &mut DesktopController| {
+            let cleaned = sanitize_path_input(&c.project_path_input);
+            if cleaned.is_empty() || Path::new(&cleaned).is_dir() {
+                if let Some(chosen) = dialogs::pick_open_studio_project(&cleaned) {
+                    c.project_path_input = chosen;
+                    c.open_project();
+                } else {
+                    c.set_status_info("Open project cancelled.");
+                }
+            } else {
+                c.project_path_input = cleaned;
+                c.open_project();
+            }
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_save_project,
+        |c: &mut DesktopController| {
+            let cleaned = sanitize_path_input(&c.project_path_input);
+            if c.project_file_path().is_none()
+                && (cleaned.is_empty() || Path::new(&cleaned).is_dir())
+            {
+                if let Some(chosen) =
+                    dialogs::pick_save_studio_project(&cleaned, &c.project_name_input)
+                {
+                    c.project_path_input = chosen;
+                    c.save_project_as();
+                } else {
+                    c.set_status_info("Save cancelled.");
+                }
+            } else {
+                c.project_path_input = cleaned;
+                c.save_project();
+            }
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_save_project_as,
+        |c: &mut DesktopController| {
+            let cleaned = sanitize_path_input(&c.project_path_input);
+            let same_as_current = c
+                .project_file_path()
+                .is_some_and(|cur| !cleaned.is_empty() && cur == Path::new(&cleaned));
+            if cleaned.is_empty() || Path::new(&cleaned).is_dir() || same_as_current {
+                if let Some(chosen) =
+                    dialogs::pick_save_studio_project(&cleaned, &c.project_name_input)
+                {
+                    c.project_path_input = chosen;
+                    c.save_project_as();
+                } else {
+                    c.set_status_info("Save As cancelled.");
+                }
+            } else {
+                c.project_path_input = cleaned;
+                c.save_project_as();
+            }
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_apply_metadata,
+        |c: &mut DesktopController| c.apply_metadata()
+    );
+
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_tab,
+        i32,
+        |c: &mut DesktopController, tab: i32| {
+            c.active_tab = tab;
+        }
+    );
+
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_save_bus,
+        |c: &mut DesktopController| c.save_bus()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_bus,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.select_bus(id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_remove_bus,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.remove_bus(id.as_str());
+        }
+    );
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_remove_bus_send(move |bus_id: SharedString, target: SharedString| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_forms_from_ui(&ui, &mut c);
+                c.remove_bus_send(bus_id.as_str(), target.as_str());
+                sync_state_to_ui(&ui, &c);
+            }
+        });
+    }
+
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_save_sound,
+        |c: &mut DesktopController| c.save_sound()
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_browse_wav_for_sound,
+        |c: &mut DesktopController| {
+            if let Some(chosen) = dialogs::pick_open_wav_file(c.project_dir()) {
+                c.sound_form.source_path = c.preferred_wav_input_for(&chosen);
+                c.set_status_info(format!("Selected WAV '{}'.", c.sound_form.source_path));
+            }
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_sound,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.select_sound(id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_remove_sound,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.remove_sound(id.as_str());
+        }
+    );
+
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_save_bank,
+        |c: &mut DesktopController| c.save_bank()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_bank,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.select_bank(id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_remove_bank,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.remove_bank(id.as_str());
+        }
+    );
+
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_save_snapshot_gain,
+        |c: &mut DesktopController| c.save_snapshot_gain()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_snapshot,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.select_snapshot(id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_remove_snapshot,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.remove_snapshot(id.as_str());
+        }
+    );
+
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_save_event_action,
+        |c: &mut DesktopController| c.save_event_action()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_event,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.select_event(id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_remove_event,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.remove_event(id.as_str());
+        }
+    );
+
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_save_asset,
+        |c: &mut DesktopController| c.save_asset()
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_browse_wav_for_asset,
+        |c: &mut DesktopController| {
+            if let Some(chosen) = dialogs::pick_open_wav_file(c.project_dir()) {
+                c.asset_form.source_path = c.preferred_wav_input_for(&chosen);
+                c.set_status_info(format!("Selected WAV '{}'.", c.asset_form.source_path));
+            }
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_asset,
+        SharedString,
+        |c: &mut DesktopController, stem: SharedString| {
+            c.select_asset(stem.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_validate_asset,
+        SharedString,
+        |c: &mut DesktopController, stem: SharedString| {
+            c.validate_asset(stem.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_remove_asset,
+        SharedString,
+        |c: &mut DesktopController, stem: SharedString| {
+            c.remove_asset(stem.as_str());
+        }
+    );
+
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_apply_export_settings,
+        |c: &mut DesktopController| c.apply_export_settings()
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_run_preflight,
+        |c: &mut DesktopController| c.run_preflight()
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_plan_export,
+        |c: &mut DesktopController| c.plan_export()
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_export_package,
+        |c: &mut DesktopController| c.export_package()
+    );
 
     ui.run()?;
     Ok(())
