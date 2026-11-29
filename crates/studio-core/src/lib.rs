@@ -5,13 +5,16 @@
 //! and headless unit tests.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub mod operations;
 pub mod scenegrid;
 
 use operations::{ApplicationStatus, OperationError};
-use scenegrid::export::{self, ExportBundle, WavAssetPlan};
+use scenegrid::export::{
+    self, ExportBundle, ValidatedWavAsset, WavAssetPlan, WavPackageExportPlan,
+    WavPackageExportResult,
+};
 use scenegrid::model::{
     BankConfig, BusConfig, EventConfig, ExportPackagingMode, ExportSettings, SnapshotConfig,
     SoundConfig, StudioProject, WavAssetSpec,
@@ -23,6 +26,8 @@ use scenegrid::validation::{self, EntityType, ValidationReport};
 pub struct StudioCore {
     refresh_count: u64,
     active_project: Option<StudioProject>,
+    project_file_path: Option<PathBuf>,
+    project_dir: Option<PathBuf>,
 }
 
 impl StudioCore {
@@ -53,6 +58,8 @@ impl StudioCore {
     /// Creates a new empty Milestone 1 Studio project and sets it active.
     pub fn create_project(&mut self, project_name: impl Into<String>) -> &StudioProject {
         self.active_project = Some(StudioProject::new(project_name));
+        self.project_file_path = None;
+        self.project_dir = None;
         self.active_project
             .as_ref()
             .expect("active project was just inserted")
@@ -63,6 +70,8 @@ impl StudioCore {
         let project: StudioProject = serde_json::from_str(json)
             .map_err(|err| OperationError::Serialization(err.to_string()))?;
         self.active_project = Some(project);
+        self.project_file_path = None;
+        self.project_dir = None;
         Ok(self
             .active_project
             .as_ref()
@@ -74,9 +83,15 @@ impl StudioCore {
         &mut self,
         path: impl AsRef<Path>,
     ) -> Result<&StudioProject, OperationError> {
+        let path_ref = path.as_ref();
         let content =
-            fs::read_to_string(path.as_ref()).map_err(|err| OperationError::Io(err.to_string()))?;
-        self.open_project_from_str(&content)
+            fs::read_to_string(path_ref).map_err(|err| OperationError::Io(err.to_string()))?;
+        self.open_project_from_str(&content)?;
+        self.record_project_paths(path_ref);
+        Ok(self
+            .active_project
+            .as_ref()
+            .expect("active project was just inserted"))
     }
 
     /// Serializes the active Studio project (including Studio-only metadata) to pretty JSON.
@@ -89,14 +104,27 @@ impl StudioCore {
     }
 
     /// Writes the active Studio project JSON file (including Studio-only metadata) to disk.
-    pub fn save_project_file(&self, path: impl AsRef<Path>) -> Result<(), OperationError> {
+    pub fn save_project_file(&mut self, path: impl AsRef<Path>) -> Result<(), OperationError> {
+        let path_ref = path.as_ref();
         let json = self.save_project_to_string()?;
-        if let Some(parent) = path.as_ref().parent()
+        if let Some(parent) = path_ref.parent()
             && !parent.as_os_str().is_empty()
         {
             fs::create_dir_all(parent).map_err(|err| OperationError::Io(err.to_string()))?;
         }
-        fs::write(path.as_ref(), json).map_err(|err| OperationError::Io(err.to_string()))
+        fs::write(path_ref, json).map_err(|err| OperationError::Io(err.to_string()))?;
+        self.record_project_paths(path_ref);
+        Ok(())
+    }
+
+    /// Overrides the base directory used to resolve relative WAV asset source paths.
+    pub fn set_project_dir(&mut self, dir: impl Into<PathBuf>) {
+        self.project_dir = Some(dir.into());
+    }
+
+    /// Returns the base directory used to resolve relative WAV asset source paths, if any.
+    pub fn project_dir(&self) -> Option<&Path> {
+        self.project_dir.as_deref()
     }
 
     /// Returns a read-only view of the currently open project, if any.
@@ -107,6 +135,8 @@ impl StudioCore {
     /// Closes the currently open project.
     pub fn close_project(&mut self) {
         self.active_project = None;
+        self.project_file_path = None;
+        self.project_dir = None;
     }
 
     /// Adds a new bus to the active project.
@@ -449,6 +479,54 @@ impl StudioCore {
         export::write_export_bundle_to_dir(&bundle, output_dir.as_ref())
             .map_err(|err| OperationError::Io(err.to_string()))?;
         Ok(bundle)
+    }
+
+    /// Validates an authored WAV asset on disk (header, PCM format, frames, and PCM MiB).
+    pub fn validate_wav_asset(&self, stem: &str) -> Result<ValidatedWavAsset, OperationError> {
+        let project = self.project_ref()?;
+        export::validate_wav_asset(project, self.project_dir.as_deref(), stem)
+            .map_err(OperationError::ValidationFailed)
+    }
+
+    /// Builds a deterministic dry-run WAV package export plan without writing files.
+    pub fn plan_wav_package_export(
+        &self,
+        output_dir: impl AsRef<Path>,
+    ) -> Result<WavPackageExportPlan, OperationError> {
+        let project = self.project_ref()?;
+        export::plan_wav_package_export(
+            project,
+            self.project_dir.as_deref(),
+            self.project_file_path.as_deref(),
+            output_dir.as_ref(),
+        )
+        .map_err(OperationError::ValidationFailed)
+    }
+
+    /// Executes an atomic/transactional WAV package export into `output_dir`.
+    pub fn export_wav_package(
+        &self,
+        output_dir: impl AsRef<Path>,
+    ) -> Result<WavPackageExportResult, OperationError> {
+        let project = self.project_ref()?;
+        export::export_wav_package(
+            project,
+            self.project_dir.as_deref(),
+            self.project_file_path.as_deref(),
+            output_dir.as_ref(),
+        )
+        .map_err(OperationError::ValidationFailed)
+    }
+
+    fn record_project_paths(&mut self, file_path: &Path) {
+        self.project_file_path = Some(file_path.to_path_buf());
+        self.project_dir = file_path.parent().map(|parent| {
+            if parent.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                parent.to_path_buf()
+            }
+        });
     }
 
     fn project_ref(&self) -> Result<&StudioProject, OperationError> {

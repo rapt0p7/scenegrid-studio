@@ -25,6 +25,10 @@ fn default_asset_base_url() -> String {
     DEFAULT_ASSET_BASE_URL.to_string()
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// User-selectable export packaging mode generated from one normalized project model.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -196,6 +200,9 @@ pub struct SoundConfig {
     pub bus_id: String,
     /// Single-dot WAV filename stem (`<asset_stem>.wav`), key into `StudioProject.assets`.
     pub asset_stem: String,
+    /// Explicitly authorizes `sound_id != asset_stem` without relying on CLI aliases.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub explicit_stem_mapping: bool,
     #[serde(default)]
     pub manifest_priority: ManifestPriority,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -215,6 +222,7 @@ impl SoundConfig {
             kind: SoundKind::Leaf,
             bus_id: bus_id.into(),
             asset_stem: asset_stem.into(),
+            explicit_stem_mapping: false,
             manifest_priority: ManifestPriority::Low,
             is_loop: None,
             variation: None,
@@ -300,6 +308,8 @@ pub struct WavAssetSpec {
     pub sample_rate: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_file_name: Option<String>,
 }
 
 impl WavAssetSpec {
@@ -316,6 +326,30 @@ impl WavAssetSpec {
             channels,
             sample_rate,
             source_path: None,
+            source_file_name: None,
+        }
+    }
+
+    /// Creates WAV metadata referencing an on-disk WAV source path.
+    pub fn with_source(
+        stem: impl Into<String>,
+        source_path: impl Into<String>,
+        duration_sec: f64,
+        channels: u16,
+        sample_rate: u32,
+    ) -> Self {
+        let source_path = source_path.into();
+        let source_file_name = std::path::Path::new(&source_path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(ToString::to_string);
+        Self {
+            stem: stem.into(),
+            duration_sec,
+            channels,
+            sample_rate,
+            source_path: Some(source_path),
+            source_file_name,
         }
     }
 }

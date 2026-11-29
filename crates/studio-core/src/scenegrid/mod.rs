@@ -8,6 +8,7 @@ pub mod export;
 pub mod model;
 pub mod pcm;
 pub mod validation;
+pub mod wav;
 
 /// Tracks whether SceneGrid Console format compatibility has been verified for exported payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

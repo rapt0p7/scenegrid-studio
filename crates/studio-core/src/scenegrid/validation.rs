@@ -65,6 +65,17 @@ pub enum DiagnosticCode {
     LargeAssetWarning,
     RamQuotaBreach,
     ConflictingAliasLooping,
+    AssetSourceMissing,
+    AssetSourceNotReadable,
+    InvalidRiffWaveHeader,
+    UnsupportedWavFormat,
+    MalformedOrTruncatedPcmData,
+    DuplicateDestinationStem,
+    SourceDestinationCollision,
+    ExportDirectoryCollision,
+    PcmSizeCalculationFailure,
+    WriteOrCopyFailure,
+    StaleExportArtifact,
 }
 
 /// Structured diagnostic returned by preflight validation.
@@ -119,7 +130,7 @@ impl ValidationReport {
             .any(|diag| diag.code == code && diag.entity_type == entity_type)
     }
 
-    fn push_error(
+    pub(crate) fn push_error(
         &mut self,
         code: DiagnosticCode,
         entity_type: EntityType,
@@ -137,7 +148,7 @@ impl ValidationReport {
         });
     }
 
-    fn push_warning(
+    pub(crate) fn push_warning(
         &mut self,
         code: DiagnosticCode,
         entity_type: EntityType,

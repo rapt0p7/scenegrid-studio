@@ -1,17 +1,24 @@
-//! Deterministic Milestone 1 WAV asset planning and SceneGrid export generators.
+//! Deterministic Milestone 1 WAV asset validation, planning, and atomic package export.
 //!
 //! All three packaging modes (`CombinedJson`, `SplitJson`, `EsTypeScriptBarrel`) are derived
 //! from one validated, normalized `SceneGridCombinedConfig` and never emit Studio metadata.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-use super::model::{ExportPackagingMode, ManifestPriority, SoundKind, StudioProject};
+use super::model::{
+    DEFAULT_RAM_QUOTA_MB, ExportPackagingMode, LARGE_ASSET_WARNING_MB, ManifestPriority, SoundKind,
+    StudioProject,
+};
 use super::pcm;
-use super::validation::{Diagnostic, ValidationReport, validate_project};
+use super::validation::{
+    Diagnostic, DiagnosticCode, EntityType, ValidationReport, validate_project,
+};
+use super::wav::{self, WavParseError};
 
 /// Planned export location and manifest metadata for one sound's WAV asset.
 #[derive(Debug, Clone, PartialEq)]
@@ -40,6 +47,63 @@ pub struct ExportBundle {
     pub files: BTreeMap<String, String>,
     pub wav_plan: WavAssetPlan,
     pub warnings: Vec<Diagnostic>,
+}
+
+/// Validated metadata extracted directly from an authored RIFF/WAVE PCM file on disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValidatedWavAsset {
+    pub stem: String,
+    pub source_path: PathBuf,
+    pub source_file_name: String,
+    pub channels: u16,
+    pub sample_rate: u32,
+    pub bits_per_sample: u16,
+    pub sample_frames: u64,
+    pub duration_sec: f64,
+    pub pcm_size_mib: f64,
+    pub file_bytes: u64,
+}
+
+/// Planned entry inside a full on-disk WAV package export (dry-run safe).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannedPackageWavAsset {
+    pub sound_id: String,
+    pub stem: String,
+    pub bus_id: String,
+    pub bank_id: String,
+    pub source_path: PathBuf,
+    pub source_file_name: String,
+    pub destination_relative_path: String,
+    pub destination_path: PathBuf,
+    pub manifest_url: String,
+    pub priority: ManifestPriority,
+    pub channels: u16,
+    pub sample_rate: u32,
+    pub bits_per_sample: u16,
+    pub sample_frames: u64,
+    pub duration_sec: f64,
+    pub pcm_size_mib: f64,
+    pub source_file_bytes: u64,
+    pub alias_is_looping: Option<bool>,
+}
+
+/// Complete deterministic dry-run plan for an end-to-end WAV package export.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WavPackageExportPlan {
+    pub packaging_mode: ExportPackagingMode,
+    pub output_dir: PathBuf,
+    pub assets: Vec<PlannedPackageWavAsset>,
+    pub files: BTreeMap<String, String>,
+    pub warnings: Vec<Diagnostic>,
+    pub excludes_studio_metadata: bool,
+}
+
+/// Summary of files and WAV assets written during an atomic package export transaction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WavPackageExportResult {
+    pub plan: WavPackageExportPlan,
+    pub written_files: Vec<PathBuf>,
+    pub copied_wavs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Serialize)]
@@ -177,7 +241,7 @@ pub fn plan_wav_assets(project: &StudioProject) -> Result<WavAssetPlan, Validati
     Ok(build_wav_plan_unchecked(project))
 }
 
-/// Validates and exports the project in the configured packaging mode.
+/// Validates and exports the project config/manifests in the configured packaging mode.
 pub fn export_project(project: &StudioProject) -> Result<ExportBundle, ValidationReport> {
     let report = validate_project(project);
     if !report.is_valid() {
@@ -196,56 +260,10 @@ pub fn export_project(project: &StudioProject) -> Result<ExportBundle, Validatio
             );
         }
         ExportPackagingMode::SplitJson => {
-            files.insert("buses.json".to_string(), to_pretty_json(&combined.buses));
-            files.insert(
-                "snapshots.json".to_string(),
-                to_pretty_json(&combined.snapshots),
-            );
-            files.insert(
-                "sound-map.json".to_string(),
-                to_pretty_json(&combined.sound_map),
-            );
-            files.insert("events.json".to_string(), to_pretty_json(&combined.events));
-            files.insert("banks.json".to_string(), to_pretty_json(&combined.banks));
-            files.insert(
-                "sound-manifest.json".to_string(),
-                to_pretty_json(&combined.manifest),
-            );
-            files.insert(
-                "audio-sizes.json".to_string(),
-                to_pretty_json(&combined.precalculated_sizes),
-            );
+            insert_split_json_files(&combined, &mut files);
         }
         ExportPackagingMode::EsTypeScriptBarrel => {
-            files.insert(
-                "Buses.ts".to_string(),
-                to_ts_default_export(&combined.buses),
-            );
-            files.insert(
-                "Snapshots.ts".to_string(),
-                to_ts_default_export(&combined.snapshots),
-            );
-            files.insert(
-                "SoundMap.ts".to_string(),
-                to_ts_default_export(&combined.sound_map),
-            );
-            files.insert(
-                "Events.ts".to_string(),
-                to_ts_default_export(&combined.events),
-            );
-            files.insert(
-                "BankManifest.ts".to_string(),
-                to_ts_default_export(&combined.banks),
-            );
-            files.insert(
-                "sound-manifest.json".to_string(),
-                to_pretty_json(&combined.manifest),
-            );
-            files.insert(
-                "audio-sizes.json".to_string(),
-                to_pretty_json(&combined.precalculated_sizes),
-            );
-            files.insert("index.ts".to_string(), ts_barrel_index());
+            insert_ts_barrel_files(&combined, &mut files);
         }
     }
 
@@ -280,6 +298,987 @@ pub fn write_export_bundle_to_dir(
         written.push(target_path);
     }
     Ok(written)
+}
+
+/// Resolves a stored WAV source path relative to `project_dir` when relative.
+pub fn resolve_asset_source_path(raw_source: &str, project_dir: Option<&Path>) -> PathBuf {
+    let raw_path = Path::new(raw_source);
+    if raw_path.is_absolute() {
+        raw_path.to_path_buf()
+    } else if let Some(dir) = project_dir {
+        dir.join(raw_path)
+    } else {
+        raw_path.to_path_buf()
+    }
+}
+
+/// Validates a single registered WAV asset on disk (header, PCM format, frames, and PCM MiB).
+pub fn validate_wav_asset(
+    project: &StudioProject,
+    project_dir: Option<&Path>,
+    stem: &str,
+) -> Result<ValidatedWavAsset, ValidationReport> {
+    let mut report = ValidationReport::default();
+    let validated = inspect_wav_asset_into_report(project, project_dir, stem, &mut report);
+    if report.is_valid() {
+        Ok(validated.expect("valid WAV inspection always returns ValidatedWavAsset"))
+    } else {
+        Err(report)
+    }
+}
+
+/// Builds a complete deterministic WAV package export plan without writing any files.
+pub fn plan_wav_package_export(
+    project: &StudioProject,
+    project_dir: Option<&Path>,
+    project_file_path: Option<&Path>,
+    output_dir: &Path,
+) -> Result<WavPackageExportPlan, ValidationReport> {
+    let mut report = validate_project(project);
+    // Discard metadata-only RAM quota / large-asset diagnostics; recompute from parsed WAV PCM below.
+    report.diagnostics.retain(|diag| {
+        !matches!(
+            diag.code,
+            DiagnosticCode::LargeAssetWarning | DiagnosticCode::RamQuotaBreach
+        )
+    });
+
+    if output_dir.as_os_str().is_empty() {
+        report.push_error(
+            DiagnosticCode::InvalidExportSetting,
+            EntityType::Project,
+            "project",
+            "export_output_dir",
+            "Export output directory path must not be empty.",
+        );
+        return Err(report);
+    }
+
+    if output_dir.exists() && !output_dir.is_dir() {
+        report.push_error(
+            DiagnosticCode::ExportDirectoryCollision,
+            EntityType::Project,
+            "project",
+            "export_output_dir",
+            format!(
+                "Export output path '{}' exists and is not a directory.",
+                output_dir.display()
+            ),
+        );
+    }
+
+    let assets_dir = output_dir.join("assets");
+    if assets_dir.exists() && !assets_dir.is_dir() {
+        report.push_error(
+            DiagnosticCode::ExportDirectoryCollision,
+            EntityType::Asset,
+            "assets",
+            "assets",
+            format!(
+                "Export destination '{}' exists and is not a directory.",
+                assets_dir.display()
+            ),
+        );
+    }
+
+    let raw_base = project.export_settings.asset_base_url.trim();
+    if raw_base.contains('\\') {
+        report.push_error(
+            DiagnosticCode::InvalidExportSetting,
+            EntityType::Project,
+            "project",
+            "export_settings.asset_base_url",
+            format!(
+                "asset_base_url '{}' must use forward slashes ('/') rather than backslashes.",
+                project.export_settings.asset_base_url
+            ),
+        );
+    }
+    let clean_base = raw_base.trim_end_matches('/');
+
+    // Map sound_id -> bank_id for sounds that belong to a bank.
+    let mut sound_to_bank = BTreeMap::<String, String>::new();
+    for (bank_id, bank) in &project.banks {
+        for sound_id in &bank.sounds {
+            sound_to_bank
+                .entry(sound_id.clone())
+                .or_insert_with(|| bank_id.clone());
+        }
+    }
+
+    // Validate & parse each unique registered stem once, preserving deterministic BTreeMap order.
+    let mut parsed_by_stem = BTreeMap::<String, ValidatedWavAsset>::new();
+    for stem in project.assets.keys() {
+        if let Some(parsed) = inspect_wav_asset_into_report(project, project_dir, stem, &mut report)
+        {
+            parsed_by_stem.insert(stem.clone(), parsed);
+        }
+    }
+
+    // Build planned package asset records per leaf sound and check destination stem collisions.
+    let mut dest_stem_owners = BTreeMap::<String, (String, PathBuf)>::new();
+    let mut alias_loop_by_canonical_src = BTreeMap::<PathBuf, Vec<(&str, bool)>>::new();
+    let mut planned_assets = Vec::<PlannedPackageWavAsset>::new();
+    let mut size_by_stem = BTreeMap::<String, f64>::new();
+
+    for (sound_id, sound) in &project.sounds {
+        if sound.kind != SoundKind::Leaf {
+            continue;
+        }
+
+        let has_explicit_mapping = sound.explicit_stem_mapping || sound.cli_alias.is_some();
+        if sound_id != &sound.asset_stem && !has_explicit_mapping {
+            report.push_error(
+                DiagnosticCode::MismatchedAssetStem,
+                EntityType::Sound,
+                sound_id,
+                format!("sounds.{sound_id}.asset_stem"),
+                format!(
+                    "Sound '{sound_id}' uses asset_stem '{}' which does not match sound ID and has no explicit mapping or alias.",
+                    sound.asset_stem
+                ),
+            );
+        }
+
+        let wav_filename = format!("{}.wav", sound.asset_stem);
+        if !pcm::is_valid_wav_filename(&wav_filename) {
+            report.push_error(
+                DiagnosticCode::InvalidAssetStem,
+                EntityType::Sound,
+                sound_id,
+                format!("sounds.{sound_id}.asset_stem"),
+                format!(
+                    "Sound '{sound_id}' asset filename '{wav_filename}' violates single-dot .wav naming rules."
+                ),
+            );
+        }
+
+        let Some(parsed) = parsed_by_stem.get(&sound.asset_stem) else {
+            continue;
+        };
+
+        let normalized_source = normalize_path_for_comparison(&parsed.source_path);
+        let dest_key = sound.asset_stem.to_ascii_lowercase();
+        if let Some((first_stem, first_source)) = dest_stem_owners.get(&dest_key) {
+            let shared_cli_file = project.export_settings.emit_cli_handoff
+                && first_stem == &sound.asset_stem
+                && first_source == &normalized_source;
+            if !shared_cli_file {
+                report.push_error(
+                    DiagnosticCode::DuplicateDestinationStem,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("sounds.{sound_id}.asset_stem"),
+                    format!(
+                        "Destination stem '{}' for sound '{sound_id}' collides with existing destination stem '{first_stem}'.",
+                        sound.asset_stem
+                    ),
+                );
+            }
+        } else {
+            dest_stem_owners.insert(
+                dest_key,
+                (sound.asset_stem.clone(), normalized_source.clone()),
+            );
+        }
+
+        if let Some(ref alias) = sound.cli_alias
+            && let Some(is_looping) = alias.chunk_is_looping
+        {
+            alias_loop_by_canonical_src
+                .entry(normalized_source)
+                .or_default()
+                .push((sound_id.as_str(), is_looping));
+        }
+
+        let dest_relative = format!("assets/{}.wav", sound.asset_stem);
+        let dest_path = assets_dir.join(&wav_filename);
+        let manifest_url = format!("{clean_base}/{}.wav", sound.asset_stem);
+
+        size_by_stem.insert(sound.asset_stem.clone(), parsed.pcm_size_mib);
+
+        let bank_id = sound_to_bank.get(sound_id).cloned().unwrap_or_default();
+        let alias_is_looping = sound
+            .cli_alias
+            .as_ref()
+            .and_then(|meta| meta.chunk_is_looping);
+
+        planned_assets.push(PlannedPackageWavAsset {
+            sound_id: sound_id.clone(),
+            stem: sound.asset_stem.clone(),
+            bus_id: sound.bus_id.clone(),
+            bank_id,
+            source_path: parsed.source_path.clone(),
+            source_file_name: parsed.source_file_name.clone(),
+            destination_relative_path: dest_relative,
+            destination_path: dest_path,
+            manifest_url,
+            priority: sound.manifest_priority,
+            channels: parsed.channels,
+            sample_rate: parsed.sample_rate,
+            bits_per_sample: parsed.bits_per_sample,
+            sample_frames: parsed.sample_frames,
+            duration_sec: parsed.duration_sec,
+            pcm_size_mib: parsed.pcm_size_mib,
+            source_file_bytes: parsed.file_bytes,
+            alias_is_looping,
+        });
+    }
+
+    // Check alias looping consistency by canonical physical source path (in case two different paths or aliases conflict).
+    for (src_path, entries) in alias_loop_by_canonical_src {
+        let has_true = entries.iter().any(|(_, val)| *val);
+        let has_false = entries.iter().any(|(_, val)| !*val);
+        if has_true && has_false {
+            let names: Vec<&str> = entries.iter().map(|(id, _)| *id).collect();
+            let already_reported = report.has_code(DiagnosticCode::ConflictingAliasLooping);
+            if !already_reported {
+                report.push_error(
+                    DiagnosticCode::ConflictingAliasLooping,
+                    EntityType::Alias,
+                    src_path.to_string_lossy().into_owned(),
+                    "aliases",
+                    format!(
+                        "Conflicting CLI alias isLooping values for shared physical WAV '{}' across sounds [{}].",
+                        src_path.display(),
+                        names.join(", ")
+                    ),
+                );
+            }
+        }
+    }
+
+    // Recompute authoritative RAM quota & large-asset warning from parsed WAV PCM MiB.
+    let effective_quota = project
+        .export_settings
+        .ram_quota_mb
+        .unwrap_or(DEFAULT_RAM_QUOTA_MB);
+    let mut total_high_priority_mib = 0.0_f64;
+
+    for planned in &planned_assets {
+        if planned.pcm_size_mib > LARGE_ASSET_WARNING_MB {
+            report.push_warning(
+                DiagnosticCode::LargeAssetWarning,
+                EntityType::Sound,
+                &planned.sound_id,
+                format!("sounds.{}.asset_stem", planned.sound_id),
+                format!(
+                    "Asset '{}' for sound '{}' is ~{:.2} MiB decoded PCM (> {LARGE_ASSET_WARNING_MB:.1} MiB).",
+                    planned.stem, planned.sound_id, planned.pcm_size_mib
+                ),
+            );
+        }
+        if planned.priority == ManifestPriority::High {
+            total_high_priority_mib += planned.pcm_size_mib;
+        }
+    }
+
+    if effective_quota.is_finite()
+        && effective_quota > 0.0
+        && total_high_priority_mib > effective_quota
+    {
+        report.push_error(
+            DiagnosticCode::RamQuotaBreach,
+            EntityType::Project,
+            "project",
+            "export_settings.ram_quota_mb",
+            format!(
+                "RAM quota breach: high-priority WAV assets require {total_high_priority_mib:.2} MiB decoded PCM, exceeding quota of {effective_quota:.2} MiB."
+            ),
+        );
+    }
+
+    // Assemble SceneGrid package files using parsed WAV PCM sizes.
+    let wav_plan_view = WavAssetPlan {
+        assets: planned_assets
+            .iter()
+            .map(|asset| PlannedWavAsset {
+                sound_id: asset.sound_id.clone(),
+                stem: asset.stem.clone(),
+                relative_path: asset.destination_relative_path.clone(),
+                manifest_url: asset.manifest_url.clone(),
+                priority: asset.priority,
+                pcm_size_mib: asset.pcm_size_mib,
+                raw_asset_path: if project.export_settings.emit_cli_handoff {
+                    Some(format!("raw-assets/{}.wav", asset.stem))
+                } else {
+                    None
+                },
+                source_path: Some(asset.source_path.to_string_lossy().into_owned()),
+            })
+            .collect(),
+        raw_assets_dir_enabled: project.export_settings.emit_cli_handoff,
+    };
+
+    let combined = normalize_project_config(project, &wav_plan_view);
+    let mut files = BTreeMap::<String, String>::new();
+
+    match project.export_settings.packaging_mode {
+        ExportPackagingMode::CombinedJson => {
+            files.insert(
+                "scenegrid.config.json".to_string(),
+                to_pretty_json(&combined),
+            );
+            files.insert(
+                "sound-manifest.json".to_string(),
+                to_pretty_json(&combined.manifest),
+            );
+            files.insert(
+                "audio-sizes.json".to_string(),
+                to_pretty_json(&combined.precalculated_sizes),
+            );
+        }
+        ExportPackagingMode::SplitJson => {
+            insert_split_json_files(&combined, &mut files);
+        }
+        ExportPackagingMode::EsTypeScriptBarrel => {
+            insert_ts_barrel_files(&combined, &mut files);
+        }
+    }
+
+    if project.export_settings.emit_cli_handoff {
+        let aliases = build_aliases(project);
+        files.insert("aliases.json".to_string(), to_pretty_json(&aliases));
+    }
+
+    // Validate destination path safety, source/destination collisions, and existing output dir collisions.
+    let mut protected_inputs = Vec::<PathBuf>::new();
+    for asset in &planned_assets {
+        protected_inputs.push(normalize_path_for_comparison(&asset.source_path));
+    }
+    if let Some(proj_file) = project_file_path {
+        protected_inputs.push(normalize_path_for_comparison(proj_file));
+    }
+
+    for relative_file in files.keys() {
+        if !is_safe_relative_package_path(relative_file) {
+            report.push_error(
+                DiagnosticCode::InvalidExportSetting,
+                EntityType::Project,
+                "project",
+                relative_file,
+                format!("Planned export file path '{relative_file}' escapes export directory."),
+            );
+            continue;
+        }
+
+        let target_path = output_dir.join(relative_file);
+        if target_path.exists() && target_path.is_dir() {
+            report.push_error(
+                DiagnosticCode::ExportDirectoryCollision,
+                EntityType::Project,
+                relative_file,
+                relative_file,
+                format!(
+                    "Export destination '{}' already exists as a directory.",
+                    target_path.display()
+                ),
+            );
+        }
+
+        let normalized_dest = normalize_path_for_comparison(&target_path);
+        if protected_inputs.contains(&normalized_dest) {
+            report.push_error(
+                DiagnosticCode::SourceDestinationCollision,
+                EntityType::Project,
+                relative_file,
+                relative_file,
+                format!(
+                    "Export target '{}' would overwrite an input source WAV or Studio project file.",
+                    target_path.display()
+                ),
+            );
+        }
+    }
+
+    for asset in &planned_assets {
+        if !is_safe_relative_package_path(&asset.destination_relative_path) {
+            report.push_error(
+                DiagnosticCode::InvalidAssetStem,
+                EntityType::Sound,
+                &asset.sound_id,
+                format!("sounds.{}.asset_stem", asset.sound_id),
+                format!(
+                    "Planned WAV destination '{}' escapes export directory.",
+                    asset.destination_relative_path
+                ),
+            );
+            continue;
+        }
+
+        if asset.destination_path.exists() && asset.destination_path.is_dir() {
+            report.push_error(
+                DiagnosticCode::ExportDirectoryCollision,
+                EntityType::Asset,
+                &asset.stem,
+                &asset.destination_relative_path,
+                format!(
+                    "WAV export destination '{}' exists as a directory.",
+                    asset.destination_path.display()
+                ),
+            );
+        }
+
+        let normalized_dest = normalize_path_for_comparison(&asset.destination_path);
+        if protected_inputs.contains(&normalized_dest) {
+            report.push_error(
+                DiagnosticCode::SourceDestinationCollision,
+                EntityType::Asset,
+                &asset.stem,
+                &asset.destination_relative_path,
+                format!(
+                    "WAV destination '{}' collides with a source WAV or Studio project file.",
+                    asset.destination_path.display()
+                ),
+            );
+        }
+    }
+
+    if output_dir.is_dir() {
+        check_existing_export_directory_staleness(
+            output_dir,
+            project,
+            &planned_assets,
+            &mut report,
+        );
+    }
+
+    if !report.is_valid() {
+        return Err(report);
+    }
+
+    Ok(WavPackageExportPlan {
+        packaging_mode: project.export_settings.packaging_mode,
+        output_dir: output_dir.to_path_buf(),
+        assets: planned_assets,
+        files,
+        warnings: report.warnings().cloned().collect(),
+        excludes_studio_metadata: true,
+    })
+}
+
+/// Executes an atomic/transactional WAV package export into `output_dir`.
+///
+/// Validates and plans before writing anything, stages all package files and copied WAV assets
+/// into a temporary staging directory, verifies written sizes, and swaps/merges into `output_dir`
+/// without leaving a partial package if any step fails.
+pub fn export_wav_package(
+    project: &StudioProject,
+    project_dir: Option<&Path>,
+    project_file_path: Option<&Path>,
+    output_dir: &Path,
+) -> Result<WavPackageExportResult, ValidationReport> {
+    let plan = plan_wav_package_export(project, project_dir, project_file_path, output_dir)?;
+
+    let parent_dir = match output_dir.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    if let Err(err) = fs::create_dir_all(parent_dir) {
+        return Err(single_write_error_report(
+            "project",
+            "export_output_dir",
+            format!(
+                "Failed to prepare export parent directory '{}': {err}",
+                parent_dir.display()
+            ),
+        ));
+    }
+
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let staging_name = format!(".scenegrid-export-staging-{}-{unique}", std::process::id());
+    let staging_dir = parent_dir.join(staging_name);
+    let mut staging_guard = StagingDirGuard::create(&staging_dir).map_err(|err| {
+        single_write_error_report(
+            "project",
+            "export_output_dir",
+            format!(
+                "Failed to create staging directory '{}': {err}",
+                staging_dir.display()
+            ),
+        )
+    })?;
+
+    // Write generated config/manifest/TS files into staging directory and verify byte sizes.
+    for (relative_name, content) in &plan.files {
+        let staged_path = staging_dir.join(relative_name);
+        if let Some(parent) = staged_path.parent() {
+            fs::create_dir_all(parent).map_err(|err| {
+                single_write_error_report(
+                    relative_name,
+                    relative_name,
+                    format!(
+                        "Failed to create directory for '{}': {err}",
+                        staged_path.display()
+                    ),
+                )
+            })?;
+        }
+        fs::write(&staged_path, content.as_bytes()).map_err(|err| {
+            single_write_error_report(
+                relative_name,
+                relative_name,
+                format!("Failed to write '{}': {err}", staged_path.display()),
+            )
+        })?;
+        verify_written_size(&staged_path, content.len() as u64, relative_name)?;
+    }
+
+    // Copy unique destination WAV files into staging/assets/ and verify byte sizes.
+    let mut unique_wavs = BTreeMap::<String, &PlannedPackageWavAsset>::new();
+    for asset in &plan.assets {
+        unique_wavs
+            .entry(asset.destination_relative_path.clone())
+            .or_insert(asset);
+    }
+
+    for (dest_rel, asset) in &unique_wavs {
+        let staged_wav = staging_dir.join(dest_rel);
+        if let Some(parent) = staged_wav.parent() {
+            fs::create_dir_all(parent).map_err(|err| {
+                single_write_error_report(
+                    &asset.stem,
+                    dest_rel,
+                    format!(
+                        "Failed to create staged assets directory '{}': {err}",
+                        parent.display()
+                    ),
+                )
+            })?;
+        }
+
+        let copied_bytes = fs::copy(&asset.source_path, &staged_wav).map_err(|err| {
+            single_write_error_report(
+                &asset.stem,
+                dest_rel,
+                format!(
+                    "Failed to copy WAV '{}' to '{}': {err}",
+                    asset.source_path.display(),
+                    staged_wav.display()
+                ),
+            )
+        })?;
+
+        if copied_bytes != asset.source_file_bytes {
+            return Err(single_write_error_report(
+                &asset.stem,
+                dest_rel,
+                format!(
+                    "Copied WAV byte count mismatch for '{}': expected {} bytes, copied {} bytes.",
+                    asset.stem, asset.source_file_bytes, copied_bytes
+                ),
+            ));
+        }
+
+        verify_written_size(&staged_wav, asset.source_file_bytes, dest_rel)?;
+    }
+
+    let mut written_files = Vec::with_capacity(plan.files.len());
+    let mut copied_wavs = Vec::with_capacity(unique_wavs.len());
+
+    if !output_dir.exists() {
+        // Whole-directory atomic commit when target does not yet exist.
+        fs::rename(&staging_dir, output_dir).map_err(|err| {
+            single_write_error_report(
+                "project",
+                "export_output_dir",
+                format!(
+                    "Failed to commit staged export directory to '{}': {err}",
+                    output_dir.display()
+                ),
+            )
+        })?;
+        staging_guard.disarm();
+
+        for relative_name in plan.files.keys() {
+            written_files.push(output_dir.join(relative_name));
+        }
+        for dest_rel in unique_wavs.keys() {
+            copied_wavs.push(output_dir.join(dest_rel));
+        }
+    } else {
+        // Existing export directory: replace required targets while preserving unrelated files.
+        for (relative_name, content) in &plan.files {
+            let staged_path = staging_dir.join(relative_name);
+            let final_path = output_dir.join(relative_name);
+            replace_file_from_staging(
+                &staged_path,
+                &final_path,
+                content.len() as u64,
+                relative_name,
+            )?;
+            written_files.push(final_path);
+        }
+
+        if !unique_wavs.is_empty() {
+            let assets_dir = output_dir.join("assets");
+            fs::create_dir_all(&assets_dir).map_err(|err| {
+                single_write_error_report(
+                    "assets",
+                    "assets",
+                    format!(
+                        "Failed to create destination assets directory '{}': {err}",
+                        assets_dir.display()
+                    ),
+                )
+            })?;
+        }
+
+        for (dest_rel, asset) in &unique_wavs {
+            let staged_wav = staging_dir.join(dest_rel);
+            let final_wav = output_dir.join(dest_rel);
+            replace_file_from_staging(&staged_wav, &final_wav, asset.source_file_bytes, dest_rel)?;
+            copied_wavs.push(final_wav);
+        }
+    }
+
+    Ok(WavPackageExportResult {
+        plan,
+        written_files,
+        copied_wavs,
+    })
+}
+
+fn inspect_wav_asset_into_report(
+    project: &StudioProject,
+    project_dir: Option<&Path>,
+    stem: &str,
+    report: &mut ValidationReport,
+) -> Option<ValidatedWavAsset> {
+    if !pcm::is_valid_single_dot_stem(stem) {
+        report.push_error(
+            DiagnosticCode::InvalidAssetStem,
+            EntityType::Asset,
+            stem,
+            format!("assets.{stem}"),
+            format!("Asset stem '{stem}' must be a valid single-dot identifier ([A-Za-z0-9_-]+)."),
+        );
+        return None;
+    }
+
+    let Some(spec) = project.assets.get(stem) else {
+        report.push_error(
+            DiagnosticCode::MissingAssetSpec,
+            EntityType::Asset,
+            stem,
+            format!("assets.{stem}"),
+            format!("Asset '{stem}' is not registered in project.assets."),
+        );
+        return None;
+    };
+
+    if spec.stem != stem {
+        report.push_error(
+            DiagnosticCode::MismatchedAssetStem,
+            EntityType::Asset,
+            stem,
+            format!("assets.{stem}.stem"),
+            format!(
+                "Asset map key '{stem}' does not match spec.stem '{}'.",
+                spec.stem
+            ),
+        );
+        return None;
+    }
+
+    let Some(ref raw_source) = spec.source_path else {
+        report.push_error(
+            DiagnosticCode::AssetSourceMissing,
+            EntityType::Asset,
+            stem,
+            format!("assets.{stem}.source_path"),
+            format!("WAV asset '{stem}' does not specify a source_path."),
+        );
+        return None;
+    };
+
+    let resolved_path = resolve_asset_source_path(raw_source, project_dir);
+    let actual_file_name = resolved_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_string();
+
+    if let Some(ref declared_name) = spec.source_file_name {
+        if !pcm::is_valid_wav_filename(declared_name) {
+            report.push_error(
+                DiagnosticCode::InvalidAssetStem,
+                EntityType::Asset,
+                stem,
+                format!("assets.{stem}.source_file_name"),
+                format!(
+                    "Declared source_file_name '{declared_name}' must be a valid single-dot .wav filename."
+                ),
+            );
+            return None;
+        }
+        if declared_name != &actual_file_name {
+            report.push_error(
+                DiagnosticCode::MismatchedAssetStem,
+                EntityType::Asset,
+                stem,
+                format!("assets.{stem}.source_file_name"),
+                format!(
+                    "Declared source_file_name '{declared_name}' does not match resolved source filename '{actual_file_name}'."
+                ),
+            );
+            return None;
+        }
+    }
+
+    match wav::parse_wav_file(&resolved_path) {
+        Ok(parsed) => {
+            let source_path = fs::canonicalize(&resolved_path).unwrap_or(resolved_path);
+            Some(ValidatedWavAsset {
+                stem: stem.to_string(),
+                source_path,
+                source_file_name: actual_file_name,
+                channels: parsed.channels,
+                sample_rate: parsed.sample_rate,
+                bits_per_sample: parsed.bits_per_sample,
+                sample_frames: parsed.sample_frames,
+                duration_sec: parsed.duration_sec,
+                pcm_size_mib: parsed.pcm_size_mib,
+                file_bytes: parsed.file_bytes,
+            })
+        }
+        Err(err) => {
+            let code = match err {
+                WavParseError::SourceMissing(_) => DiagnosticCode::AssetSourceMissing,
+                WavParseError::SourceNotReadable(_) => DiagnosticCode::AssetSourceNotReadable,
+                WavParseError::InvalidHeader(_) => DiagnosticCode::InvalidRiffWaveHeader,
+                WavParseError::UnsupportedFormat(_) => DiagnosticCode::UnsupportedWavFormat,
+                WavParseError::MalformedOrTruncatedData(_) => {
+                    DiagnosticCode::MalformedOrTruncatedPcmData
+                }
+                WavParseError::PcmSizeCalculationFailed(_) => {
+                    DiagnosticCode::PcmSizeCalculationFailure
+                }
+            };
+            report.push_error(
+                code,
+                EntityType::Asset,
+                stem,
+                format!("assets.{stem}.source_path"),
+                err.to_string(),
+            );
+            None
+        }
+    }
+}
+
+fn check_existing_export_directory_staleness(
+    output_dir: &Path,
+    project: &StudioProject,
+    planned_assets: &[PlannedPackageWavAsset],
+    report: &mut ValidationReport,
+) {
+    let manifest_path = output_dir.join("sound-manifest.json");
+    if manifest_path.is_file()
+        && let Ok(raw) = fs::read_to_string(&manifest_path)
+        && let Ok(serde_json::Value::Object(entries)) =
+            serde_json::from_str::<serde_json::Value>(&raw)
+    {
+        for existing_sound_id in entries.keys() {
+            if !project.sounds.contains_key(existing_sound_id) {
+                report.push_warning(
+                    DiagnosticCode::StaleExportArtifact,
+                    EntityType::Project,
+                    existing_sound_id,
+                    "sound-manifest.json",
+                    format!(
+                        "Existing sound-manifest.json contains stale sound '{existing_sound_id}' not present in the current project."
+                    ),
+                );
+            }
+        }
+    }
+
+    let assets_dir = output_dir.join("assets");
+    if assets_dir.is_dir()
+        && let Ok(read_dir) = fs::read_dir(&assets_dir)
+    {
+        let expected_names: BTreeSet<String> = planned_assets
+            .iter()
+            .map(|asset| format!("{}.wav", asset.stem))
+            .collect();
+
+        let mut existing_names = Vec::new();
+        for entry in read_dir.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.to_ascii_lowercase().ends_with(".wav") && !expected_names.contains(&name) {
+                existing_names.push(name);
+            }
+        }
+        existing_names.sort();
+        for stale_wav in existing_names {
+            report.push_warning(
+                DiagnosticCode::StaleExportArtifact,
+                EntityType::Asset,
+                &stale_wav,
+                format!("assets/{stale_wav}"),
+                format!(
+                    "Existing export assets directory contains stale WAV '{stale_wav}' not produced by the current project."
+                ),
+            );
+        }
+    }
+}
+
+fn verify_written_size(
+    path: &Path,
+    expected_bytes: u64,
+    target_id: &str,
+) -> Result<(), ValidationReport> {
+    let meta = fs::metadata(path).map_err(|err| {
+        single_write_error_report(
+            target_id,
+            target_id,
+            format!("Failed to verify written file '{}': {err}", path.display()),
+        )
+    })?;
+    if meta.len() != expected_bytes {
+        return Err(single_write_error_report(
+            target_id,
+            target_id,
+            format!(
+                "Size verification failed for '{}': expected {expected_bytes} bytes, found {} bytes.",
+                path.display(),
+                meta.len()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn replace_file_from_staging(
+    staged_path: &Path,
+    final_path: &Path,
+    expected_bytes: u64,
+    target_id: &str,
+) -> Result<(), ValidationReport> {
+    if let Some(parent) = final_path.parent() {
+        fs::create_dir_all(parent).map_err(|err| {
+            single_write_error_report(
+                target_id,
+                target_id,
+                format!("Failed to create directory '{}': {err}", parent.display()),
+            )
+        })?;
+    }
+
+    if final_path.exists() {
+        fs::remove_file(final_path).map_err(|err| {
+            single_write_error_report(
+                target_id,
+                target_id,
+                format!(
+                    "Failed to replace existing file '{}': {err}",
+                    final_path.display()
+                ),
+            )
+        })?;
+    }
+
+    if let Err(_rename_err) = fs::rename(staged_path, final_path) {
+        fs::copy(staged_path, final_path).map_err(|err| {
+            single_write_error_report(
+                target_id,
+                target_id,
+                format!("Failed to write '{}': {err}", final_path.display()),
+            )
+        })?;
+    }
+
+    verify_written_size(final_path, expected_bytes, target_id)
+}
+
+fn single_write_error_report(
+    entity_id: &str,
+    field_path: &str,
+    message: String,
+) -> ValidationReport {
+    let mut report = ValidationReport::default();
+    report.push_error(
+        DiagnosticCode::WriteOrCopyFailure,
+        EntityType::Project,
+        entity_id,
+        field_path,
+        message,
+    );
+    report
+}
+
+struct StagingDirGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl StagingDirGuard {
+    fn create(path: &Path) -> std::io::Result<Self> {
+        fs::create_dir_all(path)?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            armed: true,
+        })
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        if self.armed && self.path.exists() {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn is_safe_relative_package_path(relative: &str) -> bool {
+    let path = Path::new(relative);
+    !path.is_absolute()
+        && path
+            .components()
+            .all(|comp| matches!(comp, Component::Normal(_)))
+}
+
+fn normalize_path_for_comparison(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+
+    let mut suffix = Vec::new();
+    let mut cursor = abs.as_path();
+    while !cursor.exists() {
+        let Some(name) = cursor.file_name() else {
+            break;
+        };
+        suffix.push(name.to_os_string());
+        let Some(parent) = cursor.parent() else {
+            break;
+        };
+        cursor = parent;
+    }
+
+    let mut resolved = fs::canonicalize(cursor).unwrap_or_else(|_| cursor.to_path_buf());
+    for part in suffix.into_iter().rev() {
+        resolved.push(part);
+    }
+
+    if cfg!(windows) {
+        PathBuf::from(resolved.to_string_lossy().to_ascii_lowercase())
+    } else {
+        resolved
+    }
 }
 
 fn build_wav_plan_unchecked(project: &StudioProject) -> WavAssetPlan {
@@ -318,6 +1317,66 @@ fn build_wav_plan_unchecked(project: &StudioProject) -> WavAssetPlan {
         assets,
         raw_assets_dir_enabled,
     }
+}
+
+fn insert_split_json_files(
+    combined: &SceneGridCombinedConfig,
+    files: &mut BTreeMap<String, String>,
+) {
+    files.insert("buses.json".to_string(), to_pretty_json(&combined.buses));
+    files.insert(
+        "snapshots.json".to_string(),
+        to_pretty_json(&combined.snapshots),
+    );
+    files.insert(
+        "sound-map.json".to_string(),
+        to_pretty_json(&combined.sound_map),
+    );
+    files.insert("events.json".to_string(), to_pretty_json(&combined.events));
+    files.insert("banks.json".to_string(), to_pretty_json(&combined.banks));
+    files.insert(
+        "sound-manifest.json".to_string(),
+        to_pretty_json(&combined.manifest),
+    );
+    files.insert(
+        "audio-sizes.json".to_string(),
+        to_pretty_json(&combined.precalculated_sizes),
+    );
+}
+
+fn insert_ts_barrel_files(
+    combined: &SceneGridCombinedConfig,
+    files: &mut BTreeMap<String, String>,
+) {
+    files.insert(
+        "Buses.ts".to_string(),
+        to_ts_default_export(&combined.buses),
+    );
+    files.insert(
+        "Snapshots.ts".to_string(),
+        to_ts_default_export(&combined.snapshots),
+    );
+    files.insert(
+        "SoundMap.ts".to_string(),
+        to_ts_default_export(&combined.sound_map),
+    );
+    files.insert(
+        "Events.ts".to_string(),
+        to_ts_default_export(&combined.events),
+    );
+    files.insert(
+        "BankManifest.ts".to_string(),
+        to_ts_default_export(&combined.banks),
+    );
+    files.insert(
+        "sound-manifest.json".to_string(),
+        to_pretty_json(&combined.manifest),
+    );
+    files.insert(
+        "audio-sizes.json".to_string(),
+        to_pretty_json(&combined.precalculated_sizes),
+    );
+    files.insert("index.ts".to_string(), ts_barrel_index());
 }
 
 fn normalize_project_config(
@@ -466,7 +1525,7 @@ fn build_aliases(project: &StudioProject) -> BTreeMap<String, AliasEntryDto> {
             .cli_alias
             .as_ref()
             .and_then(|meta| meta.chunk_is_looping)
-            .unwrap_or(sound.is_loop.unwrap_or(false));
+            == Some(true);
         let has_non_default_priority = sound.manifest_priority == ManifestPriority::High;
 
         let entry = if is_looping_true || has_non_default_priority || force_structured {

@@ -10,6 +10,7 @@ const POSITIVE_FIXTURES = ['minimal-valid', 'multi-bus-basic'];
 function parseArgs(argv) {
     const args = {
         consoleDir: process.env.SCENEGRID_CONSOLE_DIR ?? '',
+        packageDir: '',
         failOnWarnings: false,
         allowUnpinned: false
     };
@@ -21,6 +22,11 @@ function parseArgs(argv) {
             i++;
         } else if (token.startsWith('--console-dir=')) {
             args.consoleDir = token.slice('--console-dir='.length);
+        } else if (token === '--package-dir') {
+            args.packageDir = argv[i + 1] ?? '';
+            i++;
+        } else if (token.startsWith('--package-dir=')) {
+            args.packageDir = token.slice('--package-dir='.length);
         } else if (token === '--fail-on-warnings') {
             args.failOnWarnings = true;
         } else if (token === '--allow-unpinned') {
@@ -184,6 +190,52 @@ async function main() {
                 for (const warn of report.warnings) {
                     console.error(`  Engine warning (--fail-on-warnings): ${warn}`);
                 }
+            }
+        }
+    }
+
+    if (args.packageDir) {
+        const pkgDir = path.resolve(args.packageDir);
+        const configPath = path.join(pkgDir, 'scenegrid.config.json');
+        const payload = fs.existsSync(configPath)
+            ? readJson(configPath)
+            : assembleSplitPayload(pkgDir, {});
+
+        const schemaValid = validateSchema(payload);
+        const [isConsistent, report] = ConsistencyChecker.validate(payload, {
+            isReturnWithReport: true
+        });
+        const errorCount = report.errors.length;
+        const warningCount = report.warnings.length;
+
+        console.log(
+            `[package:${pkgDir}] schema=${schemaValid ? 'PASS' : 'FAIL'} ` +
+                `consistent=${isConsistent} errors=${errorCount} warnings=${warningCount}`
+        );
+
+        for (const entry of Object.values(payload.manifest ?? {})) {
+            const relUrl = String(entry.url).replace(/^\//, '');
+            const assetFile = path.join(pkgDir, relUrl);
+            if (!fs.existsSync(assetFile)) {
+                failed = true;
+                console.error(`  Missing exported WAV asset: ${assetFile}`);
+            }
+        }
+
+        if (!schemaValid) {
+            failed = true;
+            console.error('  Schema errors:', JSON.stringify(validateSchema.errors, null, 2));
+        }
+        if (!isConsistent || errorCount > 0) {
+            failed = true;
+            for (const err of report.errors) {
+                console.error(`  Engine error: ${err}`);
+            }
+        }
+        if (args.failOnWarnings && warningCount > 0) {
+            failed = true;
+            for (const warn of report.warnings) {
+                console.error(`  Engine warning (--fail-on-warnings): ${warn}`);
             }
         }
     }
