@@ -4,7 +4,7 @@ SceneGrid Studio is a local Rust + Slint authoring companion for **SceneGrid Con
 
 ## 1. Prerequisites
 
-- **Rust toolchain** (Edition 2024 support, `cargo`)
+- **Rust toolchain** (Rust 1.100.1+, Edition 2024 support, `cargo`)
 - **Slint 1.19 desktop build environment** (Windows MSVC or standard Linux/macOS GUI libraries)
 - **Optional (for external compatibility verification):**
   - **Node.js 20+**

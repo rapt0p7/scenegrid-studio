@@ -83,10 +83,7 @@ fn full_user_workflow_and_save_open_relative_wav_export_round_trip() {
     // 1. New project + save so project directory is established
     let mut core = StudioCore::new();
     core.create_project("Milestone1 UI Flow");
-    assert!(matches!(
-        core.save_active_project(),
-        Err(OperationError::Io(_))
-    ));
+    std::assert_matches!(core.save_active_project(), Err(OperationError::Io(_)));
     core.save_project_file(&proj_file).unwrap();
 
     // 2. Metadata & target console version

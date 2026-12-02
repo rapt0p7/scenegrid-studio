@@ -341,7 +341,7 @@ fn negative_fixtures_produce_structured_diagnostics() {
         let err = core
             .export_project()
             .expect_err("invalid fixture must fail export_project()");
-        assert!(matches!(err, OperationError::ValidationFailed(_)));
+        std::assert_matches!(err, OperationError::ValidationFailed(_));
     }
 }
 

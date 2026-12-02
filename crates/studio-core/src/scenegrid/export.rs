@@ -344,7 +344,7 @@ pub fn plan_wav_package_export(
         )
     });
 
-    if output_dir.as_os_str().is_empty() {
+    if output_dir.is_empty() {
         report.push_error(
             DiagnosticCode::InvalidExportSetting,
             EntityType::Project,
@@ -772,7 +772,7 @@ pub fn export_wav_package(
     let plan = plan_wav_package_export(project, project_dir, project_file_path, output_dir)?;
 
     let parent_dir = match output_dir.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        Some(parent) if !parent.is_empty() => parent,
         _ => Path::new("."),
     };
     if let Err(err) = fs::create_dir_all(parent_dir) {
@@ -1142,6 +1142,7 @@ fn verify_written_size(
             format!("Failed to verify written file '{}': {err}", path.display()),
         )
     })?;
+    // cargo-modernize: keep bool-ok-or — early-return guard with multi-line formatted error is clearer than bool::ok_or_else
     if meta.len() != expected_bytes {
         return Err(single_write_error_report(
             target_id,

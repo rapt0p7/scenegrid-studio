@@ -383,22 +383,22 @@ mod tests {
 
     #[test]
     fn rejects_bad_header_compressed_and_truncated_data() {
-        assert!(matches!(
+        std::assert_matches!(
             parse_wav_bytes(b"NOT_RIFF_1234"),
             Err(WavParseError::InvalidHeader(_))
-        ));
+        );
 
         let ieee_float = synthetic_pcm_wav(0x0003, 1, 48_000, 32, 100);
-        assert!(matches!(
+        std::assert_matches!(
             parse_wav_bytes(&ieee_float),
             Err(WavParseError::UnsupportedFormat(_))
-        ));
+        );
 
         let mut truncated = synthetic_pcm_wav(WAVE_FORMAT_PCM, 1, 48_000, 16, 1000);
         truncated.truncate(truncated.len() - 10);
-        assert!(matches!(
+        std::assert_matches!(
             parse_wav_bytes(&truncated),
             Err(WavParseError::MalformedOrTruncatedData(_))
-        ));
+        );
     }
 }

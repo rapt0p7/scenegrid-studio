@@ -2,6 +2,7 @@
 name = "studio-mcp"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 description = "Future MCP integration boundary delegating directly to studio-core"
 

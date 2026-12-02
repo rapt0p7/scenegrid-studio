@@ -40,7 +40,7 @@ mod imp {
             Some(hint.to_path_buf())
         } else {
             hint.parent()
-                .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+                .filter(|p| !p.is_empty() && p.is_dir())
                 .map(Path::to_path_buf)
         }
         .or_else(|| std::env::current_dir().ok());

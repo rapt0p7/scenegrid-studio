@@ -439,7 +439,7 @@ impl DesktopController {
     pub fn select_bus(&mut self, id: &str) {
         if let Some(bus) = self.snapshot.buses.iter().find(|b| b.id == id) {
             self.bus_form.id = bus.id.clone();
-            self.bus_form.gain = bus.gain.map(|g| g.to_string()).unwrap_or_default();
+            self.bus_form.gain = bus.gain.map_or_default(|g| g.to_string());
             if let Some((target, sg)) = bus.sends.first() {
                 self.bus_form.send_target = target.clone();
                 self.bus_form.send_gain = sg.to_string();
@@ -620,7 +620,7 @@ impl DesktopController {
             self.snapshot_form.id = snap.id.clone();
             if let Some((bus_id, gain)) = snap.bus_gains.first() {
                 self.snapshot_form.bus_id = bus_id.clone();
-                self.snapshot_form.gain = gain.map(|g| g.to_string()).unwrap_or_default();
+                self.snapshot_form.gain = gain.map_or_default(|g| g.to_string());
             }
         }
     }
@@ -1006,7 +1006,7 @@ fn parse_optional_f64(raw: &str, label: &str) -> Result<Option<f64>, String> {
 }
 
 fn format_opt_f64(v: Option<f64>) -> String {
-    v.map(|val| val.to_string()).unwrap_or_default()
+    v.map_or_default(|val| val.to_string())
 }
 
 #[cfg(test)]
@@ -1468,10 +1468,10 @@ mod tests {
 
         // Request Open -> Save completes after setting valid path.
         assert!(!ctrl.request_open_project(Some(saved_b.to_string_lossy().into_owned())));
-        assert!(matches!(
+        std::assert_matches!(
             ctrl.pending_unsaved_action,
             Some(PendingProjectAction::OpenProject(_))
-        ));
+        );
         ctrl.project_path_input = saved_a.to_string_lossy().into_owned();
         assert!(!ctrl.confirm_unsaved_save()); // opens B instead of closing
         assert!(!ctrl.status_is_error);

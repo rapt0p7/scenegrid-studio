@@ -308,9 +308,7 @@ pub fn diagnostic_to_view(diag: &Diagnostic) -> DiagnosticView {
 }
 
 fn serde_enum_token<T: Serialize>(value: &T) -> String {
-    serde_json::to_string(value)
-        .map(|s| s.trim_matches('"').to_string())
-        .unwrap_or_default()
+    serde_json::to_string(value).map_or_default(|s| s.trim_matches('"').to_string())
 }
 
 /// Uniform error type returned by `StudioCore` UI/MCP-neutral service operations.

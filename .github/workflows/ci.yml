@@ -72,7 +72,49 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+        env:
+          CARGO_BUILD_WARNINGS: deny
+        run: cargo clippy --workspace --all-targets --all-features --locked
+
+      - name: Run tests
+        run: cargo test --workspace --all-features --locked
+
+      - name: Build workspace
+        run: cargo build --workspace --locked
+
+  msrv:
+    name: MSRV (1.100.1)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libx11-dev \
+            libx11-xcb-dev
+
+      - name: Install Rust 1.100.1 toolchain
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        env:
+          CARGO_BUILD_WARNINGS: deny
+        run: cargo clippy --workspace --all-targets --all-features --locked
 
       - name: Run tests
         run: cargo test --workspace --all-features --locked
@@ -87,11 +129,12 @@ jobs:
     needs:
       - fmt
       - check
+      - msrv
     steps:
       - name: Verify required CI jobs
         shell: bash
         run: |
-          if [[ "${{ needs.fmt.result }}" != "success" || "${{ needs.check.result }}" != "success" ]]; then
-            echo "CI failed: fmt=${{ needs.fmt.result }}, check=${{ needs.check.result }}"
+          if [[ "${{ needs.fmt.result }}" != "success" || "${{ needs.check.result }}" != "success" || "${{ needs.msrv.result }}" != "success" ]]; then
+            echo "CI failed: fmt=${{ needs.fmt.result }}, check=${{ needs.check.result }}, msrv=${{ needs.msrv.result }}"
             exit 1
           fi

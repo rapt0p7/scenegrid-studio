@@ -40,7 +40,7 @@ SceneGrid Studio is a local Rust + Slint authoring tool targeting SceneGrid Cons
 
 ## 3. Rust & Slint Implementation Practices
 
-- **Workspace & toolchain constraints:** Respect `Cargo.toml` (`edition = "2024"`, `resolver = "3"`), `.cargo/config.toml` (Windows MSVC stack flag `/STACK:8000000` for Slint debug builds), and any `rust-version` or `rust-toolchain.toml` if added. Do not adopt standard-library APIs or language features newer than the workspace's target MSRV/edition.
+- **Workspace & toolchain constraints:** Respect `Cargo.toml` (`edition = "2024"`, `resolver = "3"`, `rust-version = "1.100.1"`), `.cargo/config.toml` (Windows MSVC stack flag `/STACK:8000000` for Slint debug builds), and any `rust-toolchain.toml` if added. Do not adopt standard-library APIs or language features newer than the workspace's target MSRV/edition.
 - **Minimal dependencies:** Avoid adding dependencies unless clearly necessary; justify any addition and verify MSRV/license compatibility across workspace targets.
 - **Consistent APIs & diagnostics:** Preserve `OperationError`, `ValidationReport`, `Diagnostic`, `DiagnosticCode`, and `EntityType` conventions when adding validation or operations.
 - **Focused tests:** Add targeted unit and integration tests for new logic, including negative tests for validation rules, malformed/unsupported WAVs, filesystem collisions, and path-handling edge cases (see `crates/studio-core/tests/` and `crates/studio-desktop/src/controller.rs`).
@@ -110,10 +110,10 @@ cargo build --workspace
 cargo modernize --diff --format compact
 ```
 
-CI (`.github/workflows/ci.yml`) runs strict locked/all-features variants:
+CI (`.github/workflows/ci.yml`) runs strict locked/all-features variants on stable and MSRV (`1.100.1`):
 
 ```sh
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --all-features --locked
 cargo test --workspace --all-features --locked
 cargo build --workspace --locked
 ```

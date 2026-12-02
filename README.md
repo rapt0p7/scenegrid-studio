@@ -56,7 +56,7 @@ For quick setup and authoring instructions, start with [docs/GETTING-STARTED.md]
 
 ### Prerequisites
 
-- Rust toolchain (`rustc` and `cargo`, edition `2024` / Rust 1.85+)
+- Rust toolchain (`rustc` and `cargo`, Rust 1.100.1+, edition `2024`)
 - Platform dependencies required by Slint 1.19 on your OS (standard Windows MSVC toolchain on Windows)
 - Optional (for external compatibility verification): Node.js 20+ and sibling `../scenegrid-console` pinned to `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5`
 

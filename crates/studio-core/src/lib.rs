@@ -136,7 +136,7 @@ impl StudioCore {
         }
         let json = self.save_project_to_string()?;
         if let Some(parent) = normalized.parent()
-            && !parent.as_os_str().is_empty()
+            && !parent.is_empty()
         {
             fs::create_dir_all(parent).map_err(|err| {
                 OperationError::Io(format!(
@@ -887,8 +887,7 @@ impl StudioCore {
             project_file_path: self
                 .project_file_path
                 .as_ref()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+                .map_or_default(|p| p.to_string_lossy().into_owned()),
             source_wav_dir: project
                 .metadata
                 .project_paths
@@ -1303,7 +1302,7 @@ impl StudioCore {
     fn record_project_paths(&mut self, file_path: &Path) {
         self.project_file_path = Some(file_path.to_path_buf());
         self.project_dir = file_path.parent().map(|parent| {
-            if parent.as_os_str().is_empty() {
+            if parent.is_empty() {
                 PathBuf::from(".")
             } else {
                 parent.to_path_buf()
