@@ -25,6 +25,7 @@ const KSDATAFORMAT_SUBTYPE_PCM: [u8; 16] = [
 pub struct ParsedWavInfo {
     pub channels: u16,
     pub sample_rate: u32,
+    pub block_align: u16,
     pub bits_per_sample: u16,
     pub sample_frames: u64,
     pub data_bytes: u64,
@@ -206,6 +207,7 @@ pub fn parse_wav_bytes(bytes: &[u8]) -> Result<ParsedWavInfo, WavParseError> {
     Ok(ParsedWavInfo {
         channels: fmt.channels,
         sample_rate: fmt.sample_rate,
+        block_align: fmt.block_align,
         bits_per_sample: fmt.bits_per_sample,
         sample_frames,
         data_bytes,

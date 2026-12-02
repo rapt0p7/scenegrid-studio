@@ -13,6 +13,13 @@ use studio_core::operations::{
     diagnostics_to_views,
 };
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingProjectAction {
+    NewProject,
+    OpenProject(String),
+    CloseWindow,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct BusFormState {
     pub id: String,
@@ -88,6 +95,9 @@ pub struct DesktopController {
     pub asset_form: AssetFormState,
     pub status_banner: String,
     pub status_is_error: bool,
+    pub has_unsaved_changes: bool,
+    pub pending_unsaved_action: Option<PendingProjectAction>,
+    allow_close_once: bool,
     pub export_preview_title: String,
     pub export_preview_lines: Vec<String>,
     pub snapshot: ProjectSnapshotView,
@@ -149,6 +159,9 @@ impl DesktopController {
             asset_form: AssetFormState::default(),
             status_banner: "New Milestone 1 project initialized.".to_string(),
             status_is_error: false,
+            has_unsaved_changes: false,
+            pending_unsaved_action: None,
+            allow_close_once: false,
             export_preview_title: "No dry-run export planned yet.".to_string(),
             export_preview_lines: Vec::new(),
             diagnostics: snapshot.diagnostics.clone(),
@@ -185,12 +198,120 @@ impl DesktopController {
         cleaned
     }
 
+    pub fn unsaved_prompt_message(&self) -> String {
+        match &self.pending_unsaved_action {
+            None => String::new(),
+            Some(PendingProjectAction::NewProject) => {
+                "You have unsaved changes. Save before creating a new project?".to_string()
+            }
+            Some(PendingProjectAction::OpenProject(path)) => {
+                format!("You have unsaved changes. Save before opening '{path}'?")
+            }
+            Some(PendingProjectAction::CloseWindow) => {
+                "You have unsaved changes. Save before closing SceneGrid Studio?".to_string()
+            }
+        }
+    }
+
+    pub fn request_new_project(&mut self) {
+        if self.has_unsaved_changes {
+            self.pending_unsaved_action = Some(PendingProjectAction::NewProject);
+            self.set_status_info("Unsaved changes pending: choose Save, Discard, or Cancel.");
+        } else {
+            self.new_project();
+        }
+    }
+
+    pub fn request_open_project(&mut self, target_path: Option<String>) -> bool {
+        let candidate = match target_path {
+            Some(raw) => sanitize_path_input(&raw),
+            None => sanitize_path_input(&self.project_path_input),
+        };
+        if candidate.is_empty() {
+            self.project_path_input.clear();
+            self.set_error_banner("Enter a .studio.json file path before clicking Open.");
+            return false;
+        }
+        if self.has_unsaved_changes {
+            self.pending_unsaved_action = Some(PendingProjectAction::OpenProject(candidate));
+            self.set_status_info("Unsaved changes pending: choose Save, Discard, or Cancel.");
+            return false;
+        }
+        self.project_path_input = candidate;
+        self.open_project();
+        !self.status_is_error
+    }
+
+    pub fn request_close_window(&mut self) -> bool {
+        if !self.has_unsaved_changes || self.allow_close_once {
+            self.allow_close_once = false;
+            true
+        } else {
+            self.pending_unsaved_action = Some(PendingProjectAction::CloseWindow);
+            self.set_status_info(
+                "Unsaved changes pending: choose Save, Discard, or Cancel before closing.",
+            );
+            false
+        }
+    }
+
+    pub fn confirm_unsaved_discard(&mut self) -> bool {
+        let Some(action) = self.pending_unsaved_action.take() else {
+            return false;
+        };
+        self.has_unsaved_changes = false;
+        self.execute_pending_action(action)
+    }
+
+    pub fn confirm_unsaved_save(&mut self) -> bool {
+        let Some(action) = self.pending_unsaved_action.clone() else {
+            return false;
+        };
+        self.save_project();
+        if self.status_is_error || self.has_unsaved_changes {
+            self.pending_unsaved_action = Some(action);
+            return false;
+        }
+        self.pending_unsaved_action = None;
+        self.execute_pending_action(action)
+    }
+
+    pub fn confirm_unsaved_cancel(&mut self) {
+        self.pending_unsaved_action = None;
+        self.set_status_info("Cancelled action; unsaved edits preserved.");
+    }
+
+    fn execute_pending_action(&mut self, action: PendingProjectAction) -> bool {
+        match action {
+            PendingProjectAction::NewProject => {
+                self.new_project();
+                false
+            }
+            PendingProjectAction::OpenProject(path) => {
+                self.project_path_input = path;
+                self.open_project();
+                false
+            }
+            PendingProjectAction::CloseWindow => {
+                self.allow_close_once = true;
+                true
+            }
+        }
+    }
+
+    fn finish_mutation(&mut self, banner: impl Into<String>) {
+        self.has_unsaved_changes = true;
+        self.refresh_snapshot(banner, false);
+    }
+
     pub fn new_project(&mut self) {
         self.core.create_project("Untitled Project");
         self.project_path_input.clear();
         self.export_output_dir_input = "export_out".to_string();
         self.export_preview_title = "No dry-run export planned yet.".to_string();
         self.export_preview_lines.clear();
+        self.has_unsaved_changes = false;
+        self.pending_unsaved_action = None;
         self.refresh_snapshot("Created new Milestone 1 project.", false);
         self.sync_forms_from_snapshot();
     }
@@ -207,6 +328,8 @@ impl DesktopController {
                 self.export_preview_title =
                     "Opened project (run Plan Export to preview).".to_string();
                 self.export_preview_lines.clear();
+                self.has_unsaved_changes = false;
+                self.pending_unsaved_action = None;
                 self.refresh_snapshot(format!("Opened project '{raw_path}'."), false);
                 self.sync_forms_from_snapshot();
             }
@@ -220,6 +343,8 @@ impl DesktopController {
         match self.core.save_active_project() {
             Ok(path) => {
                 self.project_path_input = path.to_string_lossy().into_owned();
+                self.has_unsaved_changes = false;
+                self.pending_unsaved_action = None;
                 self.refresh_snapshot(format!("Saved project to '{}'.", path.display()), false);
             }
             Err(_) if !sanitized.is_empty() => {
@@ -238,6 +363,8 @@ impl DesktopController {
         }
         match self.core.save_project_file(Path::new(&raw_path)) {
             Ok(()) => {
+                self.has_unsaved_changes = false;
+                self.pending_unsaved_action = None;
                 self.refresh_snapshot(format!("Saved project as '{raw_path}'."), false);
             }
             Err(err) => self.handle_operation_error(err),
@@ -245,15 +372,32 @@ impl DesktopController {
     }
 
     pub fn apply_metadata(&mut self) {
+        let target_commit = optional_trimmed(&self.target_console_commit_input);
+        let source_wav_dir = optional_trimmed(&self.source_wav_dir_input);
+        let export_output_dir = optional_trimmed(&self.export_output_dir_input);
+        let changed = self.project_name_input.trim() != self.snapshot.summary.project_name
+            || self.target_console_version_input.trim()
+                != self.snapshot.summary.target_console_version
+            || target_commit.as_deref().unwrap_or("")
+                != self.snapshot.summary.target_console_commit
+            || source_wav_dir.as_deref().unwrap_or("") != self.snapshot.summary.source_wav_dir
+            || export_output_dir.as_deref().unwrap_or("")
+                != self.snapshot.summary.export_output_dir;
+
         let update = ProjectMetadataUpdate {
             project_name: self.project_name_input.clone(),
             target_console_version: self.target_console_version_input.clone(),
-            target_console_commit: optional_trimmed(&self.target_console_commit_input),
-            source_wav_dir: optional_trimmed(&self.source_wav_dir_input),
-            export_output_dir: optional_trimmed(&self.export_output_dir_input),
+            target_console_commit: target_commit,
+            source_wav_dir,
+            export_output_dir,
         };
         match self.core.update_project_metadata(update) {
-            Ok(()) => self.refresh_snapshot("Updated Studio project metadata.", false),
+            Ok(()) => {
+                if changed {
+                    self.has_unsaved_changes = true;
+                }
+                self.refresh_snapshot("Updated Studio project metadata.", false);
+            }
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -287,7 +431,7 @@ impl DesktopController {
             send_gain,
         };
         match self.core.upsert_bus_from_input(input) {
-            Ok(()) => self.refresh_snapshot("Saved bus configuration.", false),
+            Ok(()) => self.finish_mutation("Saved bus configuration."),
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -307,15 +451,24 @@ impl DesktopController {
 
     pub fn remove_bus(&mut self, id: &str) {
         match self.core.remove_bus(id) {
-            Ok(_) => self.refresh_snapshot(format!("Removed bus '{id}'."), false),
+            Ok(_) => self.finish_mutation(format!("Removed bus '{id}'.")),
             Err(err) => self.handle_operation_error(err),
         }
     }
 
     pub fn remove_bus_send(&mut self, bus_id: &str, target: &str) {
+        let bus_id = bus_id.trim();
+        let target = target.trim();
+        if bus_id.is_empty() || target.is_empty() {
+            self.set_error_banner("Enter both Bus ID and Send Target Bus before removing a send.");
+            return;
+        }
         match self.core.remove_bus_send(bus_id, target) {
             Ok(()) => {
-                self.refresh_snapshot(format!("Removed send '{bus_id}' -> '{target}'."), false)
+                if self.bus_form.id == bus_id && self.bus_form.send_target == target {
+                    self.bus_form.send_target.clear();
+                }
+                self.finish_mutation(format!("Removed send '{bus_id}' -> '{target}'."));
             }
             Err(err) => self.handle_operation_error(err),
         }
@@ -377,7 +530,7 @@ impl DesktopController {
         };
 
         match self.core.upsert_leaf_sound_from_input(input) {
-            Ok(()) => self.refresh_snapshot("Saved leaf sound configuration.", false),
+            Ok(()) => self.finish_mutation("Saved leaf sound configuration."),
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -406,7 +559,7 @@ impl DesktopController {
 
     pub fn remove_sound(&mut self, id: &str) {
         match self.core.remove_sound(id) {
-            Ok(_) => self.refresh_snapshot(format!("Removed sound '{id}'."), false),
+            Ok(_) => self.finish_mutation(format!("Removed sound '{id}'.")),
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -424,7 +577,7 @@ impl DesktopController {
             sounds,
         };
         match self.core.upsert_bank_from_input(input) {
-            Ok(()) => self.refresh_snapshot("Saved bank configuration.", false),
+            Ok(()) => self.finish_mutation("Saved bank configuration."),
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -438,7 +591,7 @@ impl DesktopController {
 
     pub fn remove_bank(&mut self, id: &str) {
         match self.core.remove_bank(id) {
-            Ok(_) => self.refresh_snapshot(format!("Removed bank '{id}'."), false),
+            Ok(_) => self.finish_mutation(format!("Removed bank '{id}'.")),
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -457,7 +610,7 @@ impl DesktopController {
             gain,
         };
         match self.core.upsert_snapshot_bus_gain(input) {
-            Ok(()) => self.refresh_snapshot("Saved snapshot bus gain.", false),
+            Ok(()) => self.finish_mutation("Saved snapshot bus gain."),
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -474,7 +627,7 @@ impl DesktopController {
 
     pub fn remove_snapshot(&mut self, id: &str) {
         match self.core.remove_snapshot(id) {
-            Ok(_) => self.refresh_snapshot(format!("Removed snapshot '{id}'."), false),
+            Ok(_) => self.finish_mutation(format!("Removed snapshot '{id}'.")),
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -502,7 +655,7 @@ impl DesktopController {
             fade_out,
         };
         match self.core.upsert_event_action(input) {
-            Ok(()) => self.refresh_snapshot("Saved event action.", false),
+            Ok(()) => self.finish_mutation("Saved event action."),
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -521,7 +674,7 @@ impl DesktopController {
 
     pub fn remove_event(&mut self, id: &str) {
         match self.core.remove_event(id) {
-            Ok(_) => self.refresh_snapshot(format!("Removed event '{id}'."), false),
+            Ok(_) => self.finish_mutation(format!("Removed event '{id}'.")),
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -534,7 +687,7 @@ impl DesktopController {
             source_path: cleaned,
         };
         match self.core.upsert_wav_asset_from_input(input) {
-            Ok(()) => self.refresh_snapshot("Saved WAV asset reference.", false),
+            Ok(()) => self.finish_mutation("Saved WAV asset reference."),
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -567,21 +720,35 @@ impl DesktopController {
 
     pub fn remove_asset(&mut self, stem: &str) {
         match self.core.remove_wav_asset(stem) {
-            Ok(_) => self.refresh_snapshot(format!("Removed WAV asset '{stem}'."), false),
+            Ok(_) => self.finish_mutation(format!("Removed WAV asset '{stem}'.")),
             Err(err) => self.handle_operation_error(err),
         }
     }
 
     pub fn apply_export_settings(&mut self) {
+        let mode = PackagingModeOption::from_index(self.packaging_mode_index);
+        let export_output_dir = optional_trimmed(&self.export_output_dir_input);
+        let changed = mode != self.snapshot.summary.packaging_mode
+            || self.asset_base_url_input.trim() != self.snapshot.summary.asset_base_url
+            || self.emit_bank_id != self.snapshot.summary.emit_bank_id
+            || self.emit_cli_handoff != self.snapshot.summary.emit_cli_handoff
+            || export_output_dir.as_deref().unwrap_or("")
+                != self.snapshot.summary.export_output_dir;
+
         let update = ExportConfigUpdate {
-            packaging_mode: PackagingModeOption::from_index(self.packaging_mode_index),
+            packaging_mode: mode,
             asset_base_url: self.asset_base_url_input.clone(),
             emit_bank_id: self.emit_bank_id,
             emit_cli_handoff: self.emit_cli_handoff,
-            export_output_dir: optional_trimmed(&self.export_output_dir_input),
+            export_output_dir,
         };
         match self.core.update_export_config(update) {
-            Ok(()) => self.refresh_snapshot("Updated export packaging settings.", false),
+            Ok(()) => {
+                if changed {
+                    self.has_unsaved_changes = true;
+                }
+                self.refresh_snapshot("Updated export packaging settings.", false);
+            }
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -1013,6 +1180,393 @@ mod tests {
         opener.open_project();
         assert!(!opener.status_is_error);
         assert_eq!(opener.project_path_input, proj_path.to_string_lossy());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn make_raw_wav(
+        audio_format: u16,
+        channels: u16,
+        sample_rate: u32,
+        bits: u16,
+        frames: usize,
+    ) -> Vec<u8> {
+        let block_align = channels * (bits / 8);
+        let byte_rate = sample_rate * u32::from(block_align);
+        let data_size = frames * usize::from(block_align);
+        let riff_size = 4 + 24 + 8 + data_size;
+        let mut out = Vec::with_capacity(8 + riff_size);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(riff_size as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&audio_format.to_le_bytes());
+        out.extend_from_slice(&channels.to_le_bytes());
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&byte_rate.to_le_bytes());
+        out.extend_from_slice(&block_align.to_le_bytes());
+        out.extend_from_slice(&bits.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&(data_size as u32).to_le_bytes());
+        out.resize(out.len() + data_size, 0x2Bu8);
+        out
+    }
+
+    #[test]
+    fn desktop_controller_full_mvp_combined_json_workflow_and_relative_paths() {
+        let root = temp_dir("mvp-combined");
+        let wav_bytes = make_raw_wav(1, 2, 48_000, 16, 48_000);
+        let wav_path = root.join("raw/ping.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, &wav_bytes).unwrap();
+
+        let proj_path = root.join("dungeon.studio.json");
+        let out_dir = root.join("export_combined");
+
+        let mut ctrl = DesktopController::new();
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.project_name_input = "MVP Combined".to_string();
+        ctrl.target_console_version_input = "0.3.0".to_string();
+        ctrl.apply_metadata();
+        assert!(ctrl.has_unsaved_changes);
+
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Master bus + SFX bus with send -> master
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            send_target: String::new(),
+            send_gain: String::new(),
+        };
+        ctrl.save_bus();
+        ctrl.bus_form = BusFormState {
+            id: "sfx".to_string(),
+            gain: "0.85".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "0.6".to_string(),
+        };
+        ctrl.save_bus();
+
+        // Leaf sound + relative WAV + bank + snapshot + event
+        ctrl.sound_form = SoundFormState {
+            id: "ping".to_string(),
+            bus_id: "sfx".to_string(),
+            source_path: "raw/ping.wav".to_string(),
+            stem: String::new(),
+            bank_id: "core".to_string(),
+            priority_index: 1,
+            is_loop: false,
+            chunk_loop: false,
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "duck".to_string(),
+            bus_id: "sfx".to_string(),
+            gain: "0.35".to_string(),
+        };
+        ctrl.save_snapshot_gain();
+
+        ctrl.event_form = EventFormState {
+            id: "play_ping".to_string(),
+            action_index: 0,
+            target: "ping".to_string(),
+            allow_tail: false,
+            fade_out: String::new(),
+        };
+        ctrl.save_event_action();
+
+        ctrl.packaging_mode_index = 0; // Combined JSON
+        ctrl.asset_base_url_input = "assets".to_string();
+        ctrl.emit_cli_handoff = false;
+        ctrl.export_output_dir_input = out_dir.to_string_lossy().into_owned();
+        ctrl.apply_export_settings();
+        assert!(ctrl.has_unsaved_changes);
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Reopen into fresh controller -> relative WAV resolves cleanly -> Plan -> Export
+        let mut reopened = DesktopController::new();
+        assert!(reopened.request_open_project(Some(proj_path.to_string_lossy().into_owned())));
+        assert!(!reopened.has_unsaved_changes);
+        assert!(reopened.diagnostics.is_empty());
+        assert!(reopened.snapshot.assets[0].pcm_mib_display.contains("MiB"));
+
+        reopened.plan_export();
+        assert!(!reopened.status_is_error);
+        assert!(!out_dir.exists());
+        assert!(!reopened.has_unsaved_changes);
+
+        reopened.export_package();
+        assert!(!reopened.status_is_error);
+        assert!(out_dir.join("scenegrid.config.json").is_file());
+        assert!(out_dir.join("sound-manifest.json").is_file());
+        assert!(out_dir.join("audio-sizes.json").is_file());
+        assert_eq!(
+            fs::read(out_dir.join("assets/ping.wav")).unwrap(),
+            wav_bytes
+        );
+
+        let cfg_text = fs::read_to_string(out_dir.join("scenegrid.config.json")).unwrap();
+        assert!(!cfg_text.contains("studio_format_version"));
+        assert!(!cfg_text.contains("MVP Combined"));
+        assert!(!cfg_text.contains("raw/ping.wav"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_full_entity_list_crud_including_bus_sends() {
+        let root = temp_dir("crud");
+        let wav_bytes = make_raw_wav(1, 1, 48_000, 16, 4_800);
+        fs::create_dir_all(root.join("raw")).unwrap();
+        fs::write(root.join("raw/hit.wav"), &wav_bytes).unwrap();
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = root.join("crud.studio.json").to_string_lossy().into_owned();
+        ctrl.save_project_as();
+
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            send_target: String::new(),
+            send_gain: String::new(),
+        };
+        ctrl.save_bus();
+        ctrl.bus_form = BusFormState {
+            id: "fx".to_string(),
+            gain: "0.9".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "0.5".to_string(),
+        };
+        ctrl.save_bus();
+        assert_eq!(ctrl.snapshot.buses.len(), 2);
+
+        // Removing send with empty target gives helpful banner
+        ctrl.remove_bus_send("fx", "");
+        assert!(ctrl.status_is_error);
+
+        ctrl.select_bus("fx");
+        assert_eq!(ctrl.bus_form.send_target, "master");
+        ctrl.remove_bus_send("fx", "master");
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.bus_form.send_target.is_empty());
+        assert!(
+            ctrl.snapshot
+                .buses
+                .iter()
+                .find(|b| b.id == "fx")
+                .unwrap()
+                .sends
+                .is_empty()
+        );
+
+        // Add then remove asset, sound, bank, snapshot, event, bus
+        ctrl.asset_form = AssetFormState {
+            stem: "hit".to_string(),
+            source_path: "raw/hit.wav".to_string(),
+        };
+        ctrl.save_asset();
+        assert_eq!(ctrl.snapshot.assets.len(), 1);
+        ctrl.validate_asset("hit");
+        assert!(!ctrl.status_is_error);
+
+        ctrl.sound_form = SoundFormState {
+            id: "hit".to_string(),
+            bus_id: "fx".to_string(),
+            source_path: "raw/hit.wav".to_string(),
+            stem: "hit".to_string(),
+            bank_id: "main".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+        assert_eq!(ctrl.snapshot.sounds.len(), 1);
+        assert_eq!(ctrl.snapshot.banks.len(), 1);
+
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "pause".to_string(),
+            bus_id: "fx".to_string(),
+            gain: "0.2".to_string(),
+        };
+        ctrl.save_snapshot_gain();
+        assert_eq!(ctrl.snapshot.snapshots.len(), 1);
+
+        ctrl.event_form = EventFormState {
+            id: "on_hit".to_string(),
+            action_index: 0,
+            target: "hit".to_string(),
+            allow_tail: false,
+            fade_out: String::new(),
+        };
+        ctrl.save_event_action();
+        assert_eq!(ctrl.snapshot.events.len(), 1);
+
+        ctrl.remove_event("on_hit");
+        assert!(ctrl.snapshot.events.is_empty());
+        ctrl.remove_snapshot("pause");
+        assert!(ctrl.snapshot.snapshots.is_empty());
+        ctrl.remove_bank("main");
+        assert!(ctrl.snapshot.banks.is_empty());
+        ctrl.remove_sound("hit");
+        assert!(ctrl.snapshot.sounds.is_empty());
+        ctrl.remove_asset("hit");
+        assert!(ctrl.snapshot.assets.is_empty());
+        ctrl.remove_bus("fx");
+        assert_eq!(ctrl.snapshot.buses.len(), 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_unsaved_changes_guard_handles_save_discard_and_cancel() {
+        let root = temp_dir("unsaved-guard");
+        let saved_a = root.join("a.studio.json");
+        let saved_b = root.join("b.studio.json");
+
+        // Prepare saved project B on disk first.
+        let mut prep = DesktopController::new();
+        prep.project_name_input = "Project B".to_string();
+        prep.apply_metadata();
+        prep.project_path_input = saved_b.to_string_lossy().into_owned();
+        prep.save_project_as();
+        assert!(!prep.status_is_error);
+
+        // Work on Project A
+        let mut ctrl = DesktopController::new();
+        assert!(!ctrl.has_unsaved_changes);
+        assert!(ctrl.request_close_window());
+
+        // Edit marks dirty; unchanged export apply/plan does not falsely re-dirty after save.
+        ctrl.project_name_input = "Project A".to_string();
+        ctrl.apply_metadata();
+        assert!(ctrl.has_unsaved_changes);
+
+        // Failed Save inside Close guard keeps pending action intact.
+        assert!(!ctrl.request_close_window());
+        assert_eq!(
+            ctrl.pending_unsaved_action,
+            Some(PendingProjectAction::CloseWindow)
+        );
+        assert!(!ctrl.confirm_unsaved_save());
+        assert!(ctrl.status_is_error);
+        assert_eq!(
+            ctrl.pending_unsaved_action,
+            Some(PendingProjectAction::CloseWindow)
+        );
+
+        // Cancel clears prompt while keeping edits.
+        ctrl.confirm_unsaved_cancel();
+        assert!(ctrl.pending_unsaved_action.is_none());
+        assert!(ctrl.has_unsaved_changes);
+
+        // Request Open -> Save completes after setting valid path.
+        assert!(!ctrl.request_open_project(Some(saved_b.to_string_lossy().into_owned())));
+        assert!(matches!(
+            ctrl.pending_unsaved_action,
+            Some(PendingProjectAction::OpenProject(_))
+        ));
+        ctrl.project_path_input = saved_a.to_string_lossy().into_owned();
+        assert!(!ctrl.confirm_unsaved_save()); // opens B instead of closing
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.project_name_input, "Project B");
+        assert!(saved_a.is_file());
+
+        // Unchanged apply_metadata / apply_export_settings leave project clean.
+        ctrl.apply_metadata();
+        ctrl.apply_export_settings();
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Dirty -> Request New -> Discard resets cleanly.
+        ctrl.bus_form.id = "sfx".to_string();
+        ctrl.save_bus();
+        assert!(ctrl.has_unsaved_changes);
+        ctrl.request_new_project();
+        assert_eq!(
+            ctrl.pending_unsaved_action,
+            Some(PendingProjectAction::NewProject)
+        );
+        assert!(!ctrl.confirm_unsaved_discard());
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.project_name_input, "Untitled Project");
+
+        // Dirty -> Close -> Discard allows close once.
+        ctrl.bus_form.id = "sfx".to_string();
+        ctrl.save_bus();
+        assert!(!ctrl.request_close_window());
+        assert!(ctrl.confirm_unsaved_discard());
+        assert!(ctrl.request_close_window());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_wav_diagnostic_lifecycle_missing_unsupported_then_fixed() {
+        let root = temp_dir("wav-diag-lifecycle");
+        let wav_path = root.join("raw/tone.wav");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = root.join("diag.studio.json").to_string_lossy().into_owned();
+        ctrl.save_project_as();
+
+        ctrl.bus_form.id = "master".to_string();
+        ctrl.bus_form.gain = "1.0".to_string();
+        ctrl.save_bus();
+
+        ctrl.sound_form = SoundFormState {
+            id: "tone".to_string(),
+            bus_id: "master".to_string(),
+            source_path: "raw/tone.wav".to_string(),
+            stem: "tone".to_string(),
+            bank_id: "core".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+
+        // 1. Missing WAV reports actionable asset_source_missing, never placeholder invalid_wav_metadata.
+        assert!(ctrl.diagnostics.iter().any(|d| {
+            d.code == "asset_source_missing"
+                && d.entity_id == "tone"
+                && d.field_path == "assets.tone.source_path"
+        }));
+        assert!(
+            !ctrl
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "invalid_wav_metadata")
+        );
+
+        // 2. Write IEEE float (non-PCM tag 3) WAV -> preflight surfaces unsupported_wav_format.
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_raw_wav(3, 1, 48_000, 32, 1024)).unwrap();
+        ctrl.run_preflight();
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.code == "unsupported_wav_format" && d.entity_id == "tone")
+        );
+
+        // 3. Replace with valid 16-bit PCM WAV -> save_asset + run_preflight clears all diagnostics cleanly.
+        fs::write(&wav_path, make_raw_wav(1, 1, 48_000, 16, 4_800)).unwrap();
+        ctrl.asset_form = AssetFormState {
+            stem: "tone".to_string(),
+            source_path: "raw/tone.wav".to_string(),
+        };
+        ctrl.save_asset();
+        ctrl.run_preflight();
+        assert!(!ctrl.status_is_error);
+        assert!(
+            ctrl.diagnostics.is_empty(),
+            "expected clean diagnostics after fixing WAV, got {:?}",
+            ctrl.diagnostics
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

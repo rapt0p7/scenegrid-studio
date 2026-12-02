@@ -90,7 +90,7 @@ component FieldLabel inherits Text {
 }
 
 export component MainWindow inherits Window {
-    title: AppState.app-name;
+    title: AppState.has-unsaved-changes ? "\{AppState.app-name} *" : AppState.app-name;
     preferred-width: 1160px;
     preferred-height: 760px;
     min-width: 900px;
@@ -120,6 +120,25 @@ export component MainWindow inherits Window {
                         font-size: 16px;
                         font-weight: 700;
                         vertical-alignment: center;
+                    }
+                    if AppState.has-unsaved-changes : Rectangle {
+                        background: Theme.warn-soft;
+                        border-color: Theme.warn;
+                        border-width: 1px;
+                        border-radius: 4px;
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            padding-top: 2px;
+                            padding-bottom: 2px;
+                            Text {
+                                text: "Unsaved";
+                                color: Theme.warn;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
                     }
                     Button {
                         text: "New";
@@ -194,6 +213,37 @@ export component MainWindow inherits Window {
                         text: "Apply Metadata";
                         clicked => { AppActions.apply-metadata(); }
                     }
+                }
+            }
+        }
+
+        if AppState.unsaved-prompt-message != "" : Rectangle {
+            background: Theme.warn-soft;
+            border-color: Theme.warn;
+            border-width: 1px;
+            border-radius: 6px;
+            HorizontalLayout {
+                padding: 8px;
+                spacing: 8px;
+                Text {
+                    text: AppState.unsaved-prompt-message;
+                    color: Theme.warn;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Button {
+                    text: "Save";
+                    clicked => { AppActions.confirm-unsaved-save(); }
+                }
+                Button {
+                    text: "Discard";
+                    clicked => { AppActions.confirm-unsaved-discard(); }
+                }
+                Button {
+                    text: "Cancel";
+                    clicked => { AppActions.confirm-unsaved-cancel(); }
                 }
             }
         }
@@ -326,6 +376,10 @@ export component MainWindow inherits Window {
                             Button {
                                 text: "Save Bus";
                                 clicked => { AppActions.save-bus(); }
+                            }
+                            Button {
+                                text: "Remove Send";
+                                clicked => { AppActions.remove-bus-send(AppState.bus-form-id, AppState.bus-form-send-target); }
                             }
                         }
 

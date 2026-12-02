@@ -28,7 +28,7 @@ use scenegrid::model::{
     StopOptions, StudioProject, VariationConfig, VoiceConfig, VoiceVirtualization, WavAssetSpec,
 };
 use scenegrid::pcm;
-use scenegrid::validation::{self, EntityType, ValidationReport};
+use scenegrid::validation::{self, DiagnosticCode, EntityType, ValidationReport};
 use scenegrid::wav;
 
 /// Stateful application core shared across UI and MCP adapters.
@@ -872,7 +872,7 @@ impl StudioCore {
     /// Returns a complete UI/MCP-neutral snapshot of the active project and live preflight diagnostics.
     pub fn project_snapshot_view(&self) -> Result<ProjectSnapshotView, OperationError> {
         let project = self.project_ref()?;
-        let report = validation::validate_project(project);
+        let report = self.preflight_report_with_source_wav_checks(project);
         let diagnostics = diagnostics_to_views(&report);
 
         let summary = ProjectSummaryView {
@@ -1042,8 +1042,41 @@ impl StudioCore {
 
     /// Runs Milestone 1 preflight validation and returns structured `DiagnosticView` records.
     pub fn preflight_diagnostics_view(&self) -> Result<Vec<DiagnosticView>, OperationError> {
-        let report = self.preflight_validate()?;
+        let project = self.project_ref()?;
+        let report = self.preflight_report_with_source_wav_checks(project);
         Ok(diagnostics_to_views(&report))
+    }
+
+    fn preflight_report_with_source_wav_checks(&self, project: &StudioProject) -> ValidationReport {
+        let mut report = validation::validate_project(project);
+        let stems_with_sources: BTreeSet<&str> = project
+            .assets
+            .iter()
+            .filter_map(|(stem, spec)| spec.source_path.as_ref().map(|_| stem.as_str()))
+            .collect();
+
+        if stems_with_sources.is_empty() {
+            return report;
+        }
+
+        // Replace generic zero-metadata errors on source-backed WAV assets with live
+        // on-disk inspection diagnostics (missing source, bad RIFF header, compressed PCM, etc.).
+        report.diagnostics.retain(|diag| {
+            !(diag.code == DiagnosticCode::InvalidWavMetadata
+                && diag.entity_type == EntityType::Asset
+                && stems_with_sources.contains(diag.entity_id.as_str()))
+        });
+
+        for stem in stems_with_sources {
+            let _ = export::inspect_wav_asset_into_report(
+                project,
+                self.project_dir.as_deref(),
+                stem,
+                &mut report,
+            );
+        }
+
+        report
     }
 
     /// Builds a dry-run WAV package export preview without writing files to disk.

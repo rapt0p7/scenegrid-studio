@@ -57,6 +57,7 @@ pub struct ValidatedWavAsset {
     pub source_file_name: String,
     pub channels: u16,
     pub sample_rate: u32,
+    pub block_align: u16,
     pub bits_per_sample: u16,
     pub sample_frames: u64,
     pub duration_sec: f64,
@@ -942,7 +943,7 @@ pub fn export_wav_package(
     })
 }
 
-fn inspect_wav_asset_into_report(
+pub(crate) fn inspect_wav_asset_into_report(
     project: &StudioProject,
     project_dir: Option<&Path>,
     stem: &str,
@@ -1038,6 +1039,7 @@ fn inspect_wav_asset_into_report(
                 source_file_name: actual_file_name,
                 channels: parsed.channels,
                 sample_rate: parsed.sample_rate,
+                block_align: parsed.block_align,
                 bits_per_sample: parsed.bits_per_sample,
                 sample_frames: parsed.sample_frames,
                 duration_sec: parsed.duration_sec,

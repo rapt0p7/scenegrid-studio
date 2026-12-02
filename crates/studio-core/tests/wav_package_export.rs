@@ -659,3 +659,285 @@ fn existing_export_dir_preserves_unrelated_files_warns_on_stale_and_leaves_no_pa
     };
     assert!(alias_err.has_code(DiagnosticCode::ConflictingAliasLooping));
 }
+
+fn make_extensible_pcm_wav(
+    channels: u16,
+    sample_rate: u32,
+    bits_per_sample: u16,
+    sample_frames: usize,
+    subformat_guid: [u8; 16],
+) -> Vec<u8> {
+    let block_align = channels * (bits_per_sample / 8);
+    let byte_rate = sample_rate * u32::from(block_align);
+    let data_size = sample_frames * usize::from(block_align);
+    let fmt_size = 40usize;
+    let riff_size = 4 + (8 + fmt_size) + (8 + data_size);
+
+    let mut out = Vec::with_capacity(8 + riff_size);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(riff_size as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&(fmt_size as u32).to_le_bytes());
+    out.extend_from_slice(&0xFFFEu16.to_le_bytes());
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&bits_per_sample.to_le_bytes());
+    out.extend_from_slice(&22u16.to_le_bytes()); // cbSize
+    out.extend_from_slice(&bits_per_sample.to_le_bytes()); // wValidBitsPerSample
+    out.extend_from_slice(&0u32.to_le_bytes()); // dwChannelMask
+    out.extend_from_slice(&subformat_guid);
+
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data_size as u32).to_le_bytes());
+    out.resize(out.len() + data_size, 0x3Cu8);
+    out
+}
+
+#[test]
+fn validates_pcm_wav_format_matrix_channels_rates_block_align_and_frames() {
+    let tmp = TempTestDir::new("wav-format-matrix");
+    let cases = [
+        (8u16, 1u16, 22_050u32, 1_102usize),
+        (8, 2, 44_100, 2_205),
+        (16, 1, 44_100, 4_410),
+        (16, 2, 48_000, 12_000),
+        (24, 1, 48_000, 8_000),
+        (24, 2, 96_000, 16_000),
+        (32, 1, 48_000, 6_000),
+        (32, 2, 96_000, 24_000),
+    ];
+
+    for (bits, channels, sample_rate, frames) in cases {
+        let wav_bytes = make_pcm_wav(1, channels, sample_rate, bits, frames);
+        let stem = format!("pcm_{bits}b_{channels}ch_{sample_rate}");
+        let rel = format!("sources/{stem}.wav");
+        let core = setup_basic_core(tmp.path(), &rel, &stem, &wav_bytes);
+
+        let info = core.validate_wav_asset(&stem).unwrap();
+        assert_eq!(info.bits_per_sample, bits);
+        assert_eq!(info.channels, channels);
+        assert_eq!(info.sample_rate, sample_rate);
+        assert_eq!(info.block_align, channels * (bits / 8));
+        assert_eq!(info.sample_frames, frames as u64);
+
+        let expected_mib = pcm::calculate_pcm_mib_from_frames(frames as u64, channels).unwrap();
+        assert!(
+            (info.pcm_size_mib - expected_mib).abs() < 1e-12,
+            "unexpected pcm_size_mib for {stem}"
+        );
+    }
+}
+
+#[test]
+fn exports_multi_asset_distinct_pcm_formats_without_collisions() {
+    let tmp = TempTestDir::new("multi-asset-export");
+
+    let assets = [
+        ("tone_8m", 8u16, 1u16, 22_050u32, 11_025usize, "sfx_bus"),
+        ("pad_16s", 16, 2, 44_100, 22_050, "music_bus"),
+        ("lead_24m", 24, 1, 48_000, 12_000, "sfx_bus"),
+        ("sub_32s", 32, 2, 96_000, 19_200, "music_bus"),
+    ];
+
+    let mut core = StudioCore::new();
+    core.create_project("multi-wav");
+    core.set_project_dir(tmp.path());
+    core.add_bus("master", BusConfig::new(1.0)).unwrap();
+    core.add_bus("sfx_bus", BusConfig::new(0.85)).unwrap();
+    core.add_bus("music_bus", BusConfig::new(0.75)).unwrap();
+
+    let mut raw_by_stem = BTreeMap::<String, Vec<u8>>::new();
+    let mut expected_mib_by_stem = BTreeMap::<String, f64>::new();
+    let mut bank_sounds = Vec::<String>::new();
+
+    for (stem, bits, channels, rate, frames, bus_id) in assets {
+        let bytes = make_pcm_wav(1, channels, rate, bits, frames);
+        let rel = format!("raw/{stem}.wav");
+        write_wav(tmp.path(), &rel, &bytes);
+        raw_by_stem.insert(stem.to_string(), bytes);
+        expected_mib_by_stem.insert(
+            stem.to_string(),
+            pcm::calculate_pcm_mib_from_frames(frames as u64, channels).unwrap(),
+        );
+
+        let duration_sec = (frames as f64) / f64::from(rate);
+        core.add_wav_asset(WavAssetSpec::with_source(
+            stem,
+            rel,
+            duration_sec,
+            channels,
+            rate,
+        ))
+        .unwrap();
+        core.add_sound(stem, SoundConfig::leaf(bus_id, stem))
+            .unwrap();
+        bank_sounds.push(stem.to_string());
+    }
+    core.add_bank("core", BankConfig::new(bank_sounds)).unwrap();
+
+    for (mode, dir_name, manifest_file, sizes_file) in [
+        (
+            ExportPackagingMode::CombinedJson,
+            "exports/combined",
+            "sound-manifest.json",
+            "audio-sizes.json",
+        ),
+        (
+            ExportPackagingMode::SplitJson,
+            "exports/split",
+            "sound-manifest.json",
+            "audio-sizes.json",
+        ),
+        (
+            ExportPackagingMode::EsTypeScriptBarrel,
+            "exports/ts-barrel",
+            "sound-manifest.json",
+            "audio-sizes.json",
+        ),
+    ] {
+        core.set_export_packaging_mode(mode).unwrap();
+        let out_dir = tmp.path().join(dir_name);
+        let res = core.export_wav_package(&out_dir).unwrap();
+        assert_eq!(res.plan.assets.len(), 4);
+        assert_eq!(res.copied_wavs.len(), 4);
+
+        let manifest: Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join(manifest_file)).unwrap())
+                .unwrap();
+        let sizes: Value =
+            serde_json::from_str(&fs::read_to_string(out_dir.join(sizes_file)).unwrap()).unwrap();
+
+        for (stem, expected_bytes) in &raw_by_stem {
+            let copied = fs::read(out_dir.join(format!("assets/{stem}.wav"))).unwrap();
+            assert_eq!(&copied, expected_bytes, "copied bytes mismatch for {stem}");
+            assert_eq!(manifest[stem]["url"], format!("assets/{stem}.wav"));
+            let actual_mib = sizes[stem].as_f64().unwrap();
+            let expected_mib = expected_mib_by_stem[stem];
+            assert!((actual_mib - expected_mib).abs() < 1e-12);
+        }
+    }
+}
+
+#[test]
+fn rejects_additional_malformed_and_extensible_wav_edge_cases() {
+    let tmp = TempTestDir::new("wav-edge-cases");
+
+    // 1. Zero-byte data chunk
+    let zero_frames = make_pcm_wav(1, 2, 48_000, 16, 0);
+    let zero_core = setup_basic_core(tmp.path(), "src/zero.wav", "zero", &zero_frames);
+    let Err(OperationError::ValidationFailed(report)) = zero_core.validate_wav_asset("zero") else {
+        panic!("expected zero-byte data rejection");
+    };
+    assert!(report.has_code_for_entity(
+        DiagnosticCode::MalformedOrTruncatedPcmData,
+        EntityType::Asset
+    ));
+
+    // 2. Missing fmt chunk (RIFF/WAVE + data only)
+    let mut no_fmt = Vec::new();
+    no_fmt.extend_from_slice(b"RIFF");
+    no_fmt.extend_from_slice(&(4u32 + 8 + 4).to_le_bytes());
+    no_fmt.extend_from_slice(b"WAVE");
+    no_fmt.extend_from_slice(b"data");
+    no_fmt.extend_from_slice(&4u32.to_le_bytes());
+    no_fmt.extend_from_slice(&[0u8; 4]);
+    let no_fmt_core = setup_basic_core(tmp.path(), "src/nofmt.wav", "nofmt", &no_fmt);
+    let Err(OperationError::ValidationFailed(report)) = no_fmt_core.validate_wav_asset("nofmt")
+    else {
+        panic!("expected missing fmt rejection");
+    };
+    assert!(report.has_code_for_entity(DiagnosticCode::InvalidRiffWaveHeader, EntityType::Asset));
+
+    // 3. Missing data chunk (RIFF/WAVE + fmt only)
+    let mut no_data = make_pcm_wav(1, 1, 48_000, 16, 1);
+    no_data.truncate(12 + 24);
+    let riff_len = (no_data.len() - 8) as u32;
+    no_data[4..8].copy_from_slice(&riff_len.to_le_bytes());
+    let no_data_core = setup_basic_core(tmp.path(), "src/nodata.wav", "nodata", &no_data);
+    let Err(OperationError::ValidationFailed(report)) = no_data_core.validate_wav_asset("nodata")
+    else {
+        panic!("expected missing data rejection");
+    };
+    assert!(report.has_code_for_entity(
+        DiagnosticCode::MalformedOrTruncatedPcmData,
+        EntityType::Asset
+    ));
+
+    // 4. Unaligned data chunk size (3 bytes for 16-bit stereo block_align=4)
+    let mut unaligned = make_pcm_wav(1, 2, 48_000, 16, 1);
+    unaligned.pop();
+    let unaligned_riff = (unaligned.len() - 8) as u32;
+    unaligned[4..8].copy_from_slice(&unaligned_riff.to_le_bytes());
+    let data_size_offset = 12 + 24 + 4;
+    unaligned[data_size_offset..data_size_offset + 4].copy_from_slice(&3u32.to_le_bytes());
+    let unaligned_core = setup_basic_core(tmp.path(), "src/unaligned.wav", "unaligned", &unaligned);
+    let Err(OperationError::ValidationFailed(report)) =
+        unaligned_core.validate_wav_asset("unaligned")
+    else {
+        panic!("expected unaligned data rejection");
+    };
+    assert!(report.has_code_for_entity(
+        DiagnosticCode::MalformedOrTruncatedPcmData,
+        EntityType::Asset
+    ));
+
+    // 5. Mismatched block_align in fmt chunk
+    let mut bad_align = make_pcm_wav(1, 2, 48_000, 16, 64);
+    bad_align[12 + 8 + 12..12 + 8 + 14].copy_from_slice(&6u16.to_le_bytes());
+    let bad_align_core = setup_basic_core(tmp.path(), "src/badalign.wav", "badalign", &bad_align);
+    let Err(OperationError::ValidationFailed(report)) =
+        bad_align_core.validate_wav_asset("badalign")
+    else {
+        panic!("expected invalid block_align rejection");
+    };
+    assert!(report.has_code_for_entity(DiagnosticCode::InvalidRiffWaveHeader, EntityType::Asset));
+
+    // 6. Compressed A-law (0x0006), mu-law (0x0007), and 12-bit PCM -> UnsupportedWavFormat
+    for (stem, bytes) in [
+        ("alaw", make_pcm_wav(0x0006, 1, 8_000, 8, 64)),
+        ("mulaw", make_pcm_wav(0x0007, 1, 8_000, 8, 64)),
+        ("pcm12", {
+            let mut b = make_pcm_wav(1, 1, 48_000, 16, 8);
+            b[12 + 8 + 14..12 + 8 + 16].copy_from_slice(&12u16.to_le_bytes());
+            b
+        }),
+    ] {
+        let rel = format!("src/{stem}.wav");
+        let core = setup_basic_core(tmp.path(), &rel, stem, &bytes);
+        let Err(OperationError::ValidationFailed(report)) = core.validate_wav_asset(stem) else {
+            panic!("expected UnsupportedWavFormat for {stem}");
+        };
+        assert!(
+            report.has_code_for_entity(DiagnosticCode::UnsupportedWavFormat, EntityType::Asset)
+        );
+    }
+
+    // 7. WAVE_FORMAT_EXTENSIBLE: integer PCM GUID succeeds, IEEE float GUID rejected
+    let pcm_guid = [
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B,
+        0x71,
+    ];
+    let ext_pcm = make_extensible_pcm_wav(2, 48_000, 24, 4_800, pcm_guid);
+    let ext_core = setup_basic_core(tmp.path(), "src/extpcm.wav", "extpcm", &ext_pcm);
+    let ext_info = ext_core.validate_wav_asset("extpcm").unwrap();
+    assert_eq!(ext_info.channels, 2);
+    assert_eq!(ext_info.bits_per_sample, 24);
+    assert_eq!(ext_info.block_align, 6);
+    assert_eq!(ext_info.sample_frames, 4_800);
+
+    let float_guid = [
+        0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B,
+        0x71,
+    ];
+    let ext_flt = make_extensible_pcm_wav(2, 48_000, 32, 4_800, float_guid);
+    let ext_flt_core = setup_basic_core(tmp.path(), "src/extflt.wav", "extflt", &ext_flt);
+    let Err(OperationError::ValidationFailed(report)) = ext_flt_core.validate_wav_asset("extflt")
+    else {
+        panic!("expected non-PCM extensible subformat rejection");
+    };
+    assert!(report.has_code_for_entity(DiagnosticCode::UnsupportedWavFormat, EntityType::Asset));
+}

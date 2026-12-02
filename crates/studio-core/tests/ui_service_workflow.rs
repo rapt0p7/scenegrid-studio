@@ -257,6 +257,13 @@ fn service_negative_preflight_surfaces_structured_diagnostics() {
     assert!(diags.iter().any(|d| d.code == "cyclic_bus_send"));
     assert!(diags.iter().any(|d| d.code == "sound_missing_from_banks"));
     assert!(diags.iter().any(|d| d.code == "unknown_sound_reference"));
+    assert!(diags.iter().any(|d| {
+        d.code == "asset_source_missing"
+            && d.entity_type == "asset"
+            && d.entity_id == "orphan"
+            && d.field_path == "assets.orphan.source_path"
+    }));
+    assert!(!diags.iter().any(|d| d.code == "invalid_wav_metadata"));
 
     let out_dir = tmp.path().join("never_written");
     let Err(OperationError::ValidationFailed(report)) = core.plan_wav_package_preview(&out_dir)

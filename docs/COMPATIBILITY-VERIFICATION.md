@@ -13,6 +13,7 @@ For each Milestone 1 positive fixture (`minimal-valid` and `multi-bus-basic`, in
 2. Validates the payload against the upstream Draft-07 JSON Schema at `<console-dir>/packages/mcp-server/generated/schema.json` via `ajv`.
 3. Executes `@scene-grid/engine`'s `ConsistencyChecker.validate(payload, { isReturnWithReport: true })`.
 4. Reports schema pass/fail, error count, and warning count, exiting non-zero on schema failures, engine validation errors, or (with `--fail-on-warnings`) any warnings.
+5. When `--package-dir <path>` is provided, additionally validates a real exported **Combined JSON** (`scenegrid.config.json`) or **Split JSON** package on disk and checks that every asset file referenced in `manifest[*].url` exists under that directory.
 
 ## Running Locally (Manual)
 
@@ -30,14 +31,32 @@ npm --prefix ../scenegrid-console ci
 npm --prefix ../scenegrid-console run build --workspace=@scene-grid/shared
 npm --prefix ../scenegrid-console run build --workspace=@scene-grid/engine
 
-# 2. Install harness dependencies in SceneGrid Studio
-npm --prefix tools/compat-verify install
+# 2. Install harness dependencies in SceneGrid Studio without creating a lockfile
+cd tools/compat-verify
+npm install --no-package-lock
+cd ../..
 
-# 3. Run verification (treat any unexpected warnings as failures)
+# 3. Validate golden fixtures (treat any unexpected warnings as failures)
 node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on-warnings
+
+# 4. Validate a real exported Combined JSON or Split JSON WAV package directory
+node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on-warnings --package-dir path/to/export_out
 ```
 
 *(Or set `SCENEGRID_CONSOLE_DIR=../scenegrid-console` instead of passing `--console-dir`.)*
+
+### Type-Checking Generated ES / TypeScript Barrel Exports
+
+Use SceneGrid Console's TypeScript compiler to type-check either the golden fixture barrel or a real exported `ES / TypeScript Barrel` package:
+
+```powershell
+# Golden fixture barrels
+& "..\scenegrid-console\node_modules\.bin\tsc.cmd" --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --resolveJsonModule --skipLibCheck crates/studio-core/tests/fixtures/minimal-valid/expected/ts-barrel/index.ts
+& "..\scenegrid-console\node_modules\.bin\tsc.cmd" --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --resolveJsonModule --skipLibCheck crates/studio-core/tests/fixtures/multi-bus-basic/expected/ts-barrel/index.ts
+
+# Real exported ES / TypeScript Barrel package
+& "..\scenegrid-console\node_modules\.bin\tsc.cmd" --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --resolveJsonModule --skipLibCheck path/to/ts-barrel/index.ts
+```
 
 ## Running in CI
 

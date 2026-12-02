@@ -85,6 +85,8 @@ export global AppState {
 
     in property <string> status-banner: "Ready";
     in property <bool> status-is-error: false;
+    in property <bool> has-unsaved-changes: false;
+    in property <string> unsaved-prompt-message: "";
     in property <int> error-count: 0;
     in property <int> warning-count: 0;
 
@@ -196,4 +198,8 @@ export global AppActions {
     callback run-preflight();
     callback plan-export();
     callback export-package();
+
+    callback confirm-unsaved-save();
+    callback confirm-unsaved-discard();
+    callback confirm-unsaved-cancel();
 }

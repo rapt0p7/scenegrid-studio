@@ -8,30 +8,24 @@ The application is designed from day one so that desktop UI actions and future *
 
 ---
 
-## Current Scope (Foundation Only)
+## Current Status — Milestone 1 MVP
 
-This repository currently contains only the **initial architectural foundation**:
+SceneGrid Studio implements the **Milestone 1 SceneGrid Compatibility Core**, **Transactional WAV Package Exporter**, and **Slint Desktop Authoring Shell**:
 
-- A minimal 3-crate Cargo workspace (`studio-core`, `studio-mcp`, and `scenegrid-studio`).
-- A UI-independent application core (`crates/studio-core`) exposing shared operations and status DTOs.
-- An explicit SceneGrid compatibility boundary (`crates/studio-core/src/scenegrid.rs`) marked `Unverified (not implemented)`.
-- A transport-free MCP adapter boundary (`crates/studio-mcp`) demonstrating compile-time delegation to `studio-core`.
-- A minimal Slint desktop shell (`crates/studio-desktop`) that launches a placeholder window wired to `StudioCore`.
-- Headless unit smoke tests in `studio-core` and `studio-mcp`.
+- **Project lifecycle & protection:** Create, Open, Save, and Save As `.studio.json` files, with unsaved-changes prompts (**Save / Discard / Cancel**) before **New**, **Open**, or closing the window.
+- **Milestone 1 authoring:** **Buses** (explicit numeric `gain`, acyclic sends, `Remove Send`), **Leaf Sounds** (`asset_stem` without `src`, single-bank assignment), **Banks**, **Snapshots**, **Events** (`play` / `stop`), and **WAV Asset References** (portable paths relative to `.studio.json`).
+- **On-disk WAV pipeline & preflight:** 8/16/24/32-bit uncompressed integer PCM (plus `WAVE_FORMAT_EXTENSIBLE` integer PCM), SceneGrid 32-bit float PCM MiB calculation, single-dot stem validation, and structured diagnostics (`asset_source_missing`, `unsupported_wav_format`, etc.).
+- **Dry-run & atomic export:** **Plan Export** preview (writes zero files) and transactional **Export Package** across **Combined JSON**, **Split JSON**, and **ES / TypeScript Barrel** modes plus optional `@scene-grid/cli` hand-off (`aliases.json`).
+- **Clean runtime contract separation:** Studio metadata (`studio_format_version`, `target_console_version`, `target_console_commit`, local paths) is persisted strictly in `.studio.json` and excluded from SceneGrid runtime payloads.
+- Verified externally against pinned `rapt0p7/scenegrid-console` commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (`@scene-grid/engine@0.3.0`).
 
-### Intentionally Not Implemented Yet
+### Intentionally Deferred Beyond Milestone 1
 
-The following capabilities are **intentionally deferred** beyond this initial foundation:
-
-- Authoring forms, node graphs, or project editors
-- Project persistence, workspaces, or file formats
-- WAV asset import, inspection, or processing pipelines
-- Static validation rules or graph diagnostics
-- SceneGrid Console configuration schemas or exporters
-- Audio playback or DSP preview
-- An active MCP server, protocol transport, or tool registry
-
-> **Compatibility Notice:** SceneGrid Studio does **not** claim compatibility with SceneGrid Console yet. Real SceneGrid configuration schemas and fixtures must be verified and tested in a dedicated follow-up task before implementing schemas or export formats.
+- Container sounds (layered, smart-loop, switch, scatterer)
+- RTPC parameters and curves
+- Music FSM and quantization transitions
+- Chunked `.ogg` streaming and FFmpeg codec ladders
+- Audio playback / DSP preview and active MCP server transport
 
 ---
 
@@ -39,16 +33,22 @@ The following capabilities are **intentionally deferred** beyond this initial fo
 
 ```text
 scenegrid-studio/
-├── .cargo/config.toml            # Windows MSVC stack configuration for Slint debug builds
-├── Cargo.toml                    # Workspace manifest
-├── docs/ARCHITECTURE.md          # Architectural boundaries and shared UI/MCP core invariant
+├── .cargo/config.toml                    # Windows MSVC stack configuration for Slint debug builds
+├── Cargo.toml                            # Workspace manifest
+├── docs/
+│   ├── ARCHITECTURE.md                   # Architectural boundaries and shared UI/MCP core invariant
+│   ├── GETTING-STARTED.md                # Step-by-step authoring, export, and verification walkthrough
+│   ├── SCENEGRID-COMPATIBILITY.md        # Verified SceneGrid Console compatibility contract
+│   └── COMPATIBILITY-VERIFICATION.md     # External JSON schema, ConsistencyChecker, and TypeScript checks
+├── tools/
+│   └── compat-verify/                    # External Node.js compatibility harness (verify.mjs)
 └── crates/
-    ├── studio-core/              # Pure Rust core (no Slint, no MCP transport)
-    ├── studio-mcp/               # Future MCP adapter crate (depends only on studio-core)
-    └── studio-desktop/           # Slint desktop shell (binary: scenegrid-studio)
+    ├── studio-core/                      # Pure Rust core (no Slint, no MCP transport)
+    ├── studio-mcp/                       # Future MCP adapter boundary (depends only on studio-core)
+    └── studio-desktop/                   # Slint desktop shell (binary: scenegrid-studio)
 ```
 
-For detailed boundary rules and design rationale, see [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md).
+For quick setup and authoring instructions, start with [docs/GETTING-STARTED.md](./docs/GETTING-STARTED.md). See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) for crate boundary rules.
 
 ---
 
@@ -57,29 +57,29 @@ For detailed boundary rules and design rationale, see [docs/ARCHITECTURE.md](./d
 ### Prerequisites
 
 - Rust toolchain (`rustc` and `cargo`, edition `2024` / Rust 1.85+)
-- Platform dependencies required by Slint on your OS (standard Windows MSVC toolchain on Windows)
+- Platform dependencies required by Slint 1.19 on your OS (standard Windows MSVC toolchain on Windows)
+- Optional (for external compatibility verification): Node.js 20+ and sibling `../scenegrid-console` pinned to `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5`
 
 ### Build, Test, and Run
 
-Run all workspace unit tests (headless, no UI window required):
+Run all workspace unit and integration tests (headless, no UI window required):
 
 ```sh
-cargo test
+cargo test --workspace
 ```
 
-Build the workspace:
+Lint and build the workspace:
 
 ```sh
-cargo build
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build --workspace
 ```
 
-Launch the placeholder desktop application:
+Launch the desktop application:
 
 ```sh
-cargo run
+cargo run -p scenegrid-studio
 ```
-
-(Or explicitly: `cargo run -p scenegrid-studio`.)
 
 ---
 

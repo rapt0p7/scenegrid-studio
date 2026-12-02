@@ -33,6 +33,8 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
 
     state.set_status_banner(ctrl.status_banner.clone().into());
     state.set_status_is_error(ctrl.status_is_error);
+    state.set_has_unsaved_changes(ctrl.has_unsaved_changes);
+    state.set_unsaved_prompt_message(ctrl.unsaved_prompt_message().into());
 
     let err_count = ctrl
         .diagnostics
@@ -326,7 +328,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         ui,
         ctrl,
         on_new_project,
-        |c: &mut DesktopController| c.new_project()
+        |c: &mut DesktopController| c.request_new_project()
     );
     bind_action!(
         actions,
@@ -335,8 +337,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         on_browse_project,
         |c: &mut DesktopController| {
             if let Some(chosen) = dialogs::pick_open_studio_project(&c.project_path_input) {
-                c.project_path_input = chosen;
-                c.open_project();
+                let _ = c.request_open_project(Some(chosen));
             } else {
                 c.set_status_info("Open project cancelled.");
             }
@@ -351,14 +352,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             let cleaned = sanitize_path_input(&c.project_path_input);
             if cleaned.is_empty() || Path::new(&cleaned).is_dir() {
                 if let Some(chosen) = dialogs::pick_open_studio_project(&cleaned) {
-                    c.project_path_input = chosen;
-                    c.open_project();
+                    let _ = c.request_open_project(Some(chosen));
                 } else {
                     c.set_status_info("Open project cancelled.");
                 }
             } else {
-                c.project_path_input = cleaned;
-                c.open_project();
+                let _ = c.request_open_project(Some(cleaned));
             }
         }
     );
@@ -672,6 +671,81 @@ fn main() -> Result<(), Box<dyn Error>> {
         on_export_package,
         |c: &mut DesktopController| c.export_package()
     );
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_confirm_unsaved_save(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut should_hide = false;
+                {
+                    let mut c = ctrl_ref.borrow_mut();
+                    pull_forms_from_ui(&ui, &mut c);
+                    let cleaned = sanitize_path_input(&c.project_path_input);
+                    if c.project_file_path().is_none()
+                        && (cleaned.is_empty() || Path::new(&cleaned).is_dir())
+                    {
+                        if let Some(chosen) =
+                            dialogs::pick_save_studio_project(&cleaned, &c.project_name_input)
+                        {
+                            c.project_path_input = chosen;
+                            should_hide = c.confirm_unsaved_save();
+                        } else {
+                            c.set_status_info("Save cancelled; unsaved edits preserved.");
+                        }
+                    } else {
+                        c.project_path_input = cleaned;
+                        should_hide = c.confirm_unsaved_save();
+                    }
+                    sync_state_to_ui(&ui, &c);
+                }
+                if should_hide {
+                    let _ = ui.hide();
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_confirm_unsaved_discard(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let should_hide = {
+                    let mut c = ctrl_ref.borrow_mut();
+                    pull_forms_from_ui(&ui, &mut c);
+                    let hide = c.confirm_unsaved_discard();
+                    sync_state_to_ui(&ui, &c);
+                    hide
+                };
+                if should_hide {
+                    let _ = ui.hide();
+                }
+            }
+        });
+    }
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_confirm_unsaved_cancel,
+        |c: &mut DesktopController| c.confirm_unsaved_cancel()
+    );
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        ui.window().on_close_requested(move || {
+            let mut c = ctrl_ref.borrow_mut();
+            if c.request_close_window() {
+                slint::CloseRequestResponse::HideWindow
+            } else {
+                if let Some(ui) = ui_weak.upgrade() {
+                    sync_state_to_ui(&ui, &c);
+                }
+                slint::CloseRequestResponse::KeepWindowShown
+            }
+        });
+    }
 
     ui.run()?;
     Ok(())
