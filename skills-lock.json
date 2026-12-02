@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "rust-modern-guidelines": {
+      "source": "Dankosik/cargo-modernize",
+      "sourceType": "github",
+      "skillPath": "skills/rust-modern-guidelines/SKILL.md",
+      "computedHash": "5d2c81164de50009310ddbbdf7ce9d27f53cfb37954dc1b9a23b3c6b2cc10a44"
+    }
+  }
+}
