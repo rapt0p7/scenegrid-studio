@@ -183,7 +183,7 @@ Primary sources inspected at `7dfbcb35`:
 **Unresolved questions for Milestone 1:** **None.** All previously open questions (`ISoundConfig.src`, empty `snapshots`/`events`, `IBankConfig.id`, switch/scatterer `busId`, CLI `'low'` priority default and `isLooping` metadata, Studio/CLI merge boundary, omitted bus `gain` default, `MusicFSMRule.syncRule`, and compatibility version tracking) are resolved by `7dfbcb35` and the Studio decisions in Section 6.
 
 **Deferred-milestone verification notes (non-blocking for Milestone 1, per Studio Decision #4):**
-- **Chunked streaming (later milestone):** `resolveStreamIsLooping()` (`pipeline.ts`, lines 174–188) requires all aliases targeting the same chunk-routed physical file to agree on `isLooping`. If a future streaming workflow reuses one audio file as both looping and non-looping, separate physical files must be staged in `raw-assets/`.
+- **Chunked streaming (later milestone):** `resolveStreamIsLooping()` (`pipeline.ts`, lines 174–188) requires all aliases targeting the same chunk-routed physical file to agree on `isLooping`. If a future streaming workflow reuses one audio file as both looping and non-looping, separate physical files must be staged in the CLI `--input` directory (default `./raw-assets`).
 - **Interactive Music FSM & RTPC authoring (later milestones):** Complete runtime contracts (e.g., `MusicConductor`, `SmartLoop` sample-rate/BPM handling, and RTPC curve evaluation/smoothing) have not yet been audited for authoring export and remain deferred until their dedicated milestones.
 
 ---
@@ -203,7 +203,7 @@ Target a strict, verified subset across all three user-selectable packaging mode
   - Relative `.wav` files with single-dot stems (`assets/<stem>.wav`)
   - `sound-manifest.json`: `{ "<soundId>": { "url": "<baseUrl>/<stem>.wav", "priority": "high" | "low" } }` (default `'low'`, separate from `IVoiceConfig.priority`)
   - `audio-sizes.json`: `{ "<stem>": <32-bit float PCM MiB> }`
-  - Optional flat `raw-assets/` + `aliases.json` (`string` or `{ "file": "<stem>", "priority"?: ..., "isLooping"?: true }` for looping chunked assets) for `@scene-grid/cli`
+  - Optional `aliases.json` (`string` or `{ "file": "<stem>", "priority"?: ..., "isLooping"?: true }` for looping chunked assets) for `@scene-grid/cli` hand-off; pass Studio's flat exported `assets/` directory via `scenegrid --input <export-dir>/assets --aliases <export-dir>/aliases.json` (Studio does not duplicate WAVs into `raw-assets/`).
 - **Supported entity subset:**
   - `buses`: `>= 1` bus, **explicit** numeric `gain`, optional acyclic `sends` (no `filter`, `rtpc`, or `sidechain` yet).
   - `soundMap`: leaf `ISoundConfig` entries only (`busId` required, canonical 1:1 `SoundId`, no `src`, optional `isLoop`, `variation`, `voice`).

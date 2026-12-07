@@ -29,6 +29,9 @@ pub struct PlannedWavAsset {
     pub manifest_url: String,
     pub priority: ManifestPriority,
     pub pcm_size_mib: f64,
+    /// Planning-only hint corresponding to `@scene-grid/cli`'s default `--input ./raw-assets`
+    /// directory name when `emit_cli_handoff` is enabled. `export_wav_package` writes WAVs only
+    /// under `assets/` (pass `--input <export-dir>/assets --aliases <export-dir>/aliases.json`).
     pub raw_asset_path: Option<String>,
     pub source_path: Option<String>,
 }
@@ -37,6 +40,8 @@ pub struct PlannedWavAsset {
 #[derive(Debug, Clone, PartialEq)]
 pub struct WavAssetPlan {
     pub assets: Vec<PlannedWavAsset>,
+    /// Indicates whether CLI hand-off (`aliases.json` + planning-only `raw_asset_path` hints) is enabled.
+    /// Does not cause `export_wav_package` to create a `raw-assets/` directory on disk.
     pub raw_assets_dir_enabled: bool,
 }
 

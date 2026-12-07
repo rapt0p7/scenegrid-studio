@@ -531,8 +531,14 @@ fn dry_run_plan_writes_zero_files_and_atomic_export_handles_all_three_modes() {
         );
     }
 
-    // Verify no Studio metadata or absolute source paths leaked into ANY package file.
+    // Verify CLI hand-off emits aliases.json without duplicating WAVs into raw-assets/,
+    // and no Studio metadata or absolute source paths leaked into ANY package file.
     for dir in [&combined_dir, &split_dir, &ts_dir] {
+        assert!(
+            !dir.join("raw-assets").exists(),
+            "unexpected raw-assets directory created in {}",
+            dir.display()
+        );
         for entry in fs::read_dir(dir).unwrap() {
             let entry = entry.unwrap();
             if entry.file_type().unwrap().is_file() {

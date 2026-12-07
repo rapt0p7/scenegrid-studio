@@ -67,6 +67,8 @@ Before planning or exporting, Studio inspects every source `.wav` file directly 
    - **Split JSON:** `buses.json`, `snapshots.json`, `sound-map.json`, `events.json`, `banks.json`, `sound-manifest.json`, `audio-sizes.json`, `assets/<stem>.wav` (+ optional `aliases.json`)
    - **ES / TypeScript Barrel:** `index.ts`, `Buses.ts`, `Snapshots.ts`, `SoundMap.ts`, `Events.ts`, `BankManifest.ts`, `sound-manifest.json`, `audio-sizes.json`, `assets/<stem>.wav` (+ optional `aliases.json`)
 
+When **Emit CLI hand-off (`aliases.json`)** is enabled, Studio writes `aliases.json` alongside `assets/<stem>.wav` without duplicating WAV files into a `raw-assets/` directory; invoke `@scene-grid/cli` with `scenegrid --input <export-dir>/assets --aliases <export-dir>/aliases.json`.
+
 Studio metadata (`studio_format_version`, `target_console_version`, `target_console_commit`, local paths) is stored exclusively in `.studio.json` and is never written into SceneGrid runtime outputs.
 
 ## 6. External Compatibility Verification

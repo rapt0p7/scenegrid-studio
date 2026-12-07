@@ -86,7 +86,8 @@ pub struct ExportSettings {
     /// Whether to emit optional `id` inside bank entries; omitted by default since map key is authoritative.
     #[serde(default)]
     pub emit_bank_id: bool,
-    /// Whether to generate `@scene-grid/cli` hand-off outputs (`raw-assets/` plan and `aliases.json`).
+    /// Whether to emit `@scene-grid/cli` hand-off metadata (`aliases.json` plus planning-only
+    /// `raw_asset_path` hints; exported WAVs are written once under `assets/`).
     #[serde(default)]
     pub emit_cli_handoff: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
