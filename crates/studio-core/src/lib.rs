@@ -903,8 +903,9 @@ impl StudioCore {
 
     /// Adds or replaces a `play`/`stop` action on a Milestone 1 event with zero or one existing actions.
     ///
-    /// Rejects editing existing events that contain multiple actions so the single-action editor cannot
-    /// silently discard additional actions.
+    /// Rejects editing existing events that contain multiple actions when using this unindexed
+    /// single-action API; use [`Self::append_event_action`] or [`Self::update_event_action_at`] for
+    /// multi-action events.
     pub fn upsert_event_action(&mut self, input: EventActionInput) -> Result<(), OperationError> {
         let event_id = input.event_id.trim().to_string();
         ensure_non_empty_id(EntityType::Event, &event_id)?;
@@ -926,34 +927,145 @@ impl StudioCore {
             return Err(OperationError::ValidationFailed(report));
         }
 
-        let target = input.target.trim().to_string();
-        ensure_non_empty_id(EntityType::Sound, &target)?;
-
-        let action = match input.action_type.trim().to_ascii_lowercase().as_str() {
-            "play" => EventAction::Play { target },
-            "stop" => {
-                let options = if input.allow_tail || input.fade_out.is_some() {
-                    Some(StopOptions {
-                        allow_tail: if input.allow_tail { Some(true) } else { None },
-                        fade_out: input.fade_out,
-                    })
-                } else {
-                    None
-                };
-                EventAction::Stop { target, options }
-            }
-            other => {
-                return Err(OperationError::InvalidIdentifier {
-                    entity_type: EntityType::Event,
-                    id: other.to_string(),
-                });
-            }
-        };
-
+        let action = build_event_action(&event_id, None, &input)?;
         let project = self.project_mut()?;
         let event = project.events.entry(event_id).or_default();
         event.actions = vec![action];
         Ok(())
+    }
+
+    /// Appends a `play` or `stop` action to an existing or newly created Milestone 1 event.
+    ///
+    /// Returns the zero-based index of the newly appended action.
+    pub fn append_event_action(
+        &mut self,
+        input: EventActionInput,
+    ) -> Result<usize, OperationError> {
+        let event_id = input.event_id.trim().to_string();
+        ensure_non_empty_id(EntityType::Event, &event_id)?;
+        let _ = self.project_ref()?;
+
+        let action = build_event_action(&event_id, None, &input)?;
+        let project = self.project_mut()?;
+        let event = project.events.entry(event_id).or_default();
+        event.actions.push(action);
+        Ok(event.actions.len() - 1)
+    }
+
+    /// Updates a single `play` or `stop` action at `action_index` inside an existing event without
+    /// modifying or reordering any other action in the event.
+    pub fn update_event_action_at(
+        &mut self,
+        action_index: usize,
+        input: EventActionInput,
+    ) -> Result<(), OperationError> {
+        let event_id = input.event_id.trim().to_string();
+        ensure_non_empty_id(EntityType::Event, &event_id)?;
+
+        let existing_len = {
+            let event = self.project_ref()?.events.get(&event_id).ok_or_else(|| {
+                OperationError::EntityNotFound {
+                    entity_type: EntityType::Event,
+                    id: event_id.clone(),
+                }
+            })?;
+            event.actions.len()
+        };
+
+        if action_index >= existing_len {
+            return Err(out_of_range_event_action_error(
+                &event_id,
+                action_index,
+                existing_len,
+            ));
+        }
+
+        let action = build_event_action(&event_id, Some(action_index), &input)?;
+        let project = self.project_mut()?;
+        let event = project
+            .events
+            .get_mut(&event_id)
+            .expect("event existence checked above");
+        event.actions[action_index] = action;
+        Ok(())
+    }
+
+    /// Removes the action at `action_index` from an existing event while preserving the event and
+    /// the order of all remaining actions.
+    pub fn remove_event_action_at(
+        &mut self,
+        event_id: &str,
+        action_index: usize,
+    ) -> Result<EventAction, OperationError> {
+        let event_id = event_id.trim();
+        ensure_non_empty_id(EntityType::Event, event_id)?;
+
+        let project = self.project_mut()?;
+        let event =
+            project
+                .events
+                .get_mut(event_id)
+                .ok_or_else(|| OperationError::EntityNotFound {
+                    entity_type: EntityType::Event,
+                    id: event_id.to_string(),
+                })?;
+
+        if action_index >= event.actions.len() {
+            return Err(out_of_range_event_action_error(
+                event_id,
+                action_index,
+                event.actions.len(),
+            ));
+        }
+
+        Ok(event.actions.remove(action_index))
+    }
+
+    /// Moves the action at `action_index` one slot earlier (`move_earlier = true`) or later
+    /// (`move_earlier = false`).
+    ///
+    /// Returns `Ok(None)` without mutating when the action is already at the boundary.
+    pub fn move_event_action(
+        &mut self,
+        event_id: &str,
+        action_index: usize,
+        move_earlier: bool,
+    ) -> Result<Option<usize>, OperationError> {
+        let event_id = event_id.trim();
+        ensure_non_empty_id(EntityType::Event, event_id)?;
+
+        let project = self.project_mut()?;
+        let event =
+            project
+                .events
+                .get_mut(event_id)
+                .ok_or_else(|| OperationError::EntityNotFound {
+                    entity_type: EntityType::Event,
+                    id: event_id.to_string(),
+                })?;
+
+        if action_index >= event.actions.len() {
+            return Err(out_of_range_event_action_error(
+                event_id,
+                action_index,
+                event.actions.len(),
+            ));
+        }
+
+        let new_index = if move_earlier {
+            if action_index == 0 {
+                return Ok(None);
+            }
+            action_index - 1
+        } else {
+            if action_index + 1 >= event.actions.len() {
+                return Ok(None);
+            }
+            action_index + 1
+        };
+
+        event.actions.swap(action_index, new_index);
+        Ok(Some(new_index))
     }
 
     /// Returns a complete UI/MCP-neutral snapshot of the active project and live preflight diagnostics.
@@ -1411,6 +1523,72 @@ impl StudioCore {
             .as_mut()
             .ok_or(OperationError::NoActiveProject)
     }
+}
+
+fn build_event_action(
+    event_id: &str,
+    action_index: Option<usize>,
+    input: &EventActionInput,
+) -> Result<EventAction, OperationError> {
+    let target = input.target.trim().to_string();
+    ensure_non_empty_id(EntityType::Sound, &target)?;
+
+    match input.action_type.trim().to_ascii_lowercase().as_str() {
+        "play" => Ok(EventAction::Play { target }),
+        "stop" => {
+            if let Some(fade_out) = input.fade_out
+                && (!fade_out.is_finite() || fade_out < 0.0)
+            {
+                let field_path = match action_index {
+                    Some(idx) => format!("events.{event_id}.actions[{idx}].options.fade_out"),
+                    None => format!("events.{event_id}.actions.options.fade_out"),
+                };
+                let mut report = ValidationReport::default();
+                report.push_error(
+                    DiagnosticCode::InvalidEventActionOption,
+                    EntityType::Event,
+                    event_id,
+                    field_path,
+                    format!(
+                        "Event '{event_id}' stop action fade_out must be finite and >= 0.0, got {fade_out}."
+                    ),
+                );
+                return Err(OperationError::ValidationFailed(report));
+            }
+
+            let options = if input.allow_tail || input.fade_out.is_some() {
+                Some(StopOptions {
+                    allow_tail: if input.allow_tail { Some(true) } else { None },
+                    fade_out: input.fade_out,
+                })
+            } else {
+                None
+            };
+            Ok(EventAction::Stop { target, options })
+        }
+        other => Err(OperationError::InvalidIdentifier {
+            entity_type: EntityType::Event,
+            id: other.to_string(),
+        }),
+    }
+}
+
+fn out_of_range_event_action_error(
+    event_id: &str,
+    action_index: usize,
+    len: usize,
+) -> OperationError {
+    let mut report = ValidationReport::default();
+    report.push_error(
+        DiagnosticCode::InvalidEventActionOption,
+        EntityType::Event,
+        event_id,
+        format!("events.{event_id}.actions[{action_index}]"),
+        format!(
+            "Event '{event_id}' has {len} action(s); action index {action_index} is out of range."
+        ),
+    );
+    OperationError::ValidationFailed(report)
 }
 
 fn normalize_optional_dir_setting(

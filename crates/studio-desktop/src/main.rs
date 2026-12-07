@@ -15,6 +15,25 @@ use controller::{DesktopController, sanitize_path_input};
 
 slint::include_modules!();
 
+fn format_event_action_summary(action: &studio_core::operations::EventActionView) -> String {
+    if action.action_type == "stop" {
+        let mut details = Vec::new();
+        if action.allow_tail == Some(true) {
+            details.push("allowTail=true".to_string());
+        }
+        if let Some(ms) = action.fade_out {
+            details.push(format!("fadeOut={ms}ms"));
+        }
+        if details.is_empty() {
+            format!("stop({})", action.target)
+        } else {
+            format!("stop({}) [{}]", action.target, details.join(", "))
+        }
+    } else {
+        format!("{}({})", action.action_type, action.target)
+    }
+}
+
 fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     let status = ctrl.application_status();
     let state = ui.global::<AppState>();
@@ -142,20 +161,51 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         .iter()
         .map(|e| EventRow {
             id: e.id.clone().into(),
-            actions_summary: e
-                .actions
-                .iter()
-                .map(|a| match a.fade_out {
-                    Some(ms) => format!("{}({}) [fadeOut={}ms]", a.action_type, a.target, ms),
-                    None => format!("{}({})", a.action_type, a.target),
-                })
-                .collect::<Vec<_>>()
-                .join("; ")
-                .into(),
+            actions_summary: if e.actions.is_empty() {
+                "none (0 actions)".into()
+            } else {
+                e.actions
+                    .iter()
+                    .map(format_event_action_summary)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+                    .into()
+            },
         })
         .collect();
     state.set_event_count(event_rows.len() as i32);
     state.set_events(ModelRc::new(VecModel::from(event_rows)));
+
+    let active_event_id = ctrl.active_event_id().unwrap_or_default().to_string();
+    let selected_action_index =
+        if !active_event_id.is_empty() && ctrl.event_form.selected_event_id == active_event_id {
+            ctrl.event_form.selected_action_index
+        } else {
+            None
+        };
+    let active_action_rows: Vec<EventActionRow> = ctrl
+        .snapshot
+        .events
+        .iter()
+        .find(|e| e.id == active_event_id)
+        .map_or_default(|evt| {
+            let total = evt.actions.len();
+            evt.actions
+                .iter()
+                .enumerate()
+                .map(|(idx, act)| EventActionRow {
+                    index: idx as i32,
+                    label: format!("#{}", idx + 1).into(),
+                    summary: format_event_action_summary(act).into(),
+                    selected: selected_action_index == Some(idx),
+                    can_move_up: idx > 0,
+                    can_move_down: idx + 1 < total,
+                })
+                .collect()
+        });
+    state.set_active_event_id(active_event_id.into());
+    state.set_active_event_actions(ModelRc::new(VecModel::from(active_action_rows)));
+    state.set_event_form_selected_action_index(selected_action_index.map_or(-1, |idx| idx as i32));
 
     let asset_rows: Vec<AssetPreviewRow> = ctrl
         .snapshot
@@ -594,6 +644,53 @@ fn main() -> Result<(), Box<dyn Error>> {
         ctrl,
         on_save_event_action,
         |c: &mut DesktopController| c.save_event_action()
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_add_event_action,
+        |c: &mut DesktopController| c.add_event_action()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_event_action,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.select_event_action(idx);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_remove_event_action,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.remove_event_action(idx);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_move_event_action_up,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.move_event_action_up(idx);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_move_event_action_down,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.move_event_action_down(idx);
+        }
     );
     bind_arg_action!(
         actions,

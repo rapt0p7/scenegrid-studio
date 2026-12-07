@@ -61,6 +61,8 @@ pub struct SnapshotFormState {
 #[derive(Debug, Clone, Default)]
 pub struct EventFormState {
     pub id: String,
+    pub selected_event_id: String,
+    pub selected_action_index: Option<usize>,
     pub action_index: i32,
     pub target: String,
     pub allow_tail: bool,
@@ -316,6 +318,7 @@ impl DesktopController {
         self.export_output_dir_input = "export_out".to_string();
         self.export_preview_title = "No dry-run export planned yet.".to_string();
         self.export_preview_lines.clear();
+        self.event_form = EventFormState::default();
         self.has_unsaved_changes = false;
         self.pending_unsaved_action = None;
         self.refresh_snapshot("Created new Milestone 1 project.", false);
@@ -677,49 +680,245 @@ impl DesktopController {
         }
     }
 
+    pub fn active_event_id(&self) -> Option<&str> {
+        let trimmed = self.event_form.id.trim();
+        if !trimmed.is_empty() && self.snapshot.events.iter().any(|evt| evt.id == trimmed) {
+            return Some(trimmed);
+        }
+        let selected = self.event_form.selected_event_id.trim();
+        if !selected.is_empty() && self.snapshot.events.iter().any(|evt| evt.id == selected) {
+            return Some(selected);
+        }
+        None
+    }
+
+    fn parse_event_action_input(&self) -> Result<EventActionInput, String> {
+        let (action_type, allow_tail, fade_out) = if self.event_form.action_index == 1 {
+            (
+                "stop".to_string(),
+                self.event_form.allow_tail,
+                parse_optional_f64(&self.event_form.fade_out, "Fade-out ms")?,
+            )
+        } else {
+            ("play".to_string(), false, None)
+        };
+
+        Ok(EventActionInput {
+            event_id: self.event_form.id.clone(),
+            action_type,
+            target: self.event_form.target.clone(),
+            allow_tail,
+            fade_out,
+        })
+    }
+
+    fn load_event_action_into_form(&mut self, event_id: &str, idx: usize) -> bool {
+        let Some(evt) = self.snapshot.events.iter().find(|e| e.id == event_id) else {
+            return false;
+        };
+        let Some(act) = evt.actions.get(idx) else {
+            return false;
+        };
+        self.event_form.id = evt.id.clone();
+        self.event_form.selected_event_id = evt.id.clone();
+        self.event_form.selected_action_index = Some(idx);
+        self.event_form.action_index = i32::from(act.action_type == "stop");
+        self.event_form.target = act.target.clone();
+        self.event_form.allow_tail = act.allow_tail.unwrap_or(false);
+        self.event_form.fade_out = format_opt_f64(act.fade_out);
+        true
+    }
+
     pub fn save_event_action(&mut self) {
-        let fade_out = match parse_optional_f64(&self.event_form.fade_out, "Fade-out ms") {
+        let input = match self.parse_event_action_input() {
             Ok(v) => v,
             Err(msg) => {
                 self.set_error_banner(msg);
                 return;
             }
         };
-        let action_type = if self.event_form.action_index == 1 {
-            "stop"
-        } else {
-            "play"
-        }
-        .to_string();
+        let trimmed_id = self.event_form.id.trim().to_string();
 
-        let input = EventActionInput {
-            event_id: self.event_form.id.clone(),
-            action_type,
-            target: self.event_form.target.clone(),
-            allow_tail: self.event_form.allow_tail,
-            fade_out,
-        };
+        if let Some(idx) = self.event_form.selected_action_index
+            && self.event_form.selected_event_id == trimmed_id
+        {
+            match self.core.update_event_action_at(idx, input) {
+                Ok(()) => {
+                    self.finish_mutation(format!(
+                        "Updated action #{} in event '{trimmed_id}'.",
+                        idx + 1
+                    ));
+                    let _ = self.load_event_action_into_form(&trimmed_id, idx);
+                }
+                Err(err) => self.handle_operation_error(err),
+            }
+            return;
+        }
+
         match self.core.upsert_event_action(input) {
-            Ok(()) => self.finish_mutation("Saved event action."),
+            Ok(()) => {
+                self.event_form.id = trimmed_id.clone();
+                self.event_form.selected_event_id = trimmed_id.clone();
+                self.event_form.selected_action_index = Some(0);
+                self.finish_mutation("Saved event action.");
+                let _ = self.load_event_action_into_form(&trimmed_id, 0);
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn add_event_action(&mut self) {
+        let input = match self.parse_event_action_input() {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let trimmed_id = self.event_form.id.trim().to_string();
+        match self.core.append_event_action(input) {
+            Ok(new_idx) => {
+                self.event_form.id = trimmed_id.clone();
+                self.event_form.selected_event_id = trimmed_id.clone();
+                self.event_form.selected_action_index = Some(new_idx);
+                self.finish_mutation(format!(
+                    "Added action #{} to event '{trimmed_id}'.",
+                    new_idx + 1
+                ));
+                let _ = self.load_event_action_into_form(&trimmed_id, new_idx);
+            }
             Err(err) => self.handle_operation_error(err),
         }
     }
 
     pub fn select_event(&mut self, id: &str) {
         if let Some(evt) = self.snapshot.events.iter().find(|e| e.id == id) {
-            self.event_form.id = evt.id.clone();
-            if let Some(act) = evt.actions.first() {
-                self.event_form.action_index = i32::from(act.action_type == "stop");
-                self.event_form.target = act.target.clone();
-                self.event_form.allow_tail = act.allow_tail.unwrap_or(false);
-                self.event_form.fade_out = format_opt_f64(act.fade_out);
+            let evt_id = evt.id.clone();
+            self.event_form.id = evt_id.clone();
+            self.event_form.selected_event_id = evt_id.clone();
+            if !evt.actions.is_empty() {
+                let _ = self.load_event_action_into_form(&evt_id, 0);
+            } else {
+                self.event_form.selected_action_index = None;
+                self.event_form.action_index = 0;
+                self.event_form.target.clear();
+                self.event_form.allow_tail = false;
+                self.event_form.fade_out.clear();
             }
+        }
+    }
+
+    pub fn select_event_action(&mut self, action_index: i32) {
+        let Ok(idx) = usize::try_from(action_index) else {
+            self.set_error_banner(format!(
+                "Invalid event action index {action_index}: index must be non-negative."
+            ));
+            return;
+        };
+        let Some(event_id) = self.active_event_id().map(ToString::to_string) else {
+            self.set_error_banner("Select or save an event before choosing an action.");
+            return;
+        };
+        if self.load_event_action_into_form(&event_id, idx) {
+            self.set_status_info(format!(
+                "Selected action #{} in event '{event_id}' for editing.",
+                idx + 1
+            ));
+        } else {
+            self.set_error_banner(format!(
+                "Action #{} was not found in event '{event_id}'.",
+                idx + 1
+            ));
+        }
+    }
+
+    pub fn remove_event_action(&mut self, action_index: i32) {
+        let Ok(idx) = usize::try_from(action_index) else {
+            self.set_error_banner(format!(
+                "Invalid event action index {action_index}: index must be non-negative."
+            ));
+            return;
+        };
+        let Some(event_id) = self.active_event_id().map(ToString::to_string) else {
+            self.set_error_banner("Select an existing event before removing an action.");
+            return;
+        };
+        match self.core.remove_event_action_at(&event_id, idx) {
+            Ok(_) => {
+                self.finish_mutation(format!(
+                    "Removed action #{} from event '{event_id}'.",
+                    idx + 1
+                ));
+                let remaining_len = self
+                    .snapshot
+                    .events
+                    .iter()
+                    .find(|e| e.id == event_id)
+                    .map_or(0, |e| e.actions.len());
+                self.event_form.id = event_id.clone();
+                self.event_form.selected_event_id = event_id.clone();
+                if remaining_len > 0 {
+                    let next_idx = idx.min(remaining_len - 1);
+                    let _ = self.load_event_action_into_form(&event_id, next_idx);
+                } else {
+                    self.event_form.selected_action_index = None;
+                }
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn move_event_action_up(&mut self, action_index: i32) {
+        self.move_event_action(action_index, true);
+    }
+
+    pub fn move_event_action_down(&mut self, action_index: i32) {
+        self.move_event_action(action_index, false);
+    }
+
+    fn move_event_action(&mut self, action_index: i32, move_earlier: bool) {
+        let Ok(idx) = usize::try_from(action_index) else {
+            self.set_error_banner(format!(
+                "Invalid event action index {action_index}: index must be non-negative."
+            ));
+            return;
+        };
+        let Some(event_id) = self.active_event_id().map(ToString::to_string) else {
+            self.set_error_banner("Select an existing event before reordering actions.");
+            return;
+        };
+        match self.core.move_event_action(&event_id, idx, move_earlier) {
+            Ok(Some(new_idx)) => {
+                self.event_form.id = event_id.clone();
+                self.event_form.selected_event_id = event_id.clone();
+                self.event_form.selected_action_index = Some(new_idx);
+                self.finish_mutation(format!(
+                    "Moved action #{} to #{} in event '{event_id}'.",
+                    idx + 1,
+                    new_idx + 1
+                ));
+                let _ = self.load_event_action_into_form(&event_id, new_idx);
+            }
+            Ok(None) => {
+                let edge = if move_earlier { "first" } else { "last" };
+                self.set_status_info(format!(
+                    "Action #{} is already the {edge} action in event '{event_id}'.",
+                    idx + 1
+                ));
+            }
+            Err(err) => self.handle_operation_error(err),
         }
     }
 
     pub fn remove_event(&mut self, id: &str) {
         match self.core.remove_event(id) {
-            Ok(_) => self.finish_mutation(format!("Removed event '{id}'.")),
+            Ok(_) => {
+                if self.event_form.selected_event_id == id.trim() {
+                    self.event_form.selected_event_id.clear();
+                    self.event_form.selected_action_index = None;
+                }
+                self.finish_mutation(format!("Removed event '{id}'."));
+            }
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -1277,6 +1476,7 @@ mod tests {
             target: "ping".to_string(),
             allow_tail: false,
             fade_out: String::new(),
+            ..EventFormState::default()
         };
         ctrl.save_event_action();
 
@@ -1451,6 +1651,7 @@ mod tests {
             target: "ping".to_string(),
             allow_tail: false,
             fade_out: String::new(),
+            ..EventFormState::default()
         };
         ctrl.save_event_action();
 
@@ -1575,6 +1776,7 @@ mod tests {
             target: "hit".to_string(),
             allow_tail: false,
             fade_out: String::new(),
+            ..EventFormState::default()
         };
         ctrl.save_event_action();
         assert_eq!(ctrl.snapshot.events.len(), 1);
@@ -1766,6 +1968,7 @@ mod tests {
             target: "ambient_loop".to_string(),
             allow_tail: false,
             fade_out: String::new(),
+            ..EventFormState::default()
         };
         ctrl.save_event_action();
 
@@ -1787,6 +1990,7 @@ mod tests {
             target: "click_sfx".to_string(),
             allow_tail: false,
             fade_out: String::new(),
+            ..EventFormState::default()
         };
         ctrl.save_event_action();
         assert!(!ctrl.status_is_error);
@@ -2224,6 +2428,222 @@ mod tests {
         reopened.request_new_project();
         let _ = reopened.confirm_unsaved_discard();
         assert!(reopened.source_wav_dir_input.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_multi_action_event_editor_add_edit_remove_reorder_and_export() {
+        let root = temp_dir("multi-action-ui");
+        fs::create_dir_all(root.join("raw-assets")).unwrap();
+        fs::write(
+            root.join("raw-assets/ambient_loop.wav"),
+            make_test_wav(2, 48_000, 16, 48_000),
+        )
+        .unwrap();
+        fs::write(
+            root.join("raw-assets/click_sfx.wav"),
+            make_test_wav(1, 48_000, 16, 12_000),
+        )
+        .unwrap();
+        let proj_path = root.join("project.studio.json");
+        fs::write(
+            &proj_path,
+            include_str!("../../studio-core/tests/fixtures/multi-bus-basic/project.studio.json"),
+        )
+        .unwrap();
+        let out_dir = root.join("export_out");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.open_project();
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+
+        // 1. Opening a multi-action event loads action #0 cleanly without mutating or dirtying.
+        assert_eq!(ctrl.active_event_id(), Some("ui_click"));
+        assert_eq!(ctrl.event_form.selected_action_index, Some(0));
+        assert_eq!(ctrl.event_form.action_index, 0);
+        assert_eq!(ctrl.event_form.target, "click_sfx");
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.select_event_action(1);
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.event_form.selected_action_index, Some(1));
+        assert_eq!(ctrl.event_form.action_index, 1);
+        assert_eq!(ctrl.event_form.target, "ambient_loop");
+        assert!(ctrl.event_form.allow_tail);
+        assert_eq!(ctrl.event_form.fade_out, "250");
+
+        // 2. Appending a supported action preserves existing actions and order.
+        ctrl.event_form.action_index = 0;
+        ctrl.event_form.target = "ambient_loop".to_string();
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.event_form.selected_action_index, Some(2));
+        let actions_after_add = &ctrl
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == "ui_click")
+            .unwrap()
+            .actions;
+        assert_eq!(actions_after_add.len(), 3);
+        assert_eq!(actions_after_add[0].target, "click_sfx");
+        assert_eq!(actions_after_add[1].target, "ambient_loop");
+        assert_eq!(actions_after_add[2].target, "ambient_loop");
+
+        // 3. Editing selected action [1] changes only [1].
+        ctrl.select_event_action(1);
+        ctrl.event_form.fade_out = "150".to_string();
+        ctrl.save_event_action();
+        assert!(!ctrl.status_is_error);
+        let actions_after_edit = &ctrl
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == "ui_click")
+            .unwrap()
+            .actions;
+        assert_eq!(actions_after_edit[0].target, "click_sfx");
+        assert_eq!(actions_after_edit[1].fade_out, Some(150.0));
+        assert_eq!(actions_after_edit[2].action_type, "play");
+
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+
+        // 5 & 6. Boundary moves are safe no-ops (not dirty); valid moves reorder and mark dirty.
+        let before_moves = ctrl.snapshot.events.clone();
+        ctrl.move_event_action_up(0);
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.snapshot.events, before_moves);
+
+        ctrl.move_event_action_down(2);
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.snapshot.events, before_moves);
+
+        ctrl.move_event_action_up(2);
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.event_form.selected_action_index, Some(1));
+        let actions_after_up = &ctrl
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == "ui_click")
+            .unwrap()
+            .actions;
+        assert_eq!(actions_after_up[0].action_type, "play");
+        assert_eq!(actions_after_up[0].target, "click_sfx");
+        assert_eq!(actions_after_up[1].action_type, "play");
+        assert_eq!(actions_after_up[1].target, "ambient_loop");
+        assert_eq!(actions_after_up[2].action_type, "stop");
+
+        ctrl.move_event_action_down(1);
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.event_form.selected_action_index, Some(2));
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+
+        // 7 & 8. Invalid IDs, indices, or action data fail cleanly without mutating or dirtying.
+        let stable_events = ctrl.snapshot.events.clone();
+        ctrl.select_event_action(-1);
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        ctrl.select_event_action(99);
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        ctrl.remove_event_action(99);
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        ctrl.move_event_action_up(99);
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.select_event_action(1);
+        ctrl.event_form.fade_out = "not-a-number".to_string();
+        ctrl.save_event_action();
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.event_form.fade_out = "-25".to_string();
+        ctrl.save_event_action();
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.event_form.action_index = 0;
+        ctrl.event_form.target = "  ".to_string();
+        ctrl.add_event_action();
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.snapshot.events, stable_events);
+
+        // 4. Removing a selected action preserves remaining actions and order.
+        ctrl.remove_event_action(0);
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.has_unsaved_changes);
+        let actions_after_remove = &ctrl
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == "ui_click")
+            .unwrap()
+            .actions;
+        assert_eq!(actions_after_remove.len(), 2);
+        assert_eq!(actions_after_remove[0].action_type, "stop");
+        assert_eq!(actions_after_remove[0].fade_out, Some(150.0));
+        assert_eq!(actions_after_remove[1].action_type, "play");
+        assert_eq!(actions_after_remove[1].target, "ambient_loop");
+
+        // 9 & 10. Save/open round-trip and export preserve ordered multi-action list and shape.
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+
+        let mut reopened = DesktopController::new();
+        reopened.project_path_input = proj_path.to_string_lossy().into_owned();
+        reopened.open_project();
+        assert!(!reopened.status_is_error);
+        let reopened_actions = &reopened
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == "ui_click")
+            .unwrap()
+            .actions;
+        assert_eq!(reopened_actions.len(), 2);
+        assert_eq!(reopened_actions[0].action_type, "stop");
+        assert_eq!(reopened_actions[0].fade_out, Some(150.0));
+        assert_eq!(reopened_actions[1].action_type, "play");
+        assert_eq!(reopened_actions[1].target, "ambient_loop");
+
+        reopened.packaging_mode_index = 0;
+        reopened.export_output_dir_input = out_dir.to_string_lossy().into_owned();
+        reopened.export_package();
+        assert!(!reopened.status_is_error);
+        let cfg_text = fs::read_to_string(out_dir.join("scenegrid.config.json")).unwrap();
+        let stop_pos = cfg_text.find("\"fadeOut\": 150.0").unwrap();
+        let play_pos = cfg_text[stop_pos..].find("\"target\": \"ambient_loop\"");
+        assert!(play_pos.is_some());
+
+        // Removing all actions leaves the event intact with 0 actions and clears action selection.
+        reopened.remove_event_action(0);
+        reopened.remove_event_action(0);
+        assert!(!reopened.status_is_error);
+        assert_eq!(reopened.event_form.selected_action_index, None);
+        assert!(
+            reopened
+                .snapshot
+                .events
+                .iter()
+                .find(|e| e.id == "ui_click")
+                .unwrap()
+                .actions
+                .is_empty()
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

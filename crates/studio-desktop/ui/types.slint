@@ -32,6 +32,15 @@ export struct EventRow {
     actions-summary: string,
 }
 
+export struct EventActionRow {
+    index: int,
+    label: string,
+    summary: string,
+    selected: bool,
+    can-move-up: bool,
+    can-move-down: bool,
+}
+
 export struct AssetPreviewRow {
     sound-id: string,
     stem: string,
@@ -137,6 +146,9 @@ export global AppState {
 
     // Event editor form
     in-out property <string> event-form-id: "";
+    in property <string> active-event-id: "";
+    in property <[EventActionRow]> active-event-actions: [];
+    in property <int> event-form-selected-action-index: -1;
     in-out property <int> event-form-action-index: 0;
     in-out property <string> event-form-target: "";
     in-out property <bool> event-form-allow-tail: false;
@@ -189,6 +201,11 @@ export global AppActions {
     callback select-snapshot(string);
 
     callback save-event-action();
+    callback add-event-action();
+    callback select-event-action(int);
+    callback remove-event-action(int);
+    callback move-event-action-up(int);
+    callback move-event-action-down(int);
     callback remove-event(string);
     callback select-event(string);
 

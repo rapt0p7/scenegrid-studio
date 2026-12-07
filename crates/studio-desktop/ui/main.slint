@@ -14,6 +14,7 @@ export {
     BankRow,
     SnapshotRow,
     EventRow,
+    EventActionRow,
     AssetPreviewRow,
     DiagnosticRow,
 } from "types.slint";
@@ -685,7 +686,7 @@ export component MainWindow inherits Window {
 
                     // TAB 4: EVENTS
                     if AppState.active-tab == 4 : SectionCard {
-                        title: "Event Editor (Minimal Play / Stop Actions)";
+                        title: "Event Editor (Ordered Play / Stop Actions)";
 
                         HorizontalLayout {
                             spacing: 8px;
@@ -722,8 +723,74 @@ export component MainWindow inherits Window {
                                 text <=> AppState.event-form-fade-out;
                             }
                             Button {
-                                text: "Save Event";
+                                text: AppState.event-form-selected-action-index >= 0
+                                    ? "Update Action #\{AppState.event-form-selected-action-index + 1}"
+                                    : "Save Action";
                                 clicked => { AppActions.save-event-action(); }
+                            }
+                            Button {
+                                text: "Add Action";
+                                clicked => { AppActions.add-event-action(); }
+                            }
+                        }
+
+                        if AppState.active-event-id != "" : Rectangle {
+                            background: Theme.surface;
+                            border-color: Theme.surface-border;
+                            border-width: 1px;
+                            border-radius: 6px;
+                            VerticalLayout {
+                                padding: 8px;
+                                spacing: 6px;
+                                Text {
+                                    text: "Actions in '\{AppState.active-event-id}' (\{AppState.active-event-actions.length})";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                }
+                                if AppState.active-event-actions.length == 0 : Text {
+                                    text: "This event has no actions. Use Add Action above to append a play or stop action.";
+                                    color: Theme.text-secondary;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                                for act in AppState.active-event-actions : Rectangle {
+                                    background: act.selected ? Theme.accent-soft : Theme.surface-alt;
+                                    border-color: act.selected ? Theme.accent : Theme.surface-border;
+                                    border-width: 1px;
+                                    border-radius: 6px;
+                                    HorizontalLayout {
+                                        padding: 6px;
+                                        spacing: 8px;
+                                        Text {
+                                            text: "\{act.label}: \{act.summary}";
+                                            color: Theme.text-primary;
+                                            font-size: 12px;
+                                            font-weight: act.selected ? 700 : 400;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                            wrap: word-wrap;
+                                        }
+                                        Button {
+                                            text: act.selected ? "Editing" : "Edit";
+                                            clicked => { AppActions.select-event-action(act.index); }
+                                        }
+                                        Button {
+                                            text: "Up";
+                                            enabled: act.can-move-up;
+                                            clicked => { AppActions.move-event-action-up(act.index); }
+                                        }
+                                        Button {
+                                            text: "Down";
+                                            enabled: act.can-move-down;
+                                            clicked => { AppActions.move-event-action-down(act.index); }
+                                        }
+                                        Button {
+                                            text: "Remove";
+                                            clicked => { AppActions.remove-event-action(act.index); }
+                                        }
+                                    }
+                                }
                             }
                         }
 

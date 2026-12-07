@@ -873,3 +873,280 @@ fn source_wav_dir_update_validation_round_trip_and_relative_path_preservation() 
             .is_none()
     );
 }
+
+#[test]
+fn multi_action_event_list_operations_validation_round_trip_and_export() {
+    use studio_core::scenegrid::model::{EventAction, ExportPackagingMode, StopOptions};
+    use studio_core::scenegrid::validation::{DiagnosticCode, EntityType};
+
+    let tmp = TempDir::new("multi-action-events");
+    let proj_dir = tmp.path().join("project");
+    fs::create_dir_all(proj_dir.join("raw-assets")).unwrap();
+    fs::write(
+        proj_dir.join("raw-assets/ambient_loop.wav"),
+        make_pcm_wav(2, 48_000, 16, 48_000),
+    )
+    .unwrap();
+    fs::write(
+        proj_dir.join("raw-assets/click_sfx.wav"),
+        make_pcm_wav(1, 48_000, 16, 12_000),
+    )
+    .unwrap();
+
+    let proj_file = proj_dir.join("project.studio.json");
+    fs::write(
+        &proj_file,
+        include_str!("fixtures/multi-bus-basic/project.studio.json"),
+    )
+    .unwrap();
+
+    let mut core = StudioCore::new();
+    core.open_project_file(&proj_file).unwrap();
+    assert_eq!(
+        core.project().unwrap().events["ui_click"].actions,
+        vec![
+            EventAction::Play {
+                target: "click_sfx".to_string()
+            },
+            EventAction::Stop {
+                target: "ambient_loop".to_string(),
+                options: Some(StopOptions {
+                    allow_tail: Some(true),
+                    fade_out: Some(250.0),
+                }),
+            },
+        ]
+    );
+
+    // Append a third action without disturbing existing order.
+    let new_idx = core
+        .append_event_action(EventActionInput {
+            event_id: " ui_click ".to_string(),
+            action_type: "play".to_string(),
+            target: "ambient_loop".to_string(),
+            allow_tail: false,
+            fade_out: None,
+        })
+        .unwrap();
+    assert_eq!(new_idx, 2);
+    assert_eq!(core.project().unwrap().events["ui_click"].actions.len(), 3);
+
+    // Edit action [1] only, leaving [0] and [2] untouched.
+    core.update_event_action_at(
+        1,
+        EventActionInput {
+            event_id: "ui_click".to_string(),
+            action_type: "stop".to_string(),
+            target: "ambient_loop".to_string(),
+            allow_tail: false,
+            fade_out: Some(120.0),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        core.project().unwrap().events["ui_click"].actions,
+        vec![
+            EventAction::Play {
+                target: "click_sfx".to_string()
+            },
+            EventAction::Stop {
+                target: "ambient_loop".to_string(),
+                options: Some(StopOptions {
+                    allow_tail: None,
+                    fade_out: Some(120.0),
+                }),
+            },
+            EventAction::Play {
+                target: "ambient_loop".to_string()
+            },
+        ]
+    );
+
+    // Move [2] earlier, then check boundary no-ops, then move [0] later.
+    assert_eq!(
+        core.move_event_action("ui_click", 2, true).unwrap(),
+        Some(1)
+    );
+    assert_eq!(core.move_event_action("ui_click", 0, true).unwrap(), None);
+    assert_eq!(core.move_event_action("ui_click", 2, false).unwrap(), None);
+    assert_eq!(
+        core.move_event_action("ui_click", 0, false).unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        core.project().unwrap().events["ui_click"].actions,
+        vec![
+            EventAction::Play {
+                target: "ambient_loop".to_string()
+            },
+            EventAction::Play {
+                target: "click_sfx".to_string()
+            },
+            EventAction::Stop {
+                target: "ambient_loop".to_string(),
+                options: Some(StopOptions {
+                    allow_tail: None,
+                    fade_out: Some(120.0),
+                }),
+            },
+        ]
+    );
+
+    // Remove middle action [1] and preserve remaining order.
+    let removed = core.remove_event_action_at("ui_click", 1).unwrap();
+    assert_eq!(
+        removed,
+        EventAction::Play {
+            target: "click_sfx".to_string()
+        }
+    );
+    assert_eq!(
+        core.project().unwrap().events["ui_click"].actions,
+        vec![
+            EventAction::Play {
+                target: "ambient_loop".to_string()
+            },
+            EventAction::Stop {
+                target: "ambient_loop".to_string(),
+                options: Some(StopOptions {
+                    allow_tail: None,
+                    fade_out: Some(120.0),
+                }),
+            },
+        ]
+    );
+
+    // Invalid IDs, indices, action types, or fade_out reject without mutating project state.
+    let snapshot_before_err = core.project().unwrap().events["ui_click"].clone();
+    std::assert_matches!(
+        core.append_event_action(EventActionInput {
+            event_id: "  ".to_string(),
+            action_type: "play".to_string(),
+            target: "click_sfx".to_string(),
+            allow_tail: false,
+            fade_out: None,
+        }),
+        Err(OperationError::InvalidIdentifier {
+            entity_type: EntityType::Event,
+            ..
+        })
+    );
+    std::assert_matches!(
+        core.update_event_action_at(
+            0,
+            EventActionInput {
+                event_id: "missing_event".to_string(),
+                action_type: "play".to_string(),
+                target: "click_sfx".to_string(),
+                allow_tail: false,
+                fade_out: None,
+            }
+        ),
+        Err(OperationError::EntityNotFound {
+            entity_type: EntityType::Event,
+            ..
+        })
+    );
+    std::assert_matches!(
+        core.append_event_action(EventActionInput {
+            event_id: "ui_click".to_string(),
+            action_type: "play".to_string(),
+            target: " ".to_string(),
+            allow_tail: false,
+            fade_out: None,
+        }),
+        Err(OperationError::InvalidIdentifier {
+            entity_type: EntityType::Sound,
+            ..
+        })
+    );
+    std::assert_matches!(
+        core.append_event_action(EventActionInput {
+            event_id: "ui_click".to_string(),
+            action_type: "pause".to_string(),
+            target: "click_sfx".to_string(),
+            allow_tail: false,
+            fade_out: None,
+        }),
+        Err(OperationError::InvalidIdentifier {
+            entity_type: EntityType::Event,
+            ..
+        })
+    );
+    for bad_fade in [-1.0, f64::NAN, f64::INFINITY] {
+        let Err(OperationError::ValidationFailed(report)) = core.update_event_action_at(
+            1,
+            EventActionInput {
+                event_id: "ui_click".to_string(),
+                action_type: "stop".to_string(),
+                target: "ambient_loop".to_string(),
+                allow_tail: true,
+                fade_out: Some(bad_fade),
+            },
+        ) else {
+            panic!("expected ValidationFailed for fade_out {bad_fade}");
+        };
+        assert!(
+            report
+                .errors()
+                .any(|d| d.code == DiagnosticCode::InvalidEventActionOption)
+        );
+    }
+    for out_of_range in [
+        core.update_event_action_at(
+            5,
+            EventActionInput {
+                event_id: "ui_click".to_string(),
+                action_type: "play".to_string(),
+                target: "click_sfx".to_string(),
+                allow_tail: false,
+                fade_out: None,
+            },
+        )
+        .unwrap_err(),
+        core.remove_event_action_at("ui_click", 5).unwrap_err(),
+        core.move_event_action("ui_click", 5, true).unwrap_err(),
+    ] {
+        let OperationError::ValidationFailed(report) = out_of_range else {
+            panic!("expected out-of-range ValidationFailed, got {out_of_range:?}");
+        };
+        assert!(
+            report
+                .errors()
+                .any(|d| d.code == DiagnosticCode::InvalidEventActionOption)
+        );
+    }
+    assert_eq!(
+        core.project().unwrap().events["ui_click"],
+        snapshot_before_err
+    );
+
+    // Save/open round-trip and Combined/Split/TS exports preserve ordered action list & shape.
+    core.save_active_project().unwrap();
+    let mut reopened = StudioCore::new();
+    reopened.open_project_file(&proj_file).unwrap();
+    assert_eq!(
+        reopened.project().unwrap().events["ui_click"],
+        snapshot_before_err
+    );
+
+    let out_dir = tmp.path().join("pkg_combined");
+    reopened.export_wav_package_view(&out_dir).unwrap();
+    let combined_cfg: Value =
+        serde_json::from_str(&fs::read_to_string(out_dir.join("scenegrid.config.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        combined_cfg["events"]["ui_click"]["actions"],
+        serde_json::json!([
+            { "type": "play", "target": "ambient_loop" },
+            { "type": "stop", "target": "ambient_loop", "options": { "fadeOut": 120.0 } },
+        ])
+    );
+
+    reopened
+        .set_export_packaging_mode(ExportPackagingMode::SplitJson)
+        .unwrap();
+    let split_bundle = reopened.export_project().unwrap();
+    let split_events: Value = serde_json::from_str(&split_bundle.files["events.json"]).unwrap();
+    assert_eq!(split_events, combined_cfg["events"]);
+}
