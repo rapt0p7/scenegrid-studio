@@ -29,34 +29,37 @@ Cargo enforces dependency direction at compile time across three workspace crate
                  └─────────────┬─────────────┘
                                │
                                ▼
-                 ┌───────────────────────────┐
-                 │  studio-core::scenegrid   │
-                 │  (compatibility & export  │
-                 │   boundary — Unverified)  │
-                 └───────────────────────────┘
+                 ┌───────────────────────────────────┐
+                 │  studio-core::scenegrid           │
+                 │  (Milestone 1 model, WAV          │
+                 │   parser, preflight &             │
+                 │   exporters — LocalPreflightOnly) │
+                 └───────────────────────────────────┘
 ```
 
 ### Layer Responsibilities
 
-1. **`crates/studio-core`**
-   - Pure Rust (`std` only) with zero UI or transport dependencies.
-   - Owns application state, domain rules, and shared operations (`StudioCore`) plus shared DTOs (`operations`).
+1. **`crates/studio-core` (`studio-core`)**
+   - Pure Rust (`serde`, `serde_json`, Edition `2024`, MSRV `1.100.1`) with zero UI or transport dependencies.
+   - Owns `StudioCore` (`src/lib.rs`), shared DTOs/errors (`src/operations.rs`), `.studio.json` persistence with strict Studio-metadata separation, snapshot bus-override removal (`remove_snapshot_bus_gain`), and multi-action event data-loss protection (`UnsupportedMultiActionEventEdit`).
    - Can be compiled, tested, and exercised completely headlessly without launching Slint or any server.
 
-2. **`crates/studio-core/src/scenegrid.rs`**
+2. **`crates/studio-core/src/scenegrid/` (`mod.rs`, `model.rs`, `pcm.rs`, `wav.rs`, `validation.rs`, `export.rs`)**
    - Explicit boundary isolating SceneGrid Console configuration concepts and export formats from internal authoring models.
-   - Currently exposes only `CompatibilityStatus::Unverified` and a boundary description.
-   - Reference material in `rapt0p7/scenegrid-console` (such as `packages/engine/src/Domain/Configuration`) provides high-level context only and is **not** assumed to be a stable export contract. Real schemas and fixtures must be verified before implementing compatibility.
+   - Exposes `CompatibilityStatus::LocalPreflightOnly` targeting pinned `rapt0p7/scenegrid-console` commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (`@scene-grid/engine@0.3.0`).
+   - Implements the Milestone 1 preflight validator (41 typed `DiagnosticCode` variants across 8 `EntityType`s), pure-Rust 8/16/24/32-bit integer PCM & `WAVE_FORMAT_EXTENSIBLE` integer PCM WAV parser, decoded 32-bit float PCM MiB calculator, dry-run planner, and atomic package exporter (Combined JSON, Split JSON, and ES/TypeScript Barrel + optional `aliases.json`).
+   - External Draft-07 JSON Schema and `ConsistencyChecker` verification remain decoupled in `tools/compat-verify/verify.mjs`.
 
-3. **`crates/studio-mcp`**
-   - Depends **only** on `studio-core`—never on `slint` or `studio-desktop`.
-   - Provides `McpAdapter` as the compile-time seam for future MCP tool handlers.
-   - Contains no networking, JSON-RPC server, or active MCP transport in this foundation phase.
+3. **`crates/studio-mcp` (`studio-mcp`)**
+   - Depends **only** on `studio-core`—never on `slint` or `scenegrid-studio`.
+   - Provides `McpAdapter` (`src/lib.rs`) delegating lifecycle, validation, planning, and export operations to `StudioCore`.
+   - Contains no networking, JSON-RPC server, or active MCP transport yet (`McpAdapter::transport_status()` reports `"Not implemented (adapter boundary only)"`).
 
 4. **`crates/studio-desktop` (`scenegrid-studio` binary)**
-   - Thin Slint 1.19 desktop shell (`ui/main.slint` + `src/main.rs`).
-   - Reads state from `StudioCore` into Slint globals (`AppState`) and forwards user actions (`AppActions`) back to `StudioCore`.
-   - Holds no domain logic of its own.
+   - Thin Slint `1.19` desktop shell (`build.rs`, `slint-project.json`, `ui/main.slint`, `ui/types.slint`, `src/main.rs`, `src/controller.rs`, `src/dialogs.rs`).
+   - Reads state from `StudioCore` via `DesktopController` into Slint globals (`AppState`) and forwards user actions (`AppActions`) back to `StudioCore`.
+   - Provides 7 authoring/export tabs (Buses, Sounds, Banks, Snapshots, Events, Assets, Export), unsaved-changes Save/Discard/Cancel prompts, snapshot bus-override removal, single-action event authoring with multi-action data-loss rejection, live diagnostics/export previews, and Windows native file dialogs (`windows-sys`; non-Windows native file/folder pickers remain deferred).
+   - Holds no domain rules, WAV parsing, or export filesystem logic of its own.
 
 ---
 
@@ -72,11 +75,11 @@ Every authoring action—whether triggered by a user clicking in the Slint UI or
 
 ## Intentionally Deferred Scope
 
-To keep the initial foundation clean and avoid premature abstractions, the following are deliberately omitted:
+The following capabilities remain outside the current Milestone 1 implementation (with targeted hardening tracked in [`ROADMAP.md`](../ROADMAP.md)):
 
-- Concrete SceneGrid configuration structs, parsers, or serializers
-- Project file persistence, undo/redo stacks, or databases
-- WAV decoding, resampling, or asset packagers
-- Audio playback backends
-- Active MCP server/transport crates
-- Multi-panel authoring UI workflows
+- Full multi-action event authoring (appending, editing individual items, or reordering; current UI protects multi-action events by rejecting single-action overwrites)
+- Bus filters/reverb/sidechain, composite sounds (Container, Layered, SmartLoop, Switch, Scatterer), leaf ducking/tail/spatial, RTPC parameters/curves, Music FSM, and expanded event action types
+- Chunked `.ogg` streaming (`IStreamManifest`) and FFmpeg codec ladders
+- Audio playback backends / live DSP preview (owned by SceneGrid Console)
+- Active MCP server transport / JSON-RPC framing
+- Undo/redo history and cross-platform non-Windows file/folder dialogs

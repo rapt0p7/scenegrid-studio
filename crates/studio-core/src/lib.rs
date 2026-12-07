@@ -51,8 +51,8 @@ impl StudioCore {
         ApplicationStatus {
             name: "SceneGrid Studio",
             version: env!("CARGO_PKG_VERSION"),
-            tagline: "Authoring and export workstation for SceneGrid Console (Milestone 1 core)",
-            phase_summary: "Milestone 1 compatibility core active: project model, preflight validation, WAV asset planning, and 3 export formats ready; desktop editor UI remains deferred.",
+            tagline: "Authoring and export workstation for SceneGrid Console (Milestone 1 MVP)",
+            phase_summary: "Milestone 1 MVP active: project persistence, 41-code preflight validation, PCM WAV package export (3 modes), and Slint desktop shell (with snapshot bus-override removal and multi-action event protection); full multi-action authoring and deferred Console domains remain open.",
             refresh_count: self.refresh_count,
             scenegrid: scenegrid::boundary_info(),
             mcp_summary: "UI actions and future MCP tools route through this shared studio-core boundary. No MCP server or transport is active in this phase.",
@@ -1444,6 +1444,13 @@ mod tests {
         assert_eq!(status.name, "SceneGrid Studio");
         assert_eq!(status.version, env!("CARGO_PKG_VERSION"));
         assert_eq!(status.refresh_count, 0);
+        assert!(status.phase_summary.contains("Milestone 1 MVP active"));
+        assert!(status.phase_summary.contains("Slint desktop shell"));
+        assert!(
+            !status
+                .phase_summary
+                .contains("desktop editor UI remains deferred")
+        );
         assert_eq!(
             status.scenegrid.status,
             CompatibilityStatus::LocalPreflightOnly

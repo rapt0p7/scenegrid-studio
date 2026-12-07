@@ -1,6 +1,10 @@
 # SceneGrid Compatibility Contract Audit
 
-> **Status:** Contract discovery and re-verification only. SceneGrid Studio does **not** yet implement SceneGrid schemas, validation, or exporters, and does **not** claim compatibility with SceneGrid Console yet.
+> **Status:** Upstream contract audited at `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (`@scene-grid/engine@0.3.0`).
+> - **Implemented locally:** Milestone 1 `studio-core::scenegrid` model (`LocalPreflightOnly`), 41-code preflight validator, PCM WAV parser, transactional WAV package exporter (Combined JSON, Split JSON, ES/TypeScript Barrel + optional `aliases.json`), and Slint `1.19` desktop MVP (including snapshot bus-override removal and multi-action event data-loss protection; full multi-action event authoring remains deferred).
+> - **Tested locally:** Pure-Rust unit, integration, WAV export, controller, and MCP-adapter tests (`cargo test --workspace`) plus workspace compilation (`cargo build --workspace`).
+> - **Pinned Console verification:** Validated separately via [`tools/compat-verify/verify.mjs`](../tools/compat-verify/verify.mjs) (including `--package-dir` for real exported Combined/Split packages) and `tsc --noEmit` against the exact pinned Console commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (never inferred from Rust tests, compilation, or unpinned runs).
+> - **Not verified / open:** Interactive manual desktop GUI testing and automated CI compatibility verification in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) remain open.
 
 ## 1. Audit Metadata & Scope
 
