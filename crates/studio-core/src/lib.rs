@@ -603,16 +603,48 @@ impl StudioCore {
         Ok(())
     }
 
-    /// Updates Milestone 1 export packaging settings and destination directory.
+    /// Updates Milestone 1 export packaging settings, runtime scalars, and destination directory.
     pub fn update_export_config(
         &mut self,
         update: ExportConfigUpdate,
     ) -> Result<(), OperationError> {
+        let _ = self.project_ref()?;
+
+        let mut report = ValidationReport::default();
+        if let Some(quota) = update.ram_quota_mb
+            && (!quota.is_finite() || quota <= 0.0)
+        {
+            report.push_error(
+                DiagnosticCode::InvalidExportSetting,
+                EntityType::Project,
+                "project",
+                "export_settings.ram_quota_mb",
+                format!("ram_quota_mb must be a finite positive number, got {quota}."),
+            );
+        }
+        if let Some(limit) = update.global_voice_limit
+            && limit == 0
+        {
+            report.push_error(
+                DiagnosticCode::InvalidExportSetting,
+                EntityType::Project,
+                "project",
+                "export_settings.global_voice_limit",
+                "global_voice_limit must be greater than 0 when specified.",
+            );
+        }
+        if !report.is_valid() {
+            return Err(OperationError::ValidationFailed(report));
+        }
+
         let project = self.project_mut()?;
         project.export_settings.packaging_mode = update.packaging_mode.into();
         project.export_settings.asset_base_url = update.asset_base_url.trim().to_string();
         project.export_settings.emit_bank_id = update.emit_bank_id;
         project.export_settings.emit_cli_handoff = update.emit_cli_handoff;
+        project.export_settings.ram_quota_mb = update.ram_quota_mb;
+        project.export_settings.global_voice_limit = update.global_voice_limit;
+        project.export_settings.seed = update.seed;
         project.metadata.project_paths.export_output_dir = update
             .export_output_dir
             .map(|s| s.trim().to_string())
@@ -955,6 +987,9 @@ impl StudioCore {
             asset_base_url: project.export_settings.asset_base_url.clone(),
             emit_bank_id: project.export_settings.emit_bank_id,
             emit_cli_handoff: project.export_settings.emit_cli_handoff,
+            ram_quota_mb: project.export_settings.ram_quota_mb,
+            global_voice_limit: project.export_settings.global_voice_limit,
+            seed: project.export_settings.seed,
         };
 
         let buses = project

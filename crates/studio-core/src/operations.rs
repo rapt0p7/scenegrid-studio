@@ -91,13 +91,19 @@ pub struct ProjectMetadataUpdate {
 }
 
 /// Export settings update payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExportConfigUpdate {
     pub packaging_mode: PackagingModeOption,
     pub asset_base_url: String,
     pub emit_bank_id: bool,
     pub emit_cli_handoff: bool,
     pub export_output_dir: Option<String>,
+    #[serde(default)]
+    pub ram_quota_mb: Option<f64>,
+    #[serde(default)]
+    pub global_voice_limit: Option<u32>,
+    #[serde(default)]
+    pub seed: Option<u64>,
 }
 
 /// Milestone 1 bus upsert input (explicit gain plus optional send edge).
@@ -160,7 +166,7 @@ pub struct WavAssetUpsertInput {
 }
 
 /// UI/MCP-neutral summary of the active project metadata and export settings.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectSummaryView {
     pub project_name: String,
     pub studio_format_version: String,
@@ -173,6 +179,9 @@ pub struct ProjectSummaryView {
     pub asset_base_url: String,
     pub emit_bank_id: bool,
     pub emit_cli_handoff: bool,
+    pub ram_quota_mb: Option<f64>,
+    pub global_voice_limit: Option<u32>,
+    pub seed: Option<u64>,
 }
 
 /// Read-only view of one bus.

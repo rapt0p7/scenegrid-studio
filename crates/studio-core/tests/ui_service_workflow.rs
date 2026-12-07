@@ -153,6 +153,9 @@ fn full_user_workflow_and_save_open_relative_wav_export_round_trip() {
         emit_bank_id: false,
         emit_cli_handoff: true,
         export_output_dir: Some(out_dir.to_string_lossy().into_owned()),
+        ram_quota_mb: None,
+        global_voice_limit: None,
+        seed: None,
     })
     .unwrap();
     let saved_path = core.save_active_project().unwrap();
@@ -485,4 +488,228 @@ fn remove_snapshot_bus_gain_preserves_snapshot_other_overrides_and_rejects_missi
         cfg_empty["snapshots"]["quiet"]["buses"],
         serde_json::json!({})
     );
+}
+
+#[test]
+fn runtime_export_settings_update_validate_round_trip_and_export_modes() {
+    use studio_core::scenegrid::validation::{DiagnosticCode, EntityType};
+
+    let tmp = TempDir::new("runtime-export-settings");
+    let proj_dir = tmp.path().join("project");
+    let raw_wav = proj_dir.join("raw/ping.wav");
+    fs::create_dir_all(raw_wav.parent().unwrap()).unwrap();
+    fs::write(&raw_wav, make_pcm_wav(1, 48_000, 16, 48_000)).unwrap();
+    let proj_file = proj_dir.join("runtime_settings.studio.json");
+
+    let mut core = StudioCore::new();
+    std::assert_matches!(
+        core.update_export_config(ExportConfigUpdate {
+            packaging_mode: PackagingModeOption::CombinedJson,
+            asset_base_url: "assets".to_string(),
+            emit_bank_id: false,
+            emit_cli_handoff: false,
+            export_output_dir: None,
+            ram_quota_mb: Some(24.0),
+            global_voice_limit: Some(16),
+            seed: Some(42),
+        }),
+        Err(OperationError::NoActiveProject)
+    );
+
+    core.create_project("Runtime Settings Flow");
+    core.save_project_file(&proj_file).unwrap();
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "master".to_string(),
+        gain: 1.0,
+        send_target: None,
+        send_gain: None,
+    })
+    .unwrap();
+    core.upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+        id: "ping".to_string(),
+        bus_id: "master".to_string(),
+        asset_stem: None,
+        source_path: Some("raw/ping.wav".to_string()),
+        bank_id: Some("core".to_string()),
+        manifest_priority_high: true,
+        is_loop: false,
+        pitch_var: None,
+        volume_var: None,
+        random_offset: None,
+        voice_priority: None,
+        voice_virtualization: None,
+        chunk_is_looping: false,
+    })
+    .unwrap();
+
+    // Unconfigured defaults omit top-level scalars in Combined JSON.
+    let default_bundle = core.export_project().unwrap();
+    let default_cfg: Value =
+        serde_json::from_str(&default_bundle.files["scenegrid.config.json"]).unwrap();
+    assert!(default_cfg.get("ramQuotaMb").is_none());
+    assert!(default_cfg.get("globalVoiceLimit").is_none());
+    assert!(default_cfg.get("seed").is_none());
+
+    // Valid update sets all three runtime scalars and projects them in summary.
+    core.update_export_config(ExportConfigUpdate {
+        packaging_mode: PackagingModeOption::CombinedJson,
+        asset_base_url: "assets".to_string(),
+        emit_bank_id: false,
+        emit_cli_handoff: false,
+        export_output_dir: Some(
+            tmp.path()
+                .join("out_combined")
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        ram_quota_mb: Some(24.5),
+        global_voice_limit: Some(48),
+        seed: Some(0),
+    })
+    .unwrap();
+    let summary = core.project_snapshot_view().unwrap().summary;
+    assert_eq!(summary.ram_quota_mb, Some(24.5));
+    assert_eq!(summary.global_voice_limit, Some(48));
+    assert_eq!(summary.seed, Some(0));
+
+    // Invalid ram_quota_mb values and zero global_voice_limit fail cleanly without mutating state.
+    let before_invalid = core.project().unwrap().clone();
+    for bad_quota in [0.0, -5.0, f64::NAN, f64::INFINITY] {
+        let err = core
+            .update_export_config(ExportConfigUpdate {
+                packaging_mode: PackagingModeOption::CombinedJson,
+                asset_base_url: "assets".to_string(),
+                emit_bank_id: false,
+                emit_cli_handoff: false,
+                export_output_dir: None,
+                ram_quota_mb: Some(bad_quota),
+                global_voice_limit: Some(12),
+                seed: Some(99),
+            })
+            .unwrap_err();
+        match err {
+            OperationError::ValidationFailed(report) => {
+                assert!(report.errors().any(|d| {
+                    d.code == DiagnosticCode::InvalidExportSetting
+                        && d.entity_type == EntityType::Project
+                        && d.field_path == "export_settings.ram_quota_mb"
+                }));
+            }
+            other => panic!("expected ValidationFailed for quota {bad_quota}, got {other:?}"),
+        }
+        assert_eq!(core.project().unwrap(), &before_invalid);
+    }
+
+    let err = core
+        .update_export_config(ExportConfigUpdate {
+            packaging_mode: PackagingModeOption::CombinedJson,
+            asset_base_url: "assets".to_string(),
+            emit_bank_id: false,
+            emit_cli_handoff: false,
+            export_output_dir: None,
+            ram_quota_mb: Some(10.0),
+            global_voice_limit: Some(0),
+            seed: Some(99),
+        })
+        .unwrap_err();
+    match err {
+        OperationError::ValidationFailed(report) => {
+            assert!(report.errors().any(|d| {
+                d.code == DiagnosticCode::InvalidExportSetting
+                    && d.field_path == "export_settings.global_voice_limit"
+            }));
+        }
+        other => panic!("expected ValidationFailed for voice limit 0, got {other:?}"),
+    }
+    assert_eq!(core.project().unwrap(), &before_invalid);
+
+    // Save/open round-trip preserves all three runtime export settings.
+    core.save_active_project().unwrap();
+    let mut reopened = StudioCore::new();
+    reopened.open_project_file(&proj_file).unwrap();
+    let reopened_summary = reopened.project_snapshot_view().unwrap().summary;
+    assert_eq!(reopened_summary.ram_quota_mb, Some(24.5));
+    assert_eq!(reopened_summary.global_voice_limit, Some(48));
+    assert_eq!(reopened_summary.seed, Some(0));
+
+    // Combined JSON emits ramQuotaMb, globalVoiceLimit, seed without leaking Studio metadata.
+    let combined_dir = tmp.path().join("pkg_combined");
+    reopened.export_wav_package_view(&combined_dir).unwrap();
+    let combined_text = fs::read_to_string(combined_dir.join("scenegrid.config.json")).unwrap();
+    let combined_json: Value = serde_json::from_str(&combined_text).unwrap();
+    assert_eq!(combined_json["ramQuotaMb"], 24.5);
+    assert_eq!(combined_json["globalVoiceLimit"], 48);
+    assert_eq!(combined_json["seed"], 0);
+
+    // Split JSON preserves the exact 7-file contract and omits top-level runtime scalars.
+    reopened
+        .update_export_config(ExportConfigUpdate {
+            packaging_mode: PackagingModeOption::SplitJson,
+            asset_base_url: "assets".to_string(),
+            emit_bank_id: false,
+            emit_cli_handoff: false,
+            export_output_dir: None,
+            ram_quota_mb: Some(24.5),
+            global_voice_limit: Some(48),
+            seed: Some(777),
+        })
+        .unwrap();
+    let split_dir = tmp.path().join("pkg_split");
+    reopened.export_wav_package_view(&split_dir).unwrap();
+    assert!(!split_dir.join("scenegrid.config.json").exists());
+    for expected in [
+        "buses.json",
+        "snapshots.json",
+        "sound-map.json",
+        "events.json",
+        "banks.json",
+        "sound-manifest.json",
+        "audio-sizes.json",
+    ] {
+        let content = fs::read_to_string(split_dir.join(expected)).unwrap();
+        assert!(!content.contains("ramQuotaMb"));
+        assert!(!content.contains("globalVoiceLimit"));
+        assert!(!content.contains("\"seed\""));
+    }
+
+    // ES / TypeScript Barrel preserves the exact 8-file contract without inventing runtime scalar exports.
+    reopened
+        .update_export_config(ExportConfigUpdate {
+            packaging_mode: PackagingModeOption::EsTypeScriptBarrel,
+            asset_base_url: "assets".to_string(),
+            emit_bank_id: false,
+            emit_cli_handoff: false,
+            export_output_dir: None,
+            ram_quota_mb: Some(24.5),
+            global_voice_limit: Some(48),
+            seed: Some(777),
+        })
+        .unwrap();
+    let ts_dir = tmp.path().join("pkg_ts");
+    reopened.export_wav_package_view(&ts_dir).unwrap();
+    let ts_index = fs::read_to_string(ts_dir.join("index.ts")).unwrap();
+    assert!(!ts_index.contains("ramQuotaMb"));
+    assert!(!ts_index.contains("globalVoiceLimit"));
+    assert!(!ts_index.contains("seed"));
+    assert!(!ts_dir.join("scenegrid.config.json").exists());
+
+    // Clearing settings back to None removes the top-level runtime keys in Combined JSON again.
+    reopened
+        .update_export_config(ExportConfigUpdate {
+            packaging_mode: PackagingModeOption::CombinedJson,
+            asset_base_url: "assets".to_string(),
+            emit_bank_id: false,
+            emit_cli_handoff: false,
+            export_output_dir: None,
+            ram_quota_mb: None,
+            global_voice_limit: None,
+            seed: None,
+        })
+        .unwrap();
+    let cleared_bundle = reopened.export_project().unwrap();
+    let cleared_cfg: Value =
+        serde_json::from_str(&cleared_bundle.files["scenegrid.config.json"]).unwrap();
+    assert!(cleared_cfg.get("ramQuotaMb").is_none());
+    assert!(cleared_cfg.get("globalVoiceLimit").is_none());
+    assert!(cleared_cfg.get("seed").is_none());
 }

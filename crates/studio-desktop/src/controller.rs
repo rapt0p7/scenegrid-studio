@@ -87,6 +87,9 @@ pub struct DesktopController {
     pub asset_base_url_input: String,
     pub emit_cli_handoff: bool,
     pub emit_bank_id: bool,
+    pub ram_quota_mb_input: String,
+    pub global_voice_limit_input: String,
+    pub seed_input: String,
     pub bus_form: BusFormState,
     pub sound_form: SoundFormState,
     pub bank_form: BankFormState,
@@ -132,6 +135,9 @@ impl DesktopController {
             asset_base_url_input: snapshot.summary.asset_base_url.clone(),
             emit_cli_handoff: snapshot.summary.emit_cli_handoff,
             emit_bank_id: snapshot.summary.emit_bank_id,
+            ram_quota_mb_input: format_opt_f64(snapshot.summary.ram_quota_mb),
+            global_voice_limit_input: format_opt_display(snapshot.summary.global_voice_limit),
+            seed_input: format_opt_display(snapshot.summary.seed),
             bus_form: BusFormState {
                 id: "master".to_string(),
                 gain: "1.0".to_string(),
@@ -765,12 +771,60 @@ impl DesktopController {
     pub fn apply_export_settings(&mut self) {
         let mode = PackagingModeOption::from_index(self.packaging_mode_index);
         let export_output_dir = optional_trimmed(&self.export_output_dir_input);
+        let mut parse_errors = Vec::new();
+
+        let ram_quota_mb = match parse_optional_f64(&self.ram_quota_mb_input, "RAM quota (MiB)") {
+            Ok(v) => v,
+            Err(msg) => {
+                parse_errors.push(invalid_export_diagnostic(
+                    "export_settings.ram_quota_mb",
+                    msg,
+                ));
+                None
+            }
+        };
+        let global_voice_limit =
+            match parse_optional_u32(&self.global_voice_limit_input, "Global voice limit") {
+                Ok(v) => v,
+                Err(msg) => {
+                    parse_errors.push(invalid_export_diagnostic(
+                        "export_settings.global_voice_limit",
+                        msg,
+                    ));
+                    None
+                }
+            };
+        let seed = match parse_optional_u64(&self.seed_input, "PRNG seed") {
+            Ok(v) => v,
+            Err(msg) => {
+                parse_errors.push(invalid_export_diagnostic("export_settings.seed", msg));
+                None
+            }
+        };
+
+        if let Some(first) = parse_errors.first() {
+            let banner = if parse_errors.len() == 1 {
+                first.message.clone()
+            } else {
+                format!(
+                    "Invalid export settings ({} errors); see Diagnostics.",
+                    parse_errors.len()
+                )
+            };
+            self.diagnostics = parse_errors;
+            self.set_error_banner(banner);
+            return;
+        }
+
         let changed = mode != self.snapshot.summary.packaging_mode
             || self.asset_base_url_input.trim() != self.snapshot.summary.asset_base_url
             || self.emit_bank_id != self.snapshot.summary.emit_bank_id
             || self.emit_cli_handoff != self.snapshot.summary.emit_cli_handoff
             || export_output_dir.as_deref().unwrap_or("")
-                != self.snapshot.summary.export_output_dir;
+                != self.snapshot.summary.export_output_dir
+            || ram_quota_mb != self.snapshot.summary.ram_quota_mb
+            || global_voice_limit != self.snapshot.summary.global_voice_limit
+            || seed != self.snapshot.summary.seed;
 
         let update = ExportConfigUpdate {
             packaging_mode: mode,
@@ -778,9 +832,15 @@ impl DesktopController {
             emit_bank_id: self.emit_bank_id,
             emit_cli_handoff: self.emit_cli_handoff,
             export_output_dir,
+            ram_quota_mb,
+            global_voice_limit,
+            seed,
         };
         match self.core.update_export_config(update) {
             Ok(()) => {
+                self.ram_quota_mb_input = format_opt_f64(ram_quota_mb);
+                self.global_voice_limit_input = format_opt_display(global_voice_limit);
+                self.seed_input = format_opt_display(seed);
                 if changed {
                     self.has_unsaved_changes = true;
                 }
@@ -833,6 +893,9 @@ impl DesktopController {
                     preview.output_dir
                 );
                 let mut lines = Vec::new();
+                if let Some(note) = self.runtime_scalar_omission_note() {
+                    lines.push(note);
+                }
                 for file in &preview.planned_files {
                     lines.push(format!("[FILE] {file}"));
                 }
@@ -898,6 +961,9 @@ impl DesktopController {
                     outcome.output_dir
                 );
                 let mut lines = Vec::new();
+                if let Some(note) = self.runtime_scalar_omission_note() {
+                    lines.push(note);
+                }
                 for file in &outcome.written_files {
                     lines.push(format!("[WRITTEN] {file}"));
                 }
@@ -951,6 +1017,9 @@ impl DesktopController {
         self.asset_base_url_input = s.asset_base_url.clone();
         self.emit_cli_handoff = s.emit_cli_handoff;
         self.emit_bank_id = s.emit_bank_id;
+        self.ram_quota_mb_input = format_opt_f64(s.ram_quota_mb);
+        self.global_voice_limit_input = format_opt_display(s.global_voice_limit);
+        self.seed_input = format_opt_display(s.seed);
 
         if let Some(first_bus) = self.snapshot.buses.first().map(|b| b.id.clone()) {
             self.select_bus(&first_bus);
@@ -970,6 +1039,33 @@ impl DesktopController {
         if let Some(first_asset) = self.snapshot.assets.first().map(|a| a.stem.clone()) {
             self.select_asset(&first_asset);
         }
+    }
+
+    fn runtime_scalar_omission_note(&self) -> Option<String> {
+        let summary = &self.snapshot.summary;
+        if summary.packaging_mode == PackagingModeOption::CombinedJson {
+            return None;
+        }
+
+        let mut configured = Vec::new();
+        if let Some(quota) = summary.ram_quota_mb {
+            configured.push(format!("ram_quota_mb={quota}"));
+        }
+        if let Some(limit) = summary.global_voice_limit {
+            configured.push(format!("global_voice_limit={limit}"));
+        }
+        if let Some(seed) = summary.seed {
+            configured.push(format!("seed={seed}"));
+        }
+        if configured.is_empty() {
+            return None;
+        }
+
+        Some(format!(
+            "[NOTE] {} omits runtime scalar(s) ({}); pass ramQuotaMb/globalVoiceLimit/seed directly to new AudioEngine(config) in host code. (ram_quota_mb still applies to Studio preflight checks.)",
+            summary.packaging_mode.label(),
+            configured.join(", "),
+        ))
     }
 
     fn handle_operation_error(&mut self, err: OperationError) {
@@ -1042,8 +1138,44 @@ fn parse_optional_f64(raw: &str, label: &str) -> Result<Option<f64>, String> {
     Ok(Some(val))
 }
 
+fn parse_optional_u32(raw: &str, label: &str) -> Result<Option<u32>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    trimmed
+        .parse::<u32>()
+        .map(Some)
+        .map_err(|_| format!("{label} '{trimmed}' must be a positive whole number (e.g., 32)."))
+}
+
+fn parse_optional_u64(raw: &str, label: &str) -> Result<Option<u64>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    trimmed.parse::<u64>().map(Some).map_err(|_| {
+        format!("{label} '{trimmed}' must be a non-negative whole number (0 or greater).")
+    })
+}
+
 fn format_opt_f64(v: Option<f64>) -> String {
     v.map_or_default(|val| val.to_string())
+}
+
+fn format_opt_display<T: ToString>(v: Option<T>) -> String {
+    v.map_or_default(|val| val.to_string())
+}
+
+fn invalid_export_diagnostic(field_path: &str, message: String) -> DiagnosticView {
+    DiagnosticView {
+        severity: "error".to_string(),
+        code: "invalid_export_setting".to_string(),
+        entity_type: "project".to_string(),
+        entity_id: "project".to_string(),
+        field_path: field_path.to_string(),
+        message,
+    }
 }
 
 #[cfg(test)]
@@ -1786,6 +1918,219 @@ mod tests {
         assert_eq!(ctrl.snapshot.snapshots.len(), 1);
         assert!(ctrl.snapshot.snapshots[0].bus_gains.is_empty());
         assert!(ctrl.snapshot_form.bus_id.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_runtime_export_settings_validation_dirty_state_and_export_modes() {
+        let root = temp_dir("runtime-export-settings");
+        let wav_path = root.join("raw/ping.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        // 1 sec stereo 48 kHz = ~0.366 MiB decoded float32 PCM
+        fs::write(&wav_path, make_test_wav(2, 48_000, 16, 48_000)).unwrap();
+
+        let proj_path = root.join("runtime_ui.studio.json");
+        let out_combined = root.join("out_combined");
+        let out_split = root.join("out_split");
+        let out_ts = root.join("out_ts");
+
+        let mut ctrl = DesktopController::new();
+        assert!(ctrl.ram_quota_mb_input.is_empty());
+        assert!(ctrl.global_voice_limit_input.is_empty());
+        assert!(ctrl.seed_input.is_empty());
+
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            send_target: String::new(),
+            send_gain: String::new(),
+        };
+        ctrl.save_bus();
+
+        ctrl.sound_form = SoundFormState {
+            id: "ping".to_string(),
+            bus_id: "master".to_string(),
+            source_path: "raw/ping.wav".to_string(),
+            stem: String::new(),
+            bank_id: "core".to_string(),
+            priority_index: 1, // high priority for RAM quota test
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Updating each setting via controller sets summary and marks project dirty.
+        ctrl.ram_quota_mb_input = " 16.5 ".to_string();
+        ctrl.global_voice_limit_input = " 24 ".to_string();
+        ctrl.seed_input = " 0 ".to_string();
+        ctrl.export_output_dir_input = out_combined.to_string_lossy().into_owned();
+        ctrl.apply_export_settings();
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.ram_quota_mb_input, "16.5");
+        assert_eq!(ctrl.global_voice_limit_input, "24");
+        assert_eq!(ctrl.seed_input, "0");
+        assert_eq!(ctrl.snapshot.summary.ram_quota_mb, Some(16.5));
+        assert_eq!(ctrl.snapshot.summary.global_voice_limit, Some(24));
+        assert_eq!(ctrl.snapshot.summary.seed, Some(0));
+
+        // Save cleanly resets dirty flag.
+        ctrl.save_project();
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Re-applying unchanged export settings (even with whitespace) keeps dirty flag false.
+        ctrl.ram_quota_mb_input = " 16.5 ".to_string();
+        ctrl.global_voice_limit_input = " 24 ".to_string();
+        ctrl.seed_input = " 0 ".to_string();
+        ctrl.apply_export_settings();
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Invalid inputs for each setting fail cleanly without mutating summary or marking dirty.
+        let invalid_cases = [
+            ("abc", "24", "0", "export_settings.ram_quota_mb"),
+            ("0", "24", "0", "export_settings.ram_quota_mb"),
+            ("-4.2", "24", "0", "export_settings.ram_quota_mb"),
+            ("NaN", "24", "0", "export_settings.ram_quota_mb"),
+            (
+                "16.5",
+                "not-an-int",
+                "0",
+                "export_settings.global_voice_limit",
+            ),
+            ("16.5", "0", "0", "export_settings.global_voice_limit"),
+            ("16.5", "-3", "0", "export_settings.global_voice_limit"),
+            ("16.5", "12.5", "0", "export_settings.global_voice_limit"),
+            ("16.5", "24", "bad-seed", "export_settings.seed"),
+            ("16.5", "24", "-1", "export_settings.seed"),
+            ("16.5", "24", "1.5", "export_settings.seed"),
+            (
+                "16.5",
+                "24",
+                "999999999999999999999999",
+                "export_settings.seed",
+            ),
+        ];
+
+        for (bad_ram, bad_voices, bad_seed, expected_field) in invalid_cases {
+            ctrl.ram_quota_mb_input = bad_ram.to_string();
+            ctrl.global_voice_limit_input = bad_voices.to_string();
+            ctrl.seed_input = bad_seed.to_string();
+            ctrl.export_output_dir_input = out_combined.to_string_lossy().into_owned();
+            ctrl.plan_export();
+
+            assert!(
+                ctrl.status_is_error,
+                "expected error for ({bad_ram}, {bad_voices}, {bad_seed})"
+            );
+            assert!(!ctrl.has_unsaved_changes);
+            assert!(
+                ctrl.diagnostics
+                    .iter()
+                    .any(|d| d.code == "invalid_export_setting" && d.field_path == expected_field),
+                "expected invalid_export_setting on {expected_field}, got {:?}",
+                ctrl.diagnostics
+            );
+            assert_eq!(ctrl.snapshot.summary.ram_quota_mb, Some(16.5));
+            assert_eq!(ctrl.snapshot.summary.global_voice_limit, Some(24));
+            assert_eq!(ctrl.snapshot.summary.seed, Some(0));
+            assert!(!out_combined.exists());
+        }
+
+        // Open saved project in fresh controller and verify UI form inputs initialize from stored values.
+        let mut reopened = DesktopController::new();
+        reopened.project_path_input = proj_path.to_string_lossy().into_owned();
+        reopened.open_project();
+        assert!(!reopened.status_is_error);
+        assert_eq!(reopened.ram_quota_mb_input, "16.5");
+        assert_eq!(reopened.global_voice_limit_input, "24");
+        assert_eq!(reopened.seed_input, "0");
+        assert_eq!(reopened.snapshot.summary.ram_quota_mb, Some(16.5));
+        assert_eq!(reopened.snapshot.summary.global_voice_limit, Some(24));
+        assert_eq!(reopened.snapshot.summary.seed, Some(0));
+
+        // Combined JSON dry-run & export omit the non-Combined [NOTE] and write scalars to scenegrid.config.json.
+        reopened.packaging_mode_index = 0;
+        reopened.export_output_dir_input = out_combined.to_string_lossy().into_owned();
+        reopened.plan_export();
+        assert!(!reopened.status_is_error);
+        assert!(
+            !reopened
+                .export_preview_lines
+                .iter()
+                .any(|line| line.starts_with("[NOTE]"))
+        );
+        reopened.export_package();
+        assert!(!reopened.status_is_error);
+        let combined_text = fs::read_to_string(out_combined.join("scenegrid.config.json")).unwrap();
+        assert!(combined_text.contains("\"ramQuotaMb\": 16.5"));
+        assert!(combined_text.contains("\"globalVoiceLimit\": 24"));
+        assert!(combined_text.contains("\"seed\": 0"));
+
+        // Split JSON & TS Barrel communicate scalar omission in preview/export output while keeping contract files intact.
+        for (mode_idx, out_dir, label) in [
+            (1, &out_split, "Split JSON"),
+            (2, &out_ts, "ES / TypeScript Barrel"),
+        ] {
+            reopened.packaging_mode_index = mode_idx;
+            reopened.export_output_dir_input = out_dir.to_string_lossy().into_owned();
+            reopened.plan_export();
+            assert!(!reopened.status_is_error);
+            assert!(
+                reopened
+                    .export_preview_lines
+                    .iter()
+                    .any(|line| line.starts_with("[NOTE]") && line.contains(label)),
+                "expected omission note for {label}, got {:?}",
+                reopened.export_preview_lines
+            );
+            reopened.export_package();
+            assert!(!reopened.status_is_error);
+            assert!(
+                reopened
+                    .export_preview_lines
+                    .iter()
+                    .any(|line| line.starts_with("[NOTE]") && line.contains(label))
+            );
+            assert!(!out_dir.join("scenegrid.config.json").exists());
+        }
+
+        // Lowering ram_quota_mb below high-priority PCM MiB triggers ram_quota_breach and blocks export even in Split mode.
+        reopened.packaging_mode_index = 1;
+        reopened.ram_quota_mb_input = "0.1".to_string();
+        reopened.export_output_dir_input =
+            root.join("blocked_quota").to_string_lossy().into_owned();
+        reopened.export_package();
+        assert!(reopened.status_is_error);
+        assert!(
+            reopened
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "ram_quota_breach")
+        );
+        assert!(!root.join("blocked_quota").exists());
+
+        // Clearing runtime scalars resets them to None and new_project() clears UI inputs cleanly.
+        reopened.ram_quota_mb_input.clear();
+        reopened.global_voice_limit_input.clear();
+        reopened.seed_input.clear();
+        reopened.apply_export_settings();
+        assert!(!reopened.status_is_error);
+        assert_eq!(reopened.snapshot.summary.ram_quota_mb, None);
+        assert_eq!(reopened.snapshot.summary.global_voice_limit, None);
+        assert_eq!(reopened.snapshot.summary.seed, None);
+
+        reopened.new_project();
+        assert!(reopened.ram_quota_mb_input.is_empty());
+        assert!(reopened.global_voice_limit_input.is_empty());
+        assert!(reopened.seed_input.is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }

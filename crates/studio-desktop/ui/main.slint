@@ -865,6 +865,46 @@ export component MainWindow inherits Window {
 
                         HorizontalLayout {
                             spacing: 8px;
+                            FieldLabel { text: "RAM Quota (MiB)"; }
+                            LineEdit {
+                                width: 120px;
+                                placeholder-text: "50 (default)";
+                                text <=> AppState.export-ram-quota-mb;
+                            }
+                            FieldLabel { text: "Voice Limit"; width: 75px; }
+                            LineEdit {
+                                width: 110px;
+                                placeholder-text: "32 (default)";
+                                text <=> AppState.export-global-voice-limit;
+                            }
+                            FieldLabel { text: "PRNG Seed"; width: 75px; }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                placeholder-text: "optional u64";
+                                text <=> AppState.export-seed;
+                            }
+                        }
+
+                        Rectangle {
+                            background: AppState.packaging-mode-index == 0 ? Theme.surface-alt : Theme.warn-soft;
+                            border-color: AppState.packaging-mode-index == 0 ? Theme.surface-border : Theme.warn;
+                            border-width: 1px;
+                            border-radius: 6px;
+                            HorizontalLayout {
+                                padding: 8px;
+                                Text {
+                                    text: AppState.packaging-mode-index == 0
+                                        ? "Combined JSON emits configured ramQuotaMb, globalVoiceLimit, and seed into scenegrid.config.json (leave blank for Console defaults; RAM Quota also governs Studio preflight checks)."
+                                        : "Format note: Split JSON and ES / TypeScript Barrel do not emit ramQuotaMb, globalVoiceLimit, or seed into exported files; host code must pass them to new AudioEngine(config). (RAM Quota still applies to Studio preflight checks.)";
+                                    color: AppState.packaging-mode-index == 0 ? Theme.text-secondary : Theme.warn;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
                             Button {
                                 text: "Apply Export Options";
                                 clicked => { AppActions.apply-export-settings(); }
