@@ -6,12 +6,11 @@ mod dialogs;
 
 use std::cell::RefCell;
 use std::error::Error;
-use std::path::Path;
 use std::rc::Rc;
 
 use slint::{ModelRc, SharedString, VecModel};
 
-use controller::{DesktopController, sanitize_path_input};
+use controller::DesktopController;
 
 slint::include_modules!();
 
@@ -394,80 +393,28 @@ fn main() -> Result<(), Box<dyn Error>> {
         ui,
         ctrl,
         on_browse_project,
-        |c: &mut DesktopController| {
-            if let Some(chosen) = dialogs::pick_open_studio_project(&c.project_path_input) {
-                let _ = c.request_open_project(Some(chosen));
-            } else {
-                c.set_status_info("Open project cancelled.");
-            }
-        }
+        |c: &mut DesktopController| c.browse_open_project(&dialogs::SystemDialogs)
     );
     bind_action!(
         actions,
         ui,
         ctrl,
         on_open_project,
-        |c: &mut DesktopController| {
-            let cleaned = sanitize_path_input(&c.project_path_input);
-            if cleaned.is_empty() || Path::new(&cleaned).is_dir() {
-                if let Some(chosen) = dialogs::pick_open_studio_project(&cleaned) {
-                    let _ = c.request_open_project(Some(chosen));
-                } else {
-                    c.set_status_info("Open project cancelled.");
-                }
-            } else {
-                let _ = c.request_open_project(Some(cleaned));
-            }
-        }
+        |c: &mut DesktopController| c.open_project_with_dialogs(&dialogs::SystemDialogs)
     );
     bind_action!(
         actions,
         ui,
         ctrl,
         on_save_project,
-        |c: &mut DesktopController| {
-            let cleaned = sanitize_path_input(&c.project_path_input);
-            if c.project_file_path().is_none()
-                && (cleaned.is_empty() || Path::new(&cleaned).is_dir())
-            {
-                if let Some(chosen) =
-                    dialogs::pick_save_studio_project(&cleaned, &c.project_name_input)
-                {
-                    c.project_path_input = chosen;
-                    c.save_project_as();
-                } else {
-                    c.set_status_info("Save cancelled.");
-                }
-            } else {
-                c.project_path_input = cleaned;
-                c.save_project();
-            }
-        }
+        |c: &mut DesktopController| c.save_project_with_dialogs(&dialogs::SystemDialogs)
     );
     bind_action!(
         actions,
         ui,
         ctrl,
         on_save_project_as,
-        |c: &mut DesktopController| {
-            let cleaned = sanitize_path_input(&c.project_path_input);
-            let same_as_current = c
-                .project_file_path()
-                .is_some_and(|cur| !cleaned.is_empty() && cur == Path::new(&cleaned));
-            if cleaned.is_empty() || Path::new(&cleaned).is_dir() || same_as_current {
-                if let Some(chosen) =
-                    dialogs::pick_save_studio_project(&cleaned, &c.project_name_input)
-                {
-                    c.project_path_input = chosen;
-                    c.save_project_as();
-                } else {
-                    c.set_status_info("Save As cancelled.");
-                }
-            } else {
-                c.project_path_input = cleaned;
-                c.save_project_as();
-            }
-        }
+        |c: &mut DesktopController| c.save_project_as_with_dialogs(&dialogs::SystemDialogs)
     );
     bind_action!(
         actions,
@@ -767,6 +714,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         actions,
         ui,
         ctrl,
+        on_browse_export_output_dir,
+        |c: &mut DesktopController| c.browse_export_output_dir(&dialogs::SystemDialogs)
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
         on_apply_export_settings,
         |c: &mut DesktopController| c.apply_export_settings()
     );
@@ -797,28 +751,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         let ctrl_ref = Rc::clone(&ctrl);
         actions.on_confirm_unsaved_save(move || {
             if let Some(ui) = ui_weak.upgrade() {
-                let mut should_hide = false;
-                {
+                let should_hide = {
                     let mut c = ctrl_ref.borrow_mut();
                     pull_forms_from_ui(&ui, &mut c);
-                    let cleaned = sanitize_path_input(&c.project_path_input);
-                    if c.project_file_path().is_none()
-                        && (cleaned.is_empty() || Path::new(&cleaned).is_dir())
-                    {
-                        if let Some(chosen) =
-                            dialogs::pick_save_studio_project(&cleaned, &c.project_name_input)
-                        {
-                            c.project_path_input = chosen;
-                            should_hide = c.confirm_unsaved_save();
-                        } else {
-                            c.set_status_info("Save cancelled; unsaved edits preserved.");
-                        }
-                    } else {
-                        c.project_path_input = cleaned;
-                        should_hide = c.confirm_unsaved_save();
-                    }
+                    let hide = c.confirm_unsaved_save_with_dialogs(&dialogs::SystemDialogs);
                     sync_state_to_ui(&ui, &c);
-                }
+                    hide
+                };
                 if should_hide {
                     let _ = ui.hide();
                 }

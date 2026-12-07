@@ -61,7 +61,7 @@ Before planning or exporting, Studio inspects every source `.wav` file directly 
 ## 5. Preflight, Dry-Run Plan, and Export
 
 1. **Run Preflight:** Click **Run Preflight** at any time to validate buses, sounds, banks, snapshots, events, and source WAV files. Missing or invalid WAV files surface actionable errors (such as `asset_source_missing` or `unsupported_wav_format`) with entity ID and `assets.<stem>.source_path`.
-2. **Plan Export (Dry Run):** Open the **Export** tab, set the destination folder, packaging mode, and `assetBaseUrl` (default `assets`), optionally enable **Emit CLI hand-off (`aliases.json`)**, and click **Plan Export**. No files are written on disk; the preview lists all planned files, copied WAV paths, decoded MiB values, and `manifest` / alias entries.
+2. **Plan Export (Dry Run):** Open the **Export** tab, set the destination folder (click **Browse...** to choose an existing folder or type a path), packaging mode, and `assetBaseUrl` (default `assets`), optionally enable **Emit CLI hand-off (`aliases.json`)**, and click **Plan Export**. No files are written on disk; the preview lists all planned files, copied WAV paths, decoded MiB values, and `manifest` / alias entries.
 3. **Export Package:** Click **Export Package**. Studio exports atomically via a temporary staging directory so failed validations leave zero partial artifacts:
    - **Combined JSON:** `scenegrid.config.json`, `sound-manifest.json`, `audio-sizes.json`, `assets/<stem>.wav` (+ optional `aliases.json`)
    - **Split JSON:** `buses.json`, `snapshots.json`, `sound-map.json`, `events.json`, `banks.json`, `sound-manifest.json`, `audio-sizes.json`, `assets/<stem>.wav` (+ optional `aliases.json`)

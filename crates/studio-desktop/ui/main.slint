@@ -931,6 +931,10 @@ export component MainWindow inherits Window {
                                 placeholder-text: "path/to/export_out";
                                 text <=> AppState.export-output-dir;
                             }
+                            Button {
+                                text: "Browse...";
+                                clicked => { AppActions.browse-export-output-dir(); }
+                            }
                         }
 
                         HorizontalLayout {

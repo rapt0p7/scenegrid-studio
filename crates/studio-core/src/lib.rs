@@ -637,6 +637,31 @@ impl StudioCore {
                 "global_voice_limit must be greater than 0 when specified.",
             );
         }
+        let export_output_dir = update
+            .export_output_dir
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(dir) = export_output_dir.as_deref() {
+            if dir.chars().any(char::is_control) {
+                report.push_error(
+                    DiagnosticCode::InvalidExportSetting,
+                    EntityType::Project,
+                    "project",
+                    "export_output_dir",
+                    "export_output_dir contains invalid control characters.",
+                );
+            } else if Path::new(dir).exists() && !Path::new(dir).is_dir() {
+                report.push_error(
+                    DiagnosticCode::InvalidExportSetting,
+                    EntityType::Project,
+                    "project",
+                    "export_output_dir",
+                    format!(
+                        "export_output_dir '{dir}' points to a file; specify a directory path."
+                    ),
+                );
+            }
+        }
         if !report.is_valid() {
             return Err(OperationError::ValidationFailed(report));
         }
@@ -649,10 +674,7 @@ impl StudioCore {
         project.export_settings.ram_quota_mb = update.ram_quota_mb;
         project.export_settings.global_voice_limit = update.global_voice_limit;
         project.export_settings.seed = update.seed;
-        project.metadata.project_paths.export_output_dir = update
-            .export_output_dir
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        project.metadata.project_paths.export_output_dir = export_output_dir;
         Ok(())
     }
 

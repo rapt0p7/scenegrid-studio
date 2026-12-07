@@ -5,6 +5,8 @@
 
 use std::path::Path;
 
+use crate::dialogs::{self, DesktopDialogs, FolderDialogResult};
+
 use studio_core::StudioCore;
 use studio_core::operations::{
     ApplicationStatus, BankUpsertInput, BusUpsertInput, DiagnosticView, EventActionInput,
@@ -287,6 +289,86 @@ impl DesktopController {
     pub fn confirm_unsaved_cancel(&mut self) {
         self.pending_unsaved_action = None;
         self.set_status_info("Cancelled action; unsaved edits preserved.");
+    }
+
+    pub fn browse_open_project(&mut self, dialogs: &dyn DesktopDialogs) {
+        if let Some(chosen) = dialogs.pick_open_studio_project(&self.project_path_input) {
+            let _ = self.request_open_project(Some(chosen));
+        } else {
+            self.set_status_info("Open project cancelled.");
+        }
+    }
+
+    pub fn open_project_with_dialogs(&mut self, dialogs: &dyn DesktopDialogs) {
+        let cleaned = sanitize_path_input(&self.project_path_input);
+        if cleaned.is_empty() || Path::new(&cleaned).is_dir() {
+            if let Some(chosen) = dialogs.pick_open_studio_project(&cleaned) {
+                let _ = self.request_open_project(Some(chosen));
+            } else {
+                self.set_status_info("Open project cancelled.");
+            }
+        } else {
+            let _ = self.request_open_project(Some(cleaned));
+        }
+    }
+
+    pub fn save_project_with_dialogs(&mut self, dialogs: &dyn DesktopDialogs) {
+        let cleaned = sanitize_path_input(&self.project_path_input);
+        if self.project_file_path().is_none()
+            && (cleaned.is_empty() || Path::new(&cleaned).is_dir())
+        {
+            if let Some(chosen) =
+                dialogs.pick_save_studio_project(&cleaned, &self.project_name_input)
+            {
+                self.project_path_input = chosen;
+                self.save_project_as();
+            } else {
+                self.set_status_info("Save cancelled.");
+            }
+        } else {
+            self.project_path_input = cleaned;
+            self.save_project();
+        }
+    }
+
+    pub fn save_project_as_with_dialogs(&mut self, dialogs: &dyn DesktopDialogs) {
+        let cleaned = sanitize_path_input(&self.project_path_input);
+        let same_as_current = self
+            .project_file_path()
+            .is_some_and(|cur| !cleaned.is_empty() && cur == Path::new(&cleaned));
+        if cleaned.is_empty() || Path::new(&cleaned).is_dir() || same_as_current {
+            if let Some(chosen) =
+                dialogs.pick_save_studio_project(&cleaned, &self.project_name_input)
+            {
+                self.project_path_input = chosen;
+                self.save_project_as();
+            } else {
+                self.set_status_info("Save As cancelled.");
+            }
+        } else {
+            self.project_path_input = cleaned;
+            self.save_project_as();
+        }
+    }
+
+    pub fn confirm_unsaved_save_with_dialogs(&mut self, dialogs: &dyn DesktopDialogs) -> bool {
+        let cleaned = sanitize_path_input(&self.project_path_input);
+        if self.project_file_path().is_none()
+            && (cleaned.is_empty() || Path::new(&cleaned).is_dir())
+        {
+            if let Some(chosen) =
+                dialogs.pick_save_studio_project(&cleaned, &self.project_name_input)
+            {
+                self.project_path_input = chosen;
+                self.confirm_unsaved_save()
+            } else {
+                self.set_status_info("Save cancelled; unsaved edits preserved.");
+                false
+            }
+        } else {
+            self.project_path_input = cleaned;
+            self.confirm_unsaved_save()
+        }
     }
 
     fn execute_pending_action(&mut self, action: PendingProjectAction) -> bool {
@@ -1048,6 +1130,57 @@ impl DesktopController {
                 self.refresh_snapshot("Updated export packaging settings.", false);
             }
             Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn browse_export_output_dir(&mut self, dialogs: &dyn DesktopDialogs) {
+        let initial_dir =
+            dialogs::resolve_folder_initial_dir(&self.export_output_dir_input, self.project_dir());
+        let chosen = match dialogs.pick_export_output_folder(initial_dir.as_deref()) {
+            FolderDialogResult::Selected(path) => path,
+            FolderDialogResult::Cancelled => {
+                self.set_status_info("Export folder selection cancelled.");
+                return;
+            }
+            FolderDialogResult::Error(msg) => {
+                self.diagnostics =
+                    vec![invalid_export_diagnostic("export_output_dir", msg.clone())];
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+
+        let cleaned = match dialogs::validate_selected_folder(&chosen) {
+            Ok(path) => path,
+            Err(msg) => {
+                self.diagnostics =
+                    vec![invalid_export_diagnostic("export_output_dir", msg.clone())];
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+
+        let configured = self.snapshot.summary.export_output_dir.clone();
+        let effective_path = if dialogs::paths_refer_to_same_dir(&cleaned, &configured) {
+            configured
+        } else {
+            cleaned
+        };
+
+        let previous_input = self.export_output_dir_input.clone();
+        let was_dirty = self.has_unsaved_changes;
+        self.export_output_dir_input = effective_path.clone();
+        self.apply_export_settings();
+
+        if self.status_is_error {
+            self.export_output_dir_input = previous_input;
+            self.has_unsaved_changes = was_dirty;
+        } else if !was_dirty && !self.has_unsaved_changes {
+            self.set_status_info(format!(
+                "Export destination unchanged ('{effective_path}')."
+            ));
+        } else {
+            self.set_status_info(format!("Selected export destination '{effective_path}'."));
         }
     }
 
@@ -2644,6 +2777,288 @@ mod tests {
                 .actions
                 .is_empty()
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    struct MockDialogs {
+        open_project_result: RefCell<Option<String>>,
+        save_project_result: RefCell<Option<String>>,
+        folder_result: RefCell<FolderDialogResult>,
+        last_folder_initial_dir: RefCell<Option<PathBuf>>,
+        open_calls: std::cell::Cell<usize>,
+        save_calls: std::cell::Cell<usize>,
+        folder_calls: std::cell::Cell<usize>,
+    }
+
+    impl MockDialogs {
+        fn new() -> Self {
+            Self {
+                open_project_result: RefCell::new(None),
+                save_project_result: RefCell::new(None),
+                folder_result: RefCell::new(FolderDialogResult::Cancelled),
+                last_folder_initial_dir: RefCell::new(None),
+                open_calls: std::cell::Cell::new(0),
+                save_calls: std::cell::Cell::new(0),
+                folder_calls: std::cell::Cell::new(0),
+            }
+        }
+    }
+
+    impl DesktopDialogs for MockDialogs {
+        fn pick_open_studio_project(&self, _initial_path: &str) -> Option<String> {
+            self.open_calls.update(|v| v + 1);
+            self.open_project_result.borrow().clone()
+        }
+
+        fn pick_save_studio_project(
+            &self,
+            _initial_path: &str,
+            _default_project_name: &str,
+        ) -> Option<String> {
+            self.save_calls.update(|v| v + 1);
+            self.save_project_result.borrow().clone()
+        }
+
+        fn pick_export_output_folder(&self, initial_dir: Option<&Path>) -> FolderDialogResult {
+            self.folder_calls.update(|v| v + 1);
+            *self.last_folder_initial_dir.borrow_mut() = initial_dir.map(Path::to_path_buf);
+            self.folder_result.borrow().clone()
+        }
+    }
+
+    use std::cell::RefCell;
+
+    #[test]
+    fn desktop_controller_browse_export_output_dir_applies_selected_dir_and_initial_fallback() {
+        let root = temp_dir("browse-export-select");
+        let out_a = root.join("dist_a");
+        let out_b = root.join("dist_b");
+        fs::create_dir_all(&out_a).unwrap();
+        fs::create_dir_all(&out_b).unwrap();
+
+        let proj_path = root.join("project.studio.json");
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+
+        let dialogs = MockDialogs::new();
+        *dialogs.folder_result.borrow_mut() =
+            FolderDialogResult::Selected(out_a.to_string_lossy().into_owned());
+        ctrl.browse_export_output_dir(&dialogs);
+
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.has_unsaved_changes);
+        assert_eq!(dialogs.folder_calls.get(), 1);
+        // Default "export_out" is absent, so chooser initializes from project_dir.
+        assert_eq!(
+            *dialogs.last_folder_initial_dir.borrow(),
+            Some(root.clone())
+        );
+        assert_eq!(ctrl.export_output_dir_input, out_a.to_string_lossy());
+        assert_eq!(
+            ctrl.snapshot.summary.export_output_dir,
+            out_a.to_string_lossy()
+        );
+
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Next browse uses the currently configured usable out_a as initial_dir.
+        *dialogs.folder_result.borrow_mut() =
+            FolderDialogResult::Selected(out_b.to_string_lossy().into_owned());
+        ctrl.browse_export_output_dir(&dialogs);
+
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.has_unsaved_changes);
+        assert_eq!(*dialogs.last_folder_initial_dir.borrow(), Some(out_a));
+        assert_eq!(ctrl.export_output_dir_input, out_b.to_string_lossy());
+        assert_eq!(
+            ctrl.snapshot.summary.export_output_dir,
+            out_b.to_string_lossy()
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_browse_export_output_dir_cancel_preserves_state_and_dirty_flag() {
+        let root = temp_dir("browse-export-cancel");
+        let out_a = root.join("dist_a");
+        fs::create_dir_all(&out_a).unwrap();
+        let proj_path = root.join("project.studio.json");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.export_output_dir_input = out_a.to_string_lossy().into_owned();
+        ctrl.apply_export_settings();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.has_unsaved_changes);
+
+        let dialogs = MockDialogs::new();
+        *dialogs.folder_result.borrow_mut() = FolderDialogResult::Cancelled;
+        ctrl.browse_export_output_dir(&dialogs);
+
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.export_output_dir_input, out_a.to_string_lossy());
+        assert_eq!(
+            ctrl.snapshot.summary.export_output_dir,
+            out_a.to_string_lossy()
+        );
+
+        // Also preserve pre-existing dirty state on cancellation.
+        ctrl.project_name_input = "Dirty Project".to_string();
+        ctrl.apply_metadata();
+        assert!(ctrl.has_unsaved_changes);
+        ctrl.browse_export_output_dir(&dialogs);
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.export_output_dir_input, out_a.to_string_lossy());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_browse_export_output_dir_errors_leave_prior_setting_unchanged() {
+        let root = temp_dir("browse-export-error");
+        let out_a = root.join("dist_a");
+        fs::create_dir_all(&out_a).unwrap();
+        let not_a_dir = root.join("existing_file.txt");
+        fs::write(&not_a_dir, b"not a directory").unwrap();
+        let proj_path = root.join("project.studio.json");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.export_output_dir_input = out_a.to_string_lossy().into_owned();
+        ctrl.apply_export_settings();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.has_unsaved_changes);
+
+        let dialogs = MockDialogs::new();
+        let bad_cases = vec![
+            FolderDialogResult::Error("Native Linux folder dialog failed: no display".to_string()),
+            FolderDialogResult::Selected(String::new()),
+            FolderDialogResult::Selected("bad\nfolder".to_string()),
+            FolderDialogResult::Selected(not_a_dir.to_string_lossy().into_owned()),
+            FolderDialogResult::Selected(root.join("missing_dir").to_string_lossy().into_owned()),
+        ];
+
+        for bad in bad_cases {
+            *dialogs.folder_result.borrow_mut() = bad;
+            ctrl.browse_export_output_dir(&dialogs);
+            assert!(ctrl.status_is_error);
+            assert!(!ctrl.has_unsaved_changes);
+            assert!(
+                ctrl.diagnostics
+                    .iter()
+                    .any(|d| d.field_path == "export_output_dir")
+            );
+            assert_eq!(ctrl.export_output_dir_input, out_a.to_string_lossy());
+            assert_eq!(
+                ctrl.snapshot.summary.export_output_dir,
+                out_a.to_string_lossy()
+            );
+        }
+
+        // Downstream apply_export_settings validation errors also roll back export_output_dir_input cleanly.
+        let out_b = root.join("dist_b");
+        fs::create_dir_all(&out_b).unwrap();
+        ctrl.ram_quota_mb_input = "not-a-number".to_string();
+        *dialogs.folder_result.borrow_mut() =
+            FolderDialogResult::Selected(out_b.to_string_lossy().into_owned());
+        ctrl.browse_export_output_dir(&dialogs);
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.export_output_dir_input, out_a.to_string_lossy());
+        assert_eq!(
+            ctrl.snapshot.summary.export_output_dir,
+            out_a.to_string_lossy()
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_browse_export_output_dir_same_dir_does_not_mark_dirty() {
+        let root = temp_dir("browse-export-same");
+        let out_a = root.join("dist_a");
+        fs::create_dir_all(&out_a).unwrap();
+        let proj_path = root.join("project.studio.json");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.export_output_dir_input = out_a.to_string_lossy().into_owned();
+        ctrl.apply_export_settings();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.has_unsaved_changes);
+
+        let dialogs = MockDialogs::new();
+        *dialogs.folder_result.borrow_mut() =
+            FolderDialogResult::Selected(out_a.to_string_lossy().into_owned());
+        ctrl.browse_export_output_dir(&dialogs);
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.export_output_dir_input, out_a.to_string_lossy());
+
+        // Trailing separator variant of the same directory also stays clean.
+        *dialogs.folder_result.borrow_mut() =
+            FolderDialogResult::Selected(format!("{}/", out_a.display()));
+        ctrl.browse_export_output_dir(&dialogs);
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.export_output_dir_input, out_a.to_string_lossy());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_existing_open_and_save_dialog_routing_remains_intact() {
+        let root = temp_dir("open-save-routing");
+        let proj_a = root.join("alpha.studio.json");
+        let proj_b = root.join("beta.studio.json");
+
+        let dialogs = MockDialogs::new();
+
+        // Save when project has no active path opens the Save file picker.
+        let mut saver = DesktopController::new();
+        saver.project_name_input = "Alpha Project".to_string();
+        saver.apply_metadata();
+        saver.save_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.save_calls.get(), 1);
+        assert!(!saver.status_is_error);
+        assert!(saver.status_banner.contains("Save cancelled"));
+        assert!(saver.has_unsaved_changes);
+
+        *dialogs.save_project_result.borrow_mut() = Some(proj_a.to_string_lossy().into_owned());
+        saver.save_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.save_calls.get(), 2);
+        assert!(!saver.status_is_error);
+        assert!(!saver.has_unsaved_changes);
+        assert!(proj_a.is_file());
+
+        // Save As with same path prompts Save file picker and writes proj_b.
+        *dialogs.save_project_result.borrow_mut() = Some(proj_b.to_string_lossy().into_owned());
+        saver.save_project_as_with_dialogs(&dialogs);
+        assert_eq!(dialogs.save_calls.get(), 3);
+        assert!(!saver.status_is_error);
+        assert!(proj_b.is_file());
+
+        // Browse Open Project prompts Open file picker and opens the chosen project.
+        let mut opener = DesktopController::new();
+        opener.browse_open_project(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), 1);
+        assert!(!opener.status_is_error);
+        assert!(opener.status_banner.contains("Open project cancelled"));
+
+        *dialogs.open_project_result.borrow_mut() = Some(proj_a.to_string_lossy().into_owned());
+        opener.browse_open_project(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), 2);
+        assert!(!opener.status_is_error);
+        assert_eq!(opener.snapshot.summary.project_name, "Alpha Project");
+        assert_eq!(opener.project_path_input, proj_a.to_string_lossy());
 
         let _ = fs::remove_dir_all(&root);
     }
