@@ -61,6 +61,7 @@ pub enum DiagnosticCode {
     MissingSnapshotBusGain,
     InvalidSnapshotBusGain,
     InvalidEventActionOption,
+    UnsupportedMultiActionEventEdit,
     InvalidExportSetting,
     LargeAssetWarning,
     RamQuotaBreach,

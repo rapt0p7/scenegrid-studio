@@ -835,10 +835,61 @@ impl StudioCore {
         Ok(())
     }
 
-    /// Adds or replaces a `play`/`stop` action on a Milestone 1 event.
+    /// Removes one bus-gain override from an existing snapshot without deleting the snapshot.
+    ///
+    /// Returns [`OperationError::EntityNotFound`] if the snapshot does not exist or does not
+    /// contain an override for `bus_id`.
+    pub fn remove_snapshot_bus_gain(
+        &mut self,
+        snapshot_id: &str,
+        bus_id: &str,
+    ) -> Result<(), OperationError> {
+        let snapshot_id = snapshot_id.trim();
+        ensure_non_empty_id(EntityType::Snapshot, snapshot_id)?;
+        let bus_id = bus_id.trim();
+        ensure_non_empty_id(EntityType::Bus, bus_id)?;
+
+        let project = self.project_mut()?;
+        let snap = project.snapshots.get_mut(snapshot_id).ok_or_else(|| {
+            OperationError::EntityNotFound {
+                entity_type: EntityType::Snapshot,
+                id: snapshot_id.to_string(),
+            }
+        })?;
+        if snap.buses.remove(bus_id).is_none() {
+            return Err(OperationError::EntityNotFound {
+                entity_type: EntityType::Bus,
+                id: bus_id.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Adds or replaces a `play`/`stop` action on a Milestone 1 event with zero or one existing actions.
+    ///
+    /// Rejects editing existing events that contain multiple actions so the single-action editor cannot
+    /// silently discard additional actions.
     pub fn upsert_event_action(&mut self, input: EventActionInput) -> Result<(), OperationError> {
         let event_id = input.event_id.trim().to_string();
         ensure_non_empty_id(EntityType::Event, &event_id)?;
+
+        if let Some(existing) = self.project_ref()?.events.get(&event_id)
+            && existing.actions.len() > 1
+        {
+            let mut report = ValidationReport::default();
+            report.push_error(
+                DiagnosticCode::UnsupportedMultiActionEventEdit,
+                EntityType::Event,
+                &event_id,
+                format!("events.{event_id}.actions"),
+                format!(
+                    "Event '{event_id}' has {} actions and cannot be safely edited through the single-action event editor; existing actions were preserved unchanged.",
+                    existing.actions.len()
+                ),
+            );
+            return Err(OperationError::ValidationFailed(report));
+        }
+
         let target = input.target.trim().to_string();
         ensure_non_empty_id(EntityType::Sound, &target)?;
 

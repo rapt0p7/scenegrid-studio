@@ -634,6 +634,10 @@ export component MainWindow inherits Window {
                                 text: "Save Snapshot Gain";
                                 clicked => { AppActions.save-snapshot-gain(); }
                             }
+                            Button {
+                                text: "Remove Bus Override";
+                                clicked => { AppActions.remove-snapshot-bus-gain(AppState.snap-form-id, AppState.snap-form-bus-id); }
+                            }
                         }
 
                         for row in AppState.snapshots : Rectangle {

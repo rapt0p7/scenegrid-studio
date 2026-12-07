@@ -46,7 +46,7 @@ On Windows, the compiled debug executable is written to `target\debug\scenegrid-
    - Click **Save Leaf Sound**.
 5. **Add Snapshots and Events (Snapshots / Events tabs):**
    - Add snapshot bus gain overrides (e.g., `pause` reducing `sfx` gain to `0.35`).
-   - Add event actions (`play` targeting a sound ID or `stop` targeting a sound or bus ID with optional `allowTail` and `fadeOut`).
+   - Add event actions (`play` or `stop` targeting a sound ID, with optional `allowTail` and `fadeOut` on `stop`).
 
 ## 4. WAV Format Rules & Single-Dot Stems
 

@@ -115,19 +115,22 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         .iter()
         .map(|s| SnapshotRow {
             id: s.id.clone().into(),
-            buses_summary: s
-                .bus_gains
-                .iter()
-                .map(|(b, g)| {
-                    format!(
-                        "{b}={}",
-                        g.map(|v| v.to_string())
-                            .unwrap_or_else(|| "<missing>".to_string())
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-                .into(),
+            buses_summary: if s.bus_gains.is_empty() {
+                "none".into()
+            } else {
+                s.bus_gains
+                    .iter()
+                    .map(|(b, g)| {
+                        format!(
+                            "{b}={}",
+                            g.map(|v| v.to_string())
+                                .unwrap_or_else(|| "<missing>".to_string())
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+                    .into()
+            },
         })
         .collect();
     state.set_snapshot_count(snap_rows.len() as i32);
@@ -544,6 +547,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         on_save_snapshot_gain,
         |c: &mut DesktopController| c.save_snapshot_gain()
     );
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_remove_snapshot_bus_gain(
+            move |snapshot_id: SharedString, bus_id: SharedString| {
+                if let Some(ui) = ui_weak.upgrade() {
+                    let mut c = ctrl_ref.borrow_mut();
+                    pull_forms_from_ui(&ui, &mut c);
+                    c.remove_snapshot_bus_gain(snapshot_id.as_str(), bus_id.as_str());
+                    sync_state_to_ui(&ui, &c);
+                }
+            },
+        );
+    }
     bind_arg_action!(
         actions,
         ui,

@@ -621,7 +621,44 @@ impl DesktopController {
             if let Some((bus_id, gain)) = snap.bus_gains.first() {
                 self.snapshot_form.bus_id = bus_id.clone();
                 self.snapshot_form.gain = gain.map_or_default(|g| g.to_string());
+            } else {
+                self.snapshot_form.bus_id.clear();
             }
+        }
+    }
+
+    pub fn remove_snapshot_bus_gain(&mut self, snapshot_id: &str, bus_id: &str) {
+        let snapshot_id = snapshot_id.trim();
+        let bus_id = bus_id.trim();
+        if snapshot_id.is_empty() || bus_id.is_empty() {
+            self.set_error_banner(
+                "Enter both Snapshot ID and Bus ID before removing a snapshot bus override.",
+            );
+            return;
+        }
+        match self.core.remove_snapshot_bus_gain(snapshot_id, bus_id) {
+            Ok(()) => {
+                self.finish_mutation(format!(
+                    "Removed bus override '{bus_id}' from snapshot '{snapshot_id}'."
+                ));
+                if self.snapshot_form.id.trim() == snapshot_id
+                    && self.snapshot_form.bus_id.trim() == bus_id
+                {
+                    if let Some((next_bus, next_gain)) = self
+                        .snapshot
+                        .snapshots
+                        .iter()
+                        .find(|s| s.id == snapshot_id)
+                        .and_then(|s| s.bus_gains.first())
+                    {
+                        self.snapshot_form.bus_id = next_bus.clone();
+                        self.snapshot_form.gain = next_gain.map_or_default(|g| g.to_string());
+                    } else {
+                        self.snapshot_form.bus_id.clear();
+                    }
+                }
+            }
+            Err(err) => self.handle_operation_error(err),
         }
     }
 
@@ -1567,6 +1604,188 @@ mod tests {
             "expected clean diagnostics after fixing WAV, got {:?}",
             ctrl.diagnostics
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_rejects_multi_action_event_edit_and_preserves_actions() {
+        let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../studio-core/tests/fixtures/multi-bus-basic/project.studio.json");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = fixture_path.to_string_lossy().into_owned();
+        ctrl.open_project();
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+
+        let original_events = ctrl.snapshot.events.clone();
+        let ui_click = original_events
+            .iter()
+            .find(|evt| evt.id == "ui_click")
+            .expect("multi-bus-basic fixture defines ui_click event");
+        assert_eq!(ui_click.actions.len(), 2);
+
+        ctrl.event_form = EventFormState {
+            id: "ui_click".to_string(),
+            action_index: 0,
+            target: "ambient_loop".to_string(),
+            allow_tail: false,
+            fade_out: String::new(),
+        };
+        ctrl.save_event_action();
+
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert!(ctrl.diagnostics.iter().any(|d| {
+            d.code == "unsupported_multi_action_event_edit"
+                && d.entity_type == "event"
+                && d.entity_id == "ui_click"
+                && d.field_path == "events.ui_click.actions"
+                && d.message.contains("single-action")
+        }));
+        assert_eq!(ctrl.snapshot.events, original_events);
+
+        // Creating and editing a single-action event still succeeds without affecting ui_click.
+        ctrl.event_form = EventFormState {
+            id: "play_click_only".to_string(),
+            action_index: 0,
+            target: "click_sfx".to_string(),
+            allow_tail: false,
+            fade_out: String::new(),
+        };
+        ctrl.save_event_action();
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.has_unsaved_changes);
+        assert_eq!(
+            ctrl.snapshot
+                .events
+                .iter()
+                .find(|evt| evt.id == "ui_click")
+                .unwrap(),
+            ui_click
+        );
+        assert_eq!(
+            ctrl.snapshot
+                .events
+                .iter()
+                .find(|evt| evt.id == "play_click_only")
+                .unwrap()
+                .actions
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn desktop_controller_removes_snapshot_bus_override_refreshes_diagnostics_and_guards_errors() {
+        let root = temp_dir("snap-override-remove");
+        let wav_path = root.join("raw-assets/ping.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_raw_wav(1, 1, 48_000, 16, 4_800)).unwrap();
+
+        let proj_path = root.join("snap_override.studio.json");
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+
+        for bus_id in ["master", "sfx"] {
+            ctrl.bus_form = BusFormState {
+                id: bus_id.to_string(),
+                gain: "1.0".to_string(),
+                send_target: String::new(),
+                send_gain: String::new(),
+            };
+            ctrl.save_bus();
+        }
+        ctrl.sound_form = SoundFormState {
+            id: "ping".to_string(),
+            bus_id: "master".to_string(),
+            source_path: "raw-assets/ping.wav".to_string(),
+            stem: String::new(),
+            bank_id: "core".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+
+        // Snapshot with master, sfx, and an unknown bus override (triggers unknown_bus_reference).
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "quiet".to_string(),
+            bus_id: "master".to_string(),
+            gain: "0.5".to_string(),
+        };
+        ctrl.save_snapshot_gain();
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "quiet".to_string(),
+            bus_id: "sfx".to_string(),
+            gain: "0.25".to_string(),
+        };
+        ctrl.save_snapshot_gain();
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "quiet".to_string(),
+            bus_id: "ghost_bus".to_string(),
+            gain: "0.1".to_string(),
+        };
+        ctrl.save_snapshot_gain();
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.code == "unknown_bus_reference" && d.entity_id == "quiet")
+        );
+
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+
+        let before_err_snapshots = ctrl.snapshot.snapshots.clone();
+
+        // Validation guards: empty inputs, missing snapshot, and missing override fail cleanly without mutating or dirtying.
+        ctrl.remove_snapshot_bus_gain("quiet", "");
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.snapshot.snapshots, before_err_snapshots);
+
+        ctrl.remove_snapshot_bus_gain("missing_snap", "master");
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.snapshot.snapshots, before_err_snapshots);
+
+        ctrl.remove_snapshot_bus_gain("quiet", "unconfigured_bus");
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.snapshot.snapshots, before_err_snapshots);
+
+        // Removing the bad override clears the unknown_bus_reference diagnostic and marks dirty.
+        ctrl.select_snapshot("quiet");
+        assert_eq!(ctrl.snapshot_form.bus_id, "ghost_bus");
+        ctrl.remove_snapshot_bus_gain("quiet", "ghost_bus");
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.has_unsaved_changes);
+        assert!(
+            !ctrl
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "unknown_bus_reference")
+        );
+        assert_eq!(ctrl.snapshot_form.bus_id, "master");
+        assert_eq!(
+            ctrl.snapshot.snapshots[0].bus_gains,
+            vec![
+                ("master".to_string(), Some(0.5)),
+                ("sfx".to_string(), Some(0.25)),
+            ]
+        );
+        assert_eq!(ctrl.snapshot.buses.len(), 2);
+
+        // Removing remaining overrides leaves the snapshot present with an empty override list.
+        ctrl.remove_snapshot_bus_gain("quiet", "master");
+        assert_eq!(
+            ctrl.snapshot.snapshots[0].bus_gains,
+            vec![("sfx".to_string(), Some(0.25))]
+        );
+        ctrl.remove_snapshot_bus_gain("quiet", "sfx");
+        assert_eq!(ctrl.snapshot.snapshots.len(), 1);
+        assert!(ctrl.snapshot.snapshots[0].bus_gains.is_empty());
+        assert!(ctrl.snapshot_form.bus_id.is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }

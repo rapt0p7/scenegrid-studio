@@ -311,3 +311,178 @@ fn quoted_directory_and_missing_project_paths_return_clear_errors_or_normalize_c
     };
     assert!(missing_err.contains("missing.studio.json"));
 }
+
+#[test]
+fn upsert_event_action_rejects_multi_action_event_and_preserves_actions() {
+    use studio_core::scenegrid::model::{EventAction, EventConfig, StopOptions};
+    use studio_core::scenegrid::validation::{DiagnosticCode, EntityType};
+
+    let fixture_json = include_str!("fixtures/multi-bus-basic/project.studio.json");
+    let mut core = StudioCore::new();
+    core.open_project_from_str(fixture_json).unwrap();
+
+    let original_event = core.project().unwrap().events["ui_click"].clone();
+    assert_eq!(original_event.actions.len(), 2);
+
+    // Editing a multi-action event through the single-action operation must reject before mutating.
+    let err = core
+        .upsert_event_action(EventActionInput {
+            event_id: " ui_click ".to_string(),
+            action_type: "play".to_string(),
+            target: "ambient_loop".to_string(),
+            allow_tail: false,
+            fade_out: None,
+        })
+        .unwrap_err();
+
+    let OperationError::ValidationFailed(report) = err else {
+        panic!("expected ValidationFailed for multi-action event edit, got {err:?}");
+    };
+    assert_eq!(report.diagnostics.len(), 1);
+    let diag = &report.diagnostics[0];
+    assert_eq!(diag.code, DiagnosticCode::UnsupportedMultiActionEventEdit);
+    assert_eq!(diag.entity_type, EntityType::Event);
+    assert_eq!(diag.entity_id, "ui_click");
+    assert_eq!(diag.field_path, "events.ui_click.actions");
+    assert!(diag.message.contains("2 actions"));
+    assert!(diag.message.contains("single-action"));
+
+    assert_eq!(core.project().unwrap().events["ui_click"], original_event);
+
+    // Creating a new single-action event still works.
+    core.upsert_event_action(EventActionInput {
+        event_id: "start_music".to_string(),
+        action_type: "play".to_string(),
+        target: "ambient_loop".to_string(),
+        allow_tail: false,
+        fade_out: None,
+    })
+    .unwrap();
+    assert_eq!(
+        core.project().unwrap().events["start_music"].actions,
+        vec![EventAction::Play {
+            target: "ambient_loop".to_string()
+        }]
+    );
+
+    // Updating an existing single-action event still works.
+    core.upsert_event_action(EventActionInput {
+        event_id: "start_music".to_string(),
+        action_type: "stop".to_string(),
+        target: "ambient_loop".to_string(),
+        allow_tail: true,
+        fade_out: Some(150.0),
+    })
+    .unwrap();
+    assert_eq!(
+        core.project().unwrap().events["start_music"].actions,
+        vec![EventAction::Stop {
+            target: "ambient_loop".to_string(),
+            options: Some(StopOptions {
+                allow_tail: Some(true),
+                fade_out: Some(150.0),
+            }),
+        }]
+    );
+
+    // Updating an existing 0-action event also still works.
+    core.add_event("empty_evt", EventConfig::default()).unwrap();
+    core.upsert_event_action(EventActionInput {
+        event_id: "empty_evt".to_string(),
+        action_type: "play".to_string(),
+        target: "click_sfx".to_string(),
+        allow_tail: false,
+        fade_out: None,
+    })
+    .unwrap();
+    assert_eq!(core.project().unwrap().events["empty_evt"].actions.len(), 1);
+    assert_eq!(core.project().unwrap().events["ui_click"], original_event);
+}
+
+#[test]
+fn remove_snapshot_bus_gain_preserves_snapshot_other_overrides_and_rejects_missing() {
+    use studio_core::scenegrid::model::SnapshotBusConfig;
+    use studio_core::scenegrid::validation::EntityType;
+
+    let tmp = TempDir::new("snap-bus-remove");
+    let proj_file = tmp.path().join("snap_remove.studio.json");
+
+    let fixture_json = include_str!("fixtures/multi-bus-basic/project.studio.json");
+    let mut core = StudioCore::new();
+    core.open_project_from_str(fixture_json).unwrap();
+    core.upsert_snapshot_bus_gain(SnapshotBusGainInput {
+        snapshot_id: "combat".to_string(),
+        bus_id: "sfx".to_string(),
+        gain: 0.75,
+    })
+    .unwrap();
+
+    // Missing snapshot is rejected without creating snapshots or altering existing ones.
+    let before_missing_snap = core.project().unwrap().clone();
+    let err = core
+        .remove_snapshot_bus_gain("nonexistent_snap", "master")
+        .unwrap_err();
+    assert_eq!(
+        err,
+        OperationError::EntityNotFound {
+            entity_type: EntityType::Snapshot,
+            id: "nonexistent_snap".to_string(),
+        }
+    );
+    assert_eq!(core.project().unwrap(), &before_missing_snap);
+
+    // Missing override in an existing snapshot returns EntityNotFound(Bus) without side effects.
+    let err = core
+        .remove_snapshot_bus_gain("combat", "master")
+        .unwrap_err();
+    assert_eq!(
+        err,
+        OperationError::EntityNotFound {
+            entity_type: EntityType::Bus,
+            id: "master".to_string(),
+        }
+    );
+    assert_eq!(core.project().unwrap(), &before_missing_snap);
+
+    // Removing one override preserves the snapshot, its other override, other snapshots, and buses.
+    core.remove_snapshot_bus_gain(" quiet ", " sfx ").unwrap();
+    let proj = core.project().unwrap();
+    assert_eq!(
+        proj.snapshots["quiet"].buses.get("master"),
+        Some(&SnapshotBusConfig::new(0.5))
+    );
+    assert!(!proj.snapshots["quiet"].buses.contains_key("sfx"));
+    assert_eq!(
+        proj.snapshots["combat"].buses.get("sfx"),
+        Some(&SnapshotBusConfig::new(0.75))
+    );
+    assert!(proj.buses.contains_key("sfx"));
+    assert!(proj.buses.contains_key("master"));
+
+    // Save/reopen & export_project continue to succeed after removing one override.
+    core.save_project_file(&proj_file).unwrap();
+    let mut reopened = StudioCore::new();
+    reopened.open_project_file(&proj_file).unwrap();
+    assert_eq!(
+        reopened.project().unwrap().snapshots["quiet"].buses.len(),
+        1
+    );
+    let bundle = reopened.export_project().unwrap();
+    let cfg: Value = serde_json::from_str(&bundle.files["scenegrid.config.json"]).unwrap();
+    assert_eq!(cfg["snapshots"]["quiet"]["buses"]["master"]["gain"], 0.5);
+    assert!(cfg["snapshots"]["quiet"]["buses"].get("sfx").is_none());
+
+    // Removing the last override preserves the snapshot with an empty buses map and still exports cleanly.
+    reopened
+        .remove_snapshot_bus_gain("quiet", "master")
+        .unwrap();
+    let quiet_after = &reopened.project().unwrap().snapshots["quiet"];
+    assert!(quiet_after.buses.is_empty());
+    let bundle_empty = reopened.export_project().unwrap();
+    let cfg_empty: Value =
+        serde_json::from_str(&bundle_empty.files["scenegrid.config.json"]).unwrap();
+    assert_eq!(
+        cfg_empty["snapshots"]["quiet"]["buses"],
+        serde_json::json!({})
+    );
+}
