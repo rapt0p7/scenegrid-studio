@@ -379,7 +379,8 @@ impl DesktopController {
 
     pub fn apply_metadata(&mut self) {
         let target_commit = optional_trimmed(&self.target_console_commit_input);
-        let source_wav_dir = optional_trimmed(&self.source_wav_dir_input);
+        let cleaned_source_wav_dir = sanitize_path_input(&self.source_wav_dir_input);
+        let source_wav_dir = optional_trimmed(&cleaned_source_wav_dir);
         let export_output_dir = optional_trimmed(&self.export_output_dir_input);
         let changed = self.project_name_input.trim() != self.snapshot.summary.project_name
             || self.target_console_version_input.trim()
@@ -394,11 +395,12 @@ impl DesktopController {
             project_name: self.project_name_input.clone(),
             target_console_version: self.target_console_version_input.clone(),
             target_console_commit: target_commit,
-            source_wav_dir,
+            source_wav_dir: source_wav_dir.clone(),
             export_output_dir,
         };
         match self.core.update_project_metadata(update) {
             Ok(()) => {
+                self.source_wav_dir_input = source_wav_dir.unwrap_or_default();
                 if changed {
                     self.has_unsaved_changes = true;
                 }
@@ -2131,6 +2133,97 @@ mod tests {
         assert!(reopened.ram_quota_mb_input.is_empty());
         assert!(reopened.global_voice_limit_input.is_empty());
         assert!(reopened.seed_input.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_source_wav_dir_init_update_validation_dirty_state_and_round_trip() {
+        let root = temp_dir("source-wav-dir");
+        let wav_path = root.join("raw/ping.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 48_000)).unwrap();
+
+        let proj_path = root.join("source_dir.studio.json");
+
+        // Fresh project initializes source_wav_dir_input to empty.
+        let mut ctrl = DesktopController::new();
+        assert!(ctrl.source_wav_dir_input.is_empty());
+        assert!(ctrl.snapshot.summary.source_wav_dir.is_empty());
+
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Valid relative path update normalizes quotes/whitespace, stays relative, and marks dirty.
+        ctrl.source_wav_dir_input = "  \"raw/sub\"  ".to_string();
+        ctrl.apply_metadata();
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.source_wav_dir_input, "raw/sub");
+        assert_eq!(ctrl.snapshot.summary.source_wav_dir, "raw/sub");
+
+        // Saving clears dirty state; re-applying identical value keeps dirty false.
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+        ctrl.source_wav_dir_input = " raw/sub ".to_string();
+        ctrl.apply_metadata();
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.source_wav_dir_input, "raw/sub");
+
+        // Invalid updates (existing file path, control char, empty project name) fail cleanly without mutating or dirtying.
+        ctrl.source_wav_dir_input = "raw/ping.wav".to_string();
+        ctrl.apply_metadata();
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.status_banner.contains("points to a file"));
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.snapshot.summary.source_wav_dir, "raw/sub");
+
+        ctrl.source_wav_dir_input = "raw\nwavs".to_string();
+        ctrl.apply_metadata();
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.status_banner.contains("control characters"));
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.snapshot.summary.source_wav_dir, "raw/sub");
+
+        ctrl.project_name_input = "   ".to_string();
+        ctrl.source_wav_dir_input = "other_raw".to_string();
+        ctrl.apply_metadata();
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.snapshot.summary.source_wav_dir, "raw/sub");
+
+        // Save/open round-trip initializes controller UI state from persisted project value.
+        let mut reopened = DesktopController::new();
+        reopened.project_path_input = proj_path.to_string_lossy().into_owned();
+        reopened.open_project();
+        assert!(!reopened.status_is_error);
+        assert_eq!(reopened.source_wav_dir_input, "raw/sub");
+        assert_eq!(reopened.snapshot.summary.source_wav_dir, "raw/sub");
+
+        // Existing fixture with source_wav_dir also populates controller UI state on open.
+        let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../studio-core/tests/fixtures/multi-bus-basic/project.studio.json");
+        let mut fixture_ctrl = DesktopController::new();
+        fixture_ctrl.project_path_input = fixture_path.to_string_lossy().into_owned();
+        fixture_ctrl.open_project();
+        assert!(!fixture_ctrl.status_is_error);
+        assert_eq!(fixture_ctrl.source_wav_dir_input, "raw-assets");
+        assert_eq!(fixture_ctrl.snapshot.summary.source_wav_dir, "raw-assets");
+
+        // Clearing back to empty marks dirty and clears persisted value; new_project resets UI state.
+        reopened.source_wav_dir_input = "   ".to_string();
+        reopened.apply_metadata();
+        assert!(!reopened.status_is_error);
+        assert!(reopened.has_unsaved_changes);
+        assert!(reopened.source_wav_dir_input.is_empty());
+        assert!(reopened.snapshot.summary.source_wav_dir.is_empty());
+
+        reopened.request_new_project();
+        let _ = reopened.confirm_unsaved_discard();
+        assert!(reopened.source_wav_dir_input.is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }

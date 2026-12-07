@@ -30,7 +30,7 @@ On Windows, the compiled debug executable is written to `target\debug\scenegrid-
 ## 3. Create, Save, and Edit a Minimal Project
 
 1. **Save the `.studio.json` project file first:**
-   - Set **Project Name** and **Target Console** version (default `0.3.0`) in the metadata strip and click **Apply Metadata**.
+   - Set **Project Name**, **Target Console** version (default `0.3.0`), and optional **Source WAV Dir** (e.g., `raw`) in the metadata strip and click **Apply Metadata**.
    - Click **Save As**, choose a project folder (for example `my-audio/dungeon.studio.json`), and save.
    - Saving `.studio.json` establishes the base directory so relative WAV paths (such as `raw/ping.wav`) remain portable across machines and reopenings.
 2. **Unsaved-changes protection:**

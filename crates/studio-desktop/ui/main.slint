@@ -203,6 +203,21 @@ export component MainWindow inherits Window {
                         placeholder-text: "Pinned commit SHA (optional)";
                         text <=> AppState.target-console-commit;
                     }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "Source WAV Dir:";
+                        color: Theme.text-secondary;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        placeholder-text: "Optional source WAV folder (e.g., raw or raw-assets)";
+                        text <=> AppState.source-wav-dir;
+                    }
                     Text {
                         text: "Fmt v\{AppState.studio-format-version}";
                         color: Theme.text-secondary;

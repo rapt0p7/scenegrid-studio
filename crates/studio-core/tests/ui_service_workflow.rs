@@ -713,3 +713,163 @@ fn runtime_export_settings_update_validate_round_trip_and_export_modes() {
     assert!(cleared_cfg.get("globalVoiceLimit").is_none());
     assert!(cleared_cfg.get("seed").is_none());
 }
+
+#[test]
+fn source_wav_dir_update_validation_round_trip_and_relative_path_preservation() {
+    let tmp = TempDir::new("source-wav-dir");
+    let proj_dir = tmp.path().join("project");
+    let raw_wav = proj_dir.join("raw/ping.wav");
+    fs::create_dir_all(raw_wav.parent().unwrap()).unwrap();
+    fs::write(&raw_wav, make_pcm_wav(1, 48_000, 16, 48_000)).unwrap();
+    let proj_file = proj_dir.join("paths.studio.json");
+
+    let mut core = StudioCore::new();
+    core.create_project("Source Dir Project");
+    core.save_project_file(&proj_file).unwrap();
+
+    // Preserves relative path verbatim after trimming/unquoting (does not convert to absolute).
+    core.update_project_metadata(ProjectMetadataUpdate {
+        project_name: "Source Dir Project".to_string(),
+        target_console_version: "0.3.0".to_string(),
+        target_console_commit: None,
+        source_wav_dir: Some("  \"raw/wavs\"  ".to_string()),
+        export_output_dir: None,
+    })
+    .unwrap();
+    assert_eq!(
+        core.project()
+            .unwrap()
+            .metadata
+            .project_paths
+            .source_wav_dir
+            .as_deref(),
+        Some("raw/wavs")
+    );
+    assert_eq!(
+        core.project_snapshot_view().unwrap().summary.source_wav_dir,
+        "raw/wavs"
+    );
+
+    // Invalid inputs reject cleanly and preserve the previous source_wav_dir value.
+    for bad in ["raw\0bad", "raw\nwavs"] {
+        std::assert_matches!(
+            core.update_project_metadata(ProjectMetadataUpdate {
+                project_name: "Source Dir Project".to_string(),
+                target_console_version: "0.3.0".to_string(),
+                target_console_commit: None,
+                source_wav_dir: Some(bad.to_string()),
+                export_output_dir: None,
+            }),
+            Err(OperationError::Io(_))
+        );
+        assert_eq!(
+            core.project()
+                .unwrap()
+                .metadata
+                .project_paths
+                .source_wav_dir
+                .as_deref(),
+            Some("raw/wavs")
+        );
+    }
+
+    for file_path in [
+        "raw/ping.wav".to_string(),
+        raw_wav.to_string_lossy().into_owned(),
+    ] {
+        let err = core
+            .update_project_metadata(ProjectMetadataUpdate {
+                project_name: "Source Dir Project".to_string(),
+                target_console_version: "0.3.0".to_string(),
+                target_console_commit: None,
+                source_wav_dir: Some(file_path),
+                export_output_dir: None,
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("points to a file"));
+        assert_eq!(
+            core.project()
+                .unwrap()
+                .metadata
+                .project_paths
+                .source_wav_dir
+                .as_deref(),
+            Some("raw/wavs")
+        );
+    }
+
+    // Save/open round-trips the relative path in .studio.json while keeping it out of runtime exports.
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "master".to_string(),
+        gain: 1.0,
+        send_target: None,
+        send_gain: None,
+    })
+    .unwrap();
+    core.upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+        id: "ping".to_string(),
+        bus_id: "master".to_string(),
+        asset_stem: None,
+        source_path: Some("raw/ping.wav".to_string()),
+        bank_id: Some("core".to_string()),
+        manifest_priority_high: false,
+        is_loop: false,
+        pitch_var: None,
+        volume_var: None,
+        random_offset: None,
+        voice_priority: None,
+        voice_virtualization: None,
+        chunk_is_looping: false,
+    })
+    .unwrap();
+    core.save_active_project().unwrap();
+
+    let saved_json: Value = serde_json::from_str(&fs::read_to_string(&proj_file).unwrap()).unwrap();
+    assert_eq!(
+        saved_json["metadata"]["project_paths"]["source_wav_dir"],
+        "raw/wavs"
+    );
+
+    let mut reopened = StudioCore::new();
+    reopened.open_project_file(&proj_file).unwrap();
+    assert_eq!(
+        reopened
+            .project_snapshot_view()
+            .unwrap()
+            .summary
+            .source_wav_dir,
+        "raw/wavs"
+    );
+
+    let export_cfg = reopened.export_project().unwrap().files["scenegrid.config.json"].clone();
+    assert!(!export_cfg.contains("source_wav_dir"));
+    assert!(!export_cfg.contains("raw/wavs"));
+
+    // Clearing source_wav_dir removes the optional field on save.
+    reopened
+        .update_project_metadata(ProjectMetadataUpdate {
+            project_name: "Source Dir Project".to_string(),
+            target_console_version: "0.3.0".to_string(),
+            target_console_commit: None,
+            source_wav_dir: Some("   ".to_string()),
+            export_output_dir: None,
+        })
+        .unwrap();
+    assert_eq!(
+        reopened
+            .project()
+            .unwrap()
+            .metadata
+            .project_paths
+            .source_wav_dir,
+        None
+    );
+    reopened.save_active_project().unwrap();
+    let cleared_json: Value =
+        serde_json::from_str(&fs::read_to_string(&proj_file).unwrap()).unwrap();
+    assert!(
+        cleared_json["metadata"]["project_paths"]
+            .get("source_wav_dir")
+            .is_none()
+    );
+}

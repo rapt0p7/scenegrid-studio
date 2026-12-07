@@ -579,12 +579,19 @@ impl StudioCore {
         &mut self,
         update: ProjectMetadataUpdate,
     ) -> Result<(), OperationError> {
+        let _ = self.project_ref()?;
         if update.project_name.trim().is_empty() {
             return Err(OperationError::InvalidIdentifier {
                 entity_type: EntityType::Project,
                 id: update.project_name,
             });
         }
+        let project_dir = self.project_dir.clone();
+        let source_wav_dir = normalize_optional_dir_setting(
+            update.source_wav_dir,
+            "source_wav_dir",
+            project_dir.as_deref(),
+        )?;
         let project = self.project_mut()?;
         project.metadata.project_name = update.project_name.trim().to_string();
         project.metadata.target_console_version = update.target_console_version.trim().to_string();
@@ -592,10 +599,7 @@ impl StudioCore {
             .target_console_commit
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        project.metadata.project_paths.source_wav_dir = update
-            .source_wav_dir
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        project.metadata.project_paths.source_wav_dir = source_wav_dir;
         project.metadata.project_paths.export_output_dir = update
             .export_output_dir
             .map(|s| s.trim().to_string())
@@ -1407,6 +1411,42 @@ impl StudioCore {
             .as_mut()
             .ok_or(OperationError::NoActiveProject)
     }
+}
+
+fn normalize_optional_dir_setting(
+    raw: Option<String>,
+    field_name: &str,
+    project_dir: Option<&Path>,
+) -> Result<Option<String>, OperationError> {
+    let Some(raw_value) = raw else {
+        return Ok(None);
+    };
+    let mut trimmed = raw_value.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed = trimmed[1..trimmed.len() - 1].trim();
+    }
+
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+
+    if trimmed.chars().any(char::is_control) {
+        return Err(OperationError::Io(format!(
+            "{field_name} contains invalid control characters"
+        )));
+    }
+
+    let resolved = export::resolve_asset_source_path(trimmed, project_dir);
+    if resolved.exists() && !resolved.is_dir() {
+        return Err(OperationError::Io(format!(
+            "{field_name} '{trimmed}' points to a file; specify a directory path"
+        )));
+    }
+
+    Ok(Some(trimmed.to_string()))
 }
 
 fn ensure_non_empty_id(entity_type: EntityType, id: &str) -> Result<(), OperationError> {
