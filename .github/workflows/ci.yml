@@ -101,8 +101,9 @@ jobs:
             libx11-xcb-dev
 
       - name: Install Rust 1.100.1 toolchain
-        uses: dtolnay/rust-toolchain@1.100.1
+        uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: 1.100.1
           components: rustfmt, clippy
 
       - name: Cache Cargo artifacts
@@ -122,6 +123,104 @@ jobs:
       - name: Build workspace
         run: cargo build --workspace --locked
 
+  compat-verify:
+    name: SceneGrid Compatibility (7dfbcb35)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout scenegrid-studio
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout pinned scenegrid-console
+        uses: actions/checkout@v7
+        with:
+          repository: rapt0p7/scenegrid-console
+          ref: 7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5
+          path: .compat-upstream
+          persist-credentials: false
+
+      - name: Assert pinned Console commit SHA
+        shell: bash
+        run: |
+          actual_sha="$(git -C .compat-upstream rev-parse HEAD)"
+          expected_sha="7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5"
+          echo "Checked out scenegrid-console SHA: ${actual_sha}"
+          if [[ "${actual_sha}" != "${expected_sha}" ]]; then
+            echo "Expected ${expected_sha}, found ${actual_sha}"
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: .compat-upstream/package-lock.json
+
+      - name: Build pinned @scene-grid/engine
+        working-directory: .compat-upstream
+        shell: bash
+        run: |
+          npm ci
+          npm run build --workspace=@scene-grid/shared
+          npm run build --workspace=@scene-grid/engine
+          test -f packages/mcp-server/generated/schema.json
+          test -f packages/engine/dist/engine.es.js
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tools/compat-verify/export-helper -> target
+
+      - name: Verify golden fixtures against pinned Console
+        run: |
+          node tools/compat-verify/verify.mjs \
+            --console-dir .compat-upstream \
+            --fail-on-warnings
+
+      - name: Generate temporary real packages via studio-core exporter
+        shell: bash
+        run: |
+          export_root="${RUNNER_TEMP}/compat-exports"
+          rm -rf "${export_root}"
+          cargo run --manifest-path tools/compat-verify/export-helper/Cargo.toml --locked --target-dir target -- "${export_root}"
+
+      - name: Verify freshly generated Combined and Split JSON packages
+        shell: bash
+        run: |
+          export_root="${RUNNER_TEMP}/compat-exports"
+          for fixture in minimal-valid multi-bus-basic; do
+            for variant in combined split; do
+              node tools/compat-verify/verify.mjs \
+                --console-dir .compat-upstream \
+                --fail-on-warnings \
+                --package-dir "${export_root}/${fixture}/${variant}"
+            done
+          done
+
+      - name: Type-check golden and generated ES / TypeScript barrels
+        shell: bash
+        run: |
+          export_root="${RUNNER_TEMP}/compat-exports"
+          tsc_bin=".compat-upstream/node_modules/.bin/tsc"
+          "${tsc_bin}" --version
+          "${tsc_bin}" \
+            --noEmit \
+            --strict \
+            --target ES2022 \
+            --module ESNext \
+            --moduleResolution bundler \
+            --resolveJsonModule \
+            --skipLibCheck \
+            crates/studio-core/tests/fixtures/minimal-valid/expected/ts-barrel/index.ts \
+            crates/studio-core/tests/fixtures/multi-bus-basic/expected/ts-barrel/index.ts \
+            "${export_root}/minimal-valid/ts-barrel/index.ts" \
+            "${export_root}/multi-bus-basic/ts-barrel/index.ts"
+
   ci:
     name: CI
     runs-on: ubuntu-latest
@@ -130,11 +229,12 @@ jobs:
       - fmt
       - check
       - msrv
+      - compat-verify
     steps:
       - name: Verify required CI jobs
         shell: bash
         run: |
-          if [[ "${{ needs.fmt.result }}" != "success" || "${{ needs.check.result }}" != "success" || "${{ needs.msrv.result }}" != "success" ]]; then
-            echo "CI failed: fmt=${{ needs.fmt.result }}, check=${{ needs.check.result }}, msrv=${{ needs.msrv.result }}"
+          if [[ "${{ needs.fmt.result }}" != "success" || "${{ needs.check.result }}" != "success" || "${{ needs.msrv.result }}" != "success" || "${{ needs.compat-verify.result }}" != "success" ]]; then
+            echo "CI failed: fmt=${{ needs.fmt.result }}, check=${{ needs.check.result }}, msrv=${{ needs.msrv.result }}, compat-verify=${{ needs.compat-verify.result }}"
             exit 1
           fi

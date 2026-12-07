@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -127,11 +128,18 @@ async function main() {
     let Ajv;
     try {
         ({ default: Ajv } = await import('ajv'));
-    } catch (error) {
-        throw new Error(
-            `Missing npm dependency 'ajv'. Run 'npm install' in tools/compat-verify first: ${error.message}`,
-            { cause: error }
-        );
+    } catch {
+        try {
+            const consoleRequire = createRequire(path.join(consoleDir, 'package.json'));
+            const ajvEntry = consoleRequire.resolve('ajv');
+            const mod = await import(pathToFileURL(ajvEntry).href);
+            Ajv = mod.default?.default ?? mod.default;
+        } catch (error) {
+            throw new Error(
+                `Missing npm dependency 'ajv'. Run 'npm ci' in --console-dir (${consoleDir}) or 'npm install --no-package-lock' in tools/compat-verify first: ${error.message}`,
+                { cause: error }
+            );
+        }
     }
 
     const ajv = new Ajv({ allErrors: true, strict: false });
