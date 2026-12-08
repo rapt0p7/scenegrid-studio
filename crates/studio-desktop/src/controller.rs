@@ -337,6 +337,7 @@ impl DesktopController {
 
     pub fn apply_save_project_dialog_result(&mut self, result: SaveFileDialogResult) {
         match result {
+            #[cfg(any(target_os = "windows", test))]
             SaveFileDialogResult::Selected(chosen) => {
                 let _ = self.save_project_as_to_path(&chosen);
             }
@@ -390,6 +391,7 @@ impl DesktopController {
 
     pub fn apply_save_project_as_dialog_result(&mut self, result: SaveFileDialogResult) {
         match result {
+            #[cfg(any(target_os = "windows", test))]
             SaveFileDialogResult::Selected(chosen) => {
                 let _ = self.save_project_as_to_path(&chosen);
             }
@@ -422,11 +424,15 @@ impl DesktopController {
         &mut self,
         result: SaveFileDialogResult,
     ) -> bool {
-        let Some(action) = self.pending_unsaved_action.clone() else {
+        if self.pending_unsaved_action.is_none() {
             return false;
-        };
+        }
         match result {
+            #[cfg(any(target_os = "windows", test))]
             SaveFileDialogResult::Selected(chosen) => {
+                let Some(action) = self.pending_unsaved_action.clone() else {
+                    return false;
+                };
                 if !self.save_project_as_to_path(&chosen)
                     || self.status_is_error
                     || self.has_unsaved_changes

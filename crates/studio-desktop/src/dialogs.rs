@@ -16,6 +16,7 @@ pub enum FolderDialogResult {
 /// Outcome of requesting a native save-file dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveFileDialogResult {
+    #[cfg(any(target_os = "windows", test))]
     Selected(String),
     Cancelled,
     Error(String),
@@ -226,6 +227,7 @@ fn absolutize_dir(path: &Path) -> PathBuf {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn resolve_save_dialog_defaults(
     initial_path: &str,
     default_project_name: &str,
@@ -1248,5 +1250,16 @@ mod tests {
         assert_eq!(name_from_dir, "My_Game__v2.studio.json");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_file_dialog_result_variants_are_constructible_and_distinct() {
+        let selected = SaveFileDialogResult::Selected("temp/game.studio.json".to_string());
+        let cancelled = SaveFileDialogResult::Cancelled;
+        let error = SaveFileDialogResult::Error("dialog launch failed".to_string());
+
+        assert_ne!(selected, cancelled);
+        assert_ne!(selected, error);
+        assert_ne!(cancelled, error);
     }
 }
