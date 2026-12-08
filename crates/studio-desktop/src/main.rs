@@ -6,11 +6,15 @@ mod dialogs;
 
 use std::cell::RefCell;
 use std::error::Error;
+use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use slint::{ModelRc, SharedString, VecModel};
 
-use controller::DesktopController;
+use controller::{DesktopController, SaveProjectDialogAction};
+use dialogs::SaveFileDialogResult;
 
 slint::include_modules!();
 
@@ -374,8 +378,146 @@ macro_rules! bind_arg_action {
     }};
 }
 
+type SaveDialogCompletion = Box<dyn FnOnce(SaveFileDialogResult)>;
+
+thread_local! {
+    static PENDING_SAVE_COMPLETION: RefCell<Option<SaveDialogCompletion>> = const { RefCell::new(None) };
+}
+
+fn run_folder_dialog_flow(
+    ui_weak: &slint::Weak<MainWindow>,
+    ctrl_ref: &Rc<RefCell<DesktopController>>,
+    dialog_open: &Arc<AtomicBool>,
+    resolve_initial_dir: fn(&DesktopController) -> Option<std::path::PathBuf>,
+    pick_folder: fn(&dyn dialogs::DesktopDialogs, Option<&Path>) -> dialogs::FolderDialogResult,
+    apply_result: fn(&mut DesktopController, dialogs::FolderDialogResult),
+) {
+    if dialog_open.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _dialog_guard = core::mem::DropGuard::new(Arc::clone(dialog_open), |flag| {
+        flag.store(false, Ordering::Release);
+    });
+    let Some(ui) = ui_weak.upgrade() else {
+        return;
+    };
+    let initial_dir = {
+        let mut c = ctrl_ref.borrow_mut();
+        pull_forms_from_ui(&ui, &mut c);
+        resolve_initial_dir(&c)
+    };
+
+    let result = pick_folder(&dialogs::SystemDialogs, initial_dir.as_deref());
+
+    if let Some(ui) = ui_weak.upgrade() {
+        let mut c = ctrl_ref.borrow_mut();
+        apply_result(&mut c, result);
+        sync_state_to_ui(&ui, &c);
+    }
+}
+
+fn run_save_dialog_flow(
+    ui_weak: &slint::Weak<MainWindow>,
+    ctrl_ref: &Rc<RefCell<DesktopController>>,
+    dialog_open: &Arc<AtomicBool>,
+    prepare: fn(&DesktopController) -> SaveProjectDialogAction,
+    save_directly: fn(&mut DesktopController, &str) -> bool,
+    apply_result: fn(&mut DesktopController, SaveFileDialogResult) -> bool,
+) -> bool {
+    if dialog_open.load(Ordering::Acquire) {
+        return false;
+    }
+    let Some(ui) = ui_weak.upgrade() else {
+        return false;
+    };
+    let (initial_path, default_project_name) = {
+        let mut c = ctrl_ref.borrow_mut();
+        pull_forms_from_ui(&ui, &mut c);
+        match prepare(&c) {
+            SaveProjectDialogAction::PromptDialog {
+                initial_path,
+                default_project_name,
+            } => (initial_path, default_project_name),
+            SaveProjectDialogAction::SaveDirectly(cleaned) => {
+                let should_hide = save_directly(&mut c, &cleaned);
+                sync_state_to_ui(&ui, &c);
+                return should_hide;
+            }
+        }
+    };
+
+    let owner_hwnd = dialogs::capture_dialog_owner_hwnd();
+    dialog_open.store(true, Ordering::Release);
+
+    let completion_ui_weak = ui_weak.clone();
+    let completion_ctrl_ref = Rc::clone(ctrl_ref);
+    let completion_dialog_open = Arc::clone(dialog_open);
+    PENDING_SAVE_COMPLETION.with_borrow_mut(|slot| {
+        *slot = Some(Box::new(move |result: SaveFileDialogResult| {
+            let _dialog_guard =
+                core::mem::DropGuard::new(Arc::clone(&completion_dialog_open), |flag| {
+                    flag.store(false, Ordering::Release);
+                });
+            let Some(ui) = completion_ui_weak.upgrade() else {
+                return;
+            };
+            let should_hide = {
+                let mut c = completion_ctrl_ref.borrow_mut();
+                let hide = apply_result(&mut c, result);
+                sync_state_to_ui(&ui, &c);
+                hide
+            };
+            if should_hide {
+                let _ = ui.hide();
+            }
+        }));
+    });
+
+    let worker_dialog_open = Arc::clone(dialog_open);
+    let worker_initial_path = initial_path.clone();
+    let worker_project_name = default_project_name.clone();
+    let spawn_res = std::thread::Builder::new()
+        .name("scenegrid-save-dialog".to_string())
+        .spawn(move || {
+            let worker_guard = core::mem::DropGuard::new(Arc::clone(&worker_dialog_open), |flag| {
+                flag.store(false, Ordering::Release);
+            });
+            let result = dialogs::pick_save_studio_project_with_owner(
+                &worker_initial_path,
+                &worker_project_name,
+                owner_hwnd,
+            );
+            let queued = slint::invoke_from_event_loop(move || {
+                if let Some(finish) = PENDING_SAVE_COMPLETION.with_borrow_mut(Option::take) {
+                    finish(result);
+                }
+            });
+            if queued.is_ok() {
+                let _ = core::mem::DropGuard::dismiss(worker_guard);
+            }
+        });
+
+    if let Err(err) = spawn_res {
+        let _ = PENDING_SAVE_COMPLETION.with_borrow_mut(Option::take);
+        dialog_open.store(false, Ordering::Release);
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut c = ctrl_ref.borrow_mut();
+            let _ = apply_result(
+                &mut c,
+                SaveFileDialogResult::Error(format!(
+                    "Failed to launch Save As dialog thread: {err}"
+                )),
+            );
+            sync_state_to_ui(&ui, &c);
+        }
+    }
+
+    false
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let ctrl = Rc::new(RefCell::new(DesktopController::new()));
+    let dialog_open = Arc::new(AtomicBool::new(false));
     let ui = MainWindow::new()?;
     sync_state_to_ui(&ui, &ctrl.borrow());
 
@@ -402,20 +544,63 @@ fn main() -> Result<(), Box<dyn Error>> {
         on_open_project,
         |c: &mut DesktopController| c.open_project_with_dialogs(&dialogs::SystemDialogs)
     );
-    bind_action!(
-        actions,
-        ui,
-        ctrl,
-        on_save_project,
-        |c: &mut DesktopController| c.save_project_with_dialogs(&dialogs::SystemDialogs)
-    );
-    bind_action!(
-        actions,
-        ui,
-        ctrl,
-        on_save_project_as,
-        |c: &mut DesktopController| c.save_project_as_with_dialogs(&dialogs::SystemDialogs)
-    );
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let dialog_open_ref = Arc::clone(&dialog_open);
+        actions.on_save_project(move || {
+            let _ = run_save_dialog_flow(
+                &ui_weak,
+                &ctrl_ref,
+                &dialog_open_ref,
+                DesktopController::prepare_save_project,
+                |c, cleaned| {
+                    c.save_project_directly(cleaned);
+                    false
+                },
+                |c, res| {
+                    c.apply_save_project_dialog_result(res);
+                    false
+                },
+            );
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let dialog_open_ref = Arc::clone(&dialog_open);
+        actions.on_save_project_as(move || {
+            let _ = run_save_dialog_flow(
+                &ui_weak,
+                &ctrl_ref,
+                &dialog_open_ref,
+                DesktopController::prepare_save_project_as,
+                |c, cleaned| {
+                    let _ = c.save_project_as_to_path(cleaned);
+                    false
+                },
+                |c, res| {
+                    c.apply_save_project_as_dialog_result(res);
+                    false
+                },
+            );
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let dialog_open_ref = Arc::clone(&dialog_open);
+        actions.on_browse_source_wav_dir(move || {
+            run_folder_dialog_flow(
+                &ui_weak,
+                &ctrl_ref,
+                &dialog_open_ref,
+                DesktopController::source_wav_folder_initial_dir,
+                |d, dir| d.pick_source_wav_folder(dir),
+                DesktopController::apply_selected_source_wav_folder,
+            );
+        });
+    }
     bind_action!(
         actions,
         ui,
@@ -710,13 +895,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     );
 
-    bind_action!(
-        actions,
-        ui,
-        ctrl,
-        on_browse_export_output_dir,
-        |c: &mut DesktopController| c.browse_export_output_dir(&dialogs::SystemDialogs)
-    );
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let dialog_open_ref = Arc::clone(&dialog_open);
+        actions.on_browse_export_output_dir(move || {
+            run_folder_dialog_flow(
+                &ui_weak,
+                &ctrl_ref,
+                &dialog_open_ref,
+                DesktopController::export_output_folder_initial_dir,
+                |d, dir| d.pick_export_output_folder(dir),
+                DesktopController::apply_selected_export_output_folder,
+            );
+        });
+    }
     bind_action!(
         actions,
         ui,
@@ -749,18 +942,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     {
         let ui_weak = ui.as_weak();
         let ctrl_ref = Rc::clone(&ctrl);
+        let dialog_open_ref = Arc::clone(&dialog_open);
         actions.on_confirm_unsaved_save(move || {
-            if let Some(ui) = ui_weak.upgrade() {
-                let should_hide = {
-                    let mut c = ctrl_ref.borrow_mut();
-                    pull_forms_from_ui(&ui, &mut c);
-                    let hide = c.confirm_unsaved_save_with_dialogs(&dialogs::SystemDialogs);
-                    sync_state_to_ui(&ui, &c);
-                    hide
-                };
-                if should_hide {
-                    let _ = ui.hide();
-                }
+            let should_hide = run_save_dialog_flow(
+                &ui_weak,
+                &ctrl_ref,
+                &dialog_open_ref,
+                DesktopController::prepare_save_project,
+                DesktopController::confirm_unsaved_save_directly,
+                DesktopController::apply_confirm_unsaved_save_dialog_result,
+            );
+            if should_hide && let Some(ui) = ui_weak.upgrade() {
+                let _ = ui.hide();
             }
         });
     }
@@ -793,7 +986,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     {
         let ui_weak = ui.as_weak();
         let ctrl_ref = Rc::clone(&ctrl);
+        let dialog_open_ref = Arc::clone(&dialog_open);
         ui.window().on_close_requested(move || {
+            if dialog_open_ref.load(Ordering::Acquire) {
+                return slint::CloseRequestResponse::KeepWindowShown;
+            }
             let mut c = ctrl_ref.borrow_mut();
             if c.request_close_window() {
                 slint::CloseRequestResponse::HideWindow

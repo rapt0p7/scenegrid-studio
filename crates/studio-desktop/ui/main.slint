@@ -219,6 +219,10 @@ export component MainWindow inherits Window {
                         placeholder-text: "Optional source WAV folder (e.g., raw or raw-assets)";
                         text <=> AppState.source-wav-dir;
                     }
+                    Button {
+                        text: "Browse...";
+                        clicked => { AppActions.browse-source-wav-dir(); }
+                    }
                     Text {
                         text: "Fmt v\{AppState.studio-format-version}";
                         color: Theme.text-secondary;

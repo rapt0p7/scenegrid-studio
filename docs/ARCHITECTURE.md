@@ -58,7 +58,7 @@ Cargo enforces dependency direction at compile time across three workspace crate
 4. **`crates/studio-desktop` (`scenegrid-studio` binary)**
    - Thin Slint `1.19` desktop shell (`build.rs`, `slint-project.json`, `ui/main.slint`, `ui/types.slint`, `src/main.rs`, `src/controller.rs`, `src/dialogs.rs`).
    - Reads state from `StudioCore` via `DesktopController` into Slint globals (`AppState`) and forwards user actions (`AppActions`) back to `StudioCore`.
-   - Provides 7 authoring/export tabs (Buses, Sounds, Banks, Snapshots, Events, Assets, Export), unsaved-changes Save/Discard/Cancel prompts, snapshot bus-override removal, ordered multi-action event authoring, live diagnostics/export previews, Windows native file dialogs (`windows-sys`), and a cross-platform `export_output_dir` folder chooser (Windows `SHBrowseForFolderW`, macOS `osascript`, Linux `zenity`/`kdialog`); a `source_wav_dir` folder picker and non-Windows file Open/Save dialogs remain deferred.
+   - Provides 7 authoring/export tabs (Buses, Sounds, Banks, Snapshots, Events, Assets, Export), unsaved-changes Save/Discard/Cancel prompts, snapshot bus-override removal, ordered multi-action event authoring, live diagnostics/export previews, Windows native Open file dialogs (`windows-sys`), Windows Save As file dialog (`IFileSaveDialog`), and cross-platform `export_output_dir` and `source_wav_dir` folder choosers (Windows `IFileOpenDialog`, macOS `osascript`, Linux `zenity`/`kdialog`); non-Windows file Open/Save dialogs remain deferred.
    - Holds no domain rules, WAV parsing, or export filesystem logic of its own.
 
 ---
@@ -82,4 +82,4 @@ The following capabilities remain outside the current Milestone 1 implementation
 - Chunked `.ogg` streaming (`IStreamManifest`) and FFmpeg codec ladders
 - Audio playback backends / live DSP preview (owned by SceneGrid Console)
 - Active MCP server transport / JSON-RPC framing
-- Undo/redo history, `source_wav_dir` folder picker, and non-Windows (Linux/macOS) file Open/Save dialogs
+- Undo/redo history and non-Windows (Linux/macOS) file Open/Save dialogs
