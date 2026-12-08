@@ -1,5 +1,5 @@
-//! Native OS file dialogs for `.studio.json` / `.wav` files (Windows) and
-//! cross-platform folder selection (Windows, Linux, macOS).
+//! Native OS file and folder dialogs for `.studio.json` / `.wav` files and
+//! directories across Windows, Linux, and macOS.
 
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 use std::ffi::OsString;
@@ -13,10 +13,17 @@ pub enum FolderDialogResult {
     Error(String),
 }
 
+/// Outcome of requesting a native open-file dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenFileDialogResult {
+    Selected(String),
+    Cancelled,
+    Error(String),
+}
+
 /// Outcome of requesting a native save-file dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveFileDialogResult {
-    #[cfg(any(target_os = "windows", test))]
     Selected(String),
     Cancelled,
     Error(String),
@@ -24,7 +31,8 @@ pub enum SaveFileDialogResult {
 
 /// Injectable dialog abstraction allowing headless controller tests without OS GUIs.
 pub trait DesktopDialogs {
-    fn pick_open_studio_project(&self, initial_path: &str) -> Option<String>;
+    fn pick_open_studio_project(&self, initial_path: &str) -> OpenFileDialogResult;
+    fn pick_open_wav_file(&self, initial_dir_hint: Option<&Path>) -> OpenFileDialogResult;
     #[cfg(test)]
     fn pick_save_studio_project(
         &self,
@@ -40,8 +48,12 @@ pub trait DesktopDialogs {
 pub struct SystemDialogs;
 
 impl DesktopDialogs for SystemDialogs {
-    fn pick_open_studio_project(&self, initial_path: &str) -> Option<String> {
+    fn pick_open_studio_project(&self, initial_path: &str) -> OpenFileDialogResult {
         pick_open_studio_project(initial_path)
+    }
+
+    fn pick_open_wav_file(&self, initial_dir_hint: Option<&Path>) -> OpenFileDialogResult {
+        pick_open_wav_file(initial_dir_hint)
     }
 
     #[cfg(test)]
@@ -62,8 +74,7 @@ impl DesktopDialogs for SystemDialogs {
     }
 }
 
-/// Normalizes a raw directory path string returned by a user or native dialog.
-pub fn normalize_selected_folder_path(raw: &str) -> String {
+fn strip_matching_quotes(raw: &str) -> &str {
     let mut trimmed = raw.trim();
     if trimmed.len() >= 2
         && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
@@ -71,6 +82,12 @@ pub fn normalize_selected_folder_path(raw: &str) -> String {
     {
         trimmed = trimmed[1..trimmed.len() - 1].trim();
     }
+    trimmed
+}
+
+/// Normalizes a raw directory path string returned by a user or native dialog.
+pub fn normalize_selected_folder_path(raw: &str) -> String {
+    let mut trimmed = strip_matching_quotes(raw);
     while trimmed.len() > 1 && (trimmed.ends_with('/') || trimmed.ends_with('\\')) {
         let bytes = trimmed.as_bytes();
         // Preserve Windows drive root (`C:\`, `C:/`) and bare UNC prefix (`\\`).
@@ -227,12 +244,35 @@ fn absolutize_dir(path: &Path) -> PathBuf {
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn resolve_open_file_initial_dir(path_hint: Option<&Path>) -> Option<PathBuf> {
+    if let Some(hint) = path_hint.filter(|p| !p.is_empty()) {
+        if hint.is_dir() {
+            return Some(absolutize_dir(hint));
+        }
+        if let Some(parent) = hint.parent()
+            && !parent.is_empty()
+            && parent.is_dir()
+        {
+            return Some(absolutize_dir(parent));
+        }
+    }
+
+    std::env::current_dir().ok().filter(|p| p.is_dir())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn resolve_open_project_initial_dir(initial_path: &str) -> Option<PathBuf> {
+    let trimmed = strip_matching_quotes(initial_path);
+    resolve_open_file_initial_dir((!trimmed.is_empty()).then(|| Path::new(trimmed)))
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
 fn resolve_save_dialog_defaults(
     initial_path: &str,
     default_project_name: &str,
 ) -> (Option<PathBuf>, String) {
-    let trimmed = initial_path.trim().trim_matches('"');
+    let trimmed = strip_matching_quotes(initial_path);
     let hint_path = (!trimmed.is_empty()).then(|| PathBuf::from(trimmed));
     let initial_dir = hint_path
         .as_deref()
@@ -284,9 +324,11 @@ mod imp {
     use std::path::Path;
 
     use windows_sys::Win32::UI::Controls::Dialogs::{
-        GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
-        OPENFILENAMEW,
+        CommDlgExtendedError, GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+        OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
+
+    use super::OpenFileDialogResult;
 
     const BUFFER_CHARS: usize = 32_768;
 
@@ -340,7 +382,28 @@ mod imp {
         )
     }
 
-    pub fn pick_open_studio_project(initial_path: &str) -> Option<String> {
+    pub(super) fn win32_open_dialog_outcome(
+        ok: i32,
+        extended_error: u32,
+        buf: &[u16],
+    ) -> OpenFileDialogResult {
+        if ok != 0 {
+            match from_wide_buffer(buf) {
+                Some(path) => OpenFileDialogResult::Selected(path),
+                None => OpenFileDialogResult::Error(
+                    "Windows open file dialog returned an empty file path.".to_string(),
+                ),
+            }
+        } else if extended_error == 0 {
+            OpenFileDialogResult::Cancelled
+        } else {
+            OpenFileDialogResult::Error(format!(
+                "Windows open file dialog failed (CommDlgExtendedError {extended_error:#010x})."
+            ))
+        }
+    }
+
+    pub fn pick_open_studio_project(initial_path: &str) -> OpenFileDialogResult {
         let trimmed = initial_path.trim().trim_matches('"');
         let hint = if trimmed.is_empty() {
             None
@@ -369,14 +432,15 @@ mod imp {
         ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 
         let ok = unsafe { GetOpenFileNameW(&mut ofn) };
-        if ok != 0 {
-            from_wide_buffer(&file_buf)
+        let extended_error = if ok == 0 {
+            unsafe { CommDlgExtendedError() }
         } else {
-            None
-        }
+            0
+        };
+        win32_open_dialog_outcome(ok, extended_error, &file_buf)
     }
 
-    pub fn pick_open_wav_file(initial_dir_hint: Option<&Path>) -> Option<String> {
+    pub fn pick_open_wav_file(initial_dir_hint: Option<&Path>) -> OpenFileDialogResult {
         let initial_dir = resolve_initial_dir(initial_dir_hint);
         let filter = wide_filter(&[("WAV Audio (*.wav)", "*.wav"), ("All Files (*.*)", "*.*")]);
         let title = to_wide_null("Select WAV Audio Source");
@@ -395,29 +459,33 @@ mod imp {
         ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 
         let ok = unsafe { GetOpenFileNameW(&mut ofn) };
-        if ok != 0 {
-            from_wide_buffer(&file_buf)
+        let extended_error = if ok == 0 {
+            unsafe { CommDlgExtendedError() }
         } else {
-            None
+            0
+        };
+        win32_open_dialog_outcome(ok, extended_error, &file_buf)
+    }
+}
+
+pub fn pick_open_studio_project(initial_path: &str) -> OpenFileDialogResult {
+    core::cfg_select! {
+        target_os = "windows" => {
+            imp::pick_open_studio_project(initial_path)
+        }
+        target_os = "macos" => {
+            macos_file::pick_open_studio_project(initial_path)
+        }
+        target_os = "linux" => {
+            linux_file::pick_open_studio_project(initial_path)
+        }
+        _ => {
+            let _ = initial_path;
+            OpenFileDialogResult::Error(
+                "Native open project file chooser is not supported on this platform.".to_string(),
+            )
         }
     }
-}
-
-#[cfg(not(target_os = "windows"))]
-mod imp {
-    use std::path::Path;
-
-    pub fn pick_open_studio_project(_initial_path: &str) -> Option<String> {
-        None
-    }
-
-    pub fn pick_open_wav_file(_initial_dir_hint: Option<&Path>) -> Option<String> {
-        None
-    }
-}
-
-pub fn pick_open_studio_project(initial_path: &str) -> Option<String> {
-    imp::pick_open_studio_project(initial_path)
 }
 
 #[cfg(test)]
@@ -452,15 +520,41 @@ pub fn pick_save_studio_project_with_owner(
                 owner_hwnd,
             )
         }
+        target_os = "macos" => {
+            let _ = owner_hwnd;
+            macos_file::pick_save_studio_project(initial_path, default_project_name)
+        }
+        target_os = "linux" => {
+            let _ = owner_hwnd;
+            linux_file::pick_save_studio_project(initial_path, default_project_name)
+        }
         _ => {
             let _ = (initial_path, default_project_name, owner_hwnd);
-            SaveFileDialogResult::Cancelled
+            SaveFileDialogResult::Error(
+                "Native Save As file chooser is not supported on this platform.".to_string(),
+            )
         }
     }
 }
 
-pub fn pick_open_wav_file(initial_dir_hint: Option<&Path>) -> Option<String> {
-    imp::pick_open_wav_file(initial_dir_hint)
+pub fn pick_open_wav_file(initial_dir_hint: Option<&Path>) -> OpenFileDialogResult {
+    core::cfg_select! {
+        target_os = "windows" => {
+            imp::pick_open_wav_file(initial_dir_hint)
+        }
+        target_os = "macos" => {
+            macos_file::pick_open_wav_file(initial_dir_hint)
+        }
+        target_os = "linux" => {
+            linux_file::pick_open_wav_file(initial_dir_hint)
+        }
+        _ => {
+            let _ = initial_dir_hint;
+            OpenFileDialogResult::Error(
+                "Native open WAV file chooser is not supported on this platform.".to_string(),
+            )
+        }
+    }
 }
 
 pub fn pick_folder(initial_dir: Option<&Path>, title: &str) -> FolderDialogResult {
@@ -780,6 +874,227 @@ mod win_shell {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+enum NativeFileOutcome {
+    Selected(String),
+    Cancelled,
+    Error(String),
+}
+
+#[cfg(any(target_os = "macos", test))]
+const MACOS_OPEN_PROJECT_APPLESCRIPT: &str = "\
+on run argv\n\
+    set promptTitle to item 1 of argv\n\
+    if (count of argv) > 1 then\n\
+        set startPath to POSIX file (item 2 of argv)\n\
+        return POSIX path of (choose file of type {\"public.json\", \"json\"} with prompt promptTitle default location startPath)\n\
+    else\n\
+        return POSIX path of (choose file of type {\"public.json\", \"json\"} with prompt promptTitle)\n\
+    end if\n\
+end run";
+
+#[cfg(any(target_os = "macos", test))]
+const MACOS_OPEN_WAV_APPLESCRIPT: &str = "\
+on run argv\n\
+    set promptTitle to item 1 of argv\n\
+    if (count of argv) > 1 then\n\
+        set startPath to POSIX file (item 2 of argv)\n\
+        return POSIX path of (choose file of type {\"com.microsoft.waveform-audio\", \"wav\"} with prompt promptTitle default location startPath)\n\
+    else\n\
+        return POSIX path of (choose file of type {\"com.microsoft.waveform-audio\", \"wav\"} with prompt promptTitle)\n\
+    end if\n\
+end run";
+
+#[cfg(any(target_os = "macos", test))]
+const MACOS_SAVE_PROJECT_APPLESCRIPT: &str = "\
+on run argv\n\
+    set promptTitle to item 1 of argv\n\
+    set defaultName to item 2 of argv\n\
+    if (count of argv) > 2 then\n\
+        set startPath to POSIX file (item 3 of argv)\n\
+        return POSIX path of (choose file name with prompt promptTitle default name defaultName default location startPath)\n\
+    else\n\
+        return POSIX path of (choose file name with prompt promptTitle default name defaultName)\n\
+    end if\n\
+end run";
+
+#[cfg(any(target_os = "macos", test))]
+fn build_osascript_open_args(
+    script: &str,
+    title: &str,
+    initial_dir: Option<&Path>,
+) -> Vec<OsString> {
+    let mut args = vec![
+        OsString::from("-e"),
+        OsString::from(script),
+        OsString::from("--"),
+        OsString::from(title),
+    ];
+    if let Some(dir) = initial_dir.filter(|p| !p.is_empty()) {
+        args.push(dir.as_os_str().to_os_string());
+    }
+    args
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn build_osascript_open_project_args(initial_dir: Option<&Path>) -> Vec<OsString> {
+    build_osascript_open_args(
+        MACOS_OPEN_PROJECT_APPLESCRIPT,
+        "Open SceneGrid Studio Project",
+        initial_dir,
+    )
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn build_osascript_open_wav_args(initial_dir: Option<&Path>) -> Vec<OsString> {
+    build_osascript_open_args(
+        MACOS_OPEN_WAV_APPLESCRIPT,
+        "Select WAV Audio Source",
+        initial_dir,
+    )
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn build_osascript_save_project_args(
+    initial_dir: Option<&Path>,
+    suggested_name: &str,
+) -> Vec<OsString> {
+    let mut args = vec![
+        OsString::from("-e"),
+        OsString::from(MACOS_SAVE_PROJECT_APPLESCRIPT),
+        OsString::from("--"),
+        OsString::from("Save SceneGrid Studio Project"),
+        OsString::from(suggested_name),
+    ];
+    if let Some(dir) = initial_dir.filter(|p| !p.is_empty()) {
+        args.push(dir.as_os_str().to_os_string());
+    }
+    args
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_osascript_file_outcome(
+    dialog_kind: &str,
+    success: bool,
+    stdout: &str,
+    stderr: &str,
+) -> NativeFileOutcome {
+    if success {
+        let cleaned = strip_matching_quotes(stdout);
+        if cleaned.is_empty() {
+            NativeFileOutcome::Error(format!("macOS {dialog_kind} returned an empty file path."))
+        } else {
+            NativeFileOutcome::Selected(cleaned.to_string())
+        }
+    } else {
+        let err_trimmed = stderr.trim();
+        let lower = err_trimmed.to_ascii_lowercase();
+        if lower.contains("(-128)") || lower.contains("user canceled") {
+            NativeFileOutcome::Cancelled
+        } else if err_trimmed.is_empty() {
+            NativeFileOutcome::Error(format!(
+                "Failed to open native macOS {dialog_kind} via osascript."
+            ))
+        } else {
+            NativeFileOutcome::Error(format!("Native macOS {dialog_kind} failed: {err_trimmed}"))
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_osascript_open_file_output(
+    dialog_kind: &str,
+    success: bool,
+    stdout: &str,
+    stderr: &str,
+) -> OpenFileDialogResult {
+    match parse_osascript_file_outcome(dialog_kind, success, stdout, stderr) {
+        NativeFileOutcome::Selected(path) => OpenFileDialogResult::Selected(path),
+        NativeFileOutcome::Cancelled => OpenFileDialogResult::Cancelled,
+        NativeFileOutcome::Error(msg) => OpenFileDialogResult::Error(msg),
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_osascript_save_file_output(
+    success: bool,
+    stdout: &str,
+    stderr: &str,
+) -> SaveFileDialogResult {
+    match parse_osascript_file_outcome("Save As dialog", success, stdout, stderr) {
+        NativeFileOutcome::Selected(path) => SaveFileDialogResult::Selected(path),
+        NativeFileOutcome::Cancelled => SaveFileDialogResult::Cancelled,
+        NativeFileOutcome::Error(msg) => SaveFileDialogResult::Error(msg),
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos_file {
+    use std::ffi::OsString;
+    use std::path::Path;
+    use std::process::Command;
+
+    use super::{
+        OpenFileDialogResult, SaveFileDialogResult, build_osascript_open_project_args,
+        build_osascript_open_wav_args, build_osascript_save_project_args,
+        parse_osascript_open_file_output, parse_osascript_save_file_output,
+        resolve_open_file_initial_dir, resolve_open_project_initial_dir,
+        resolve_save_dialog_defaults,
+    };
+
+    fn run_osascript(
+        args: &[OsString],
+        dialog_kind: &str,
+    ) -> Result<(bool, String, String), String> {
+        let output = Command::new("/usr/bin/osascript")
+            .args(args)
+            .output()
+            .map_err(|err| {
+                format!("Failed to launch macOS {dialog_kind} (/usr/bin/osascript): {err}")
+            })?;
+        let stdout = String::from_utf8_lossy_owned(output.stdout);
+        let stderr = String::from_utf8_lossy_owned(output.stderr);
+        Ok((output.status.success(), stdout, stderr))
+    }
+
+    pub fn pick_open_studio_project(initial_path: &str) -> OpenFileDialogResult {
+        let initial_dir = resolve_open_project_initial_dir(initial_path);
+        let args = build_osascript_open_project_args(initial_dir.as_deref());
+        match run_osascript(&args, "open project dialog") {
+            Ok((success, stdout, stderr)) => {
+                parse_osascript_open_file_output("open project dialog", success, &stdout, &stderr)
+            }
+            Err(msg) => OpenFileDialogResult::Error(msg),
+        }
+    }
+
+    pub fn pick_open_wav_file(initial_dir_hint: Option<&Path>) -> OpenFileDialogResult {
+        let initial_dir = resolve_open_file_initial_dir(initial_dir_hint);
+        let args = build_osascript_open_wav_args(initial_dir.as_deref());
+        match run_osascript(&args, "open WAV dialog") {
+            Ok((success, stdout, stderr)) => {
+                parse_osascript_open_file_output("open WAV dialog", success, &stdout, &stderr)
+            }
+            Err(msg) => OpenFileDialogResult::Error(msg),
+        }
+    }
+
+    pub fn pick_save_studio_project(
+        initial_path: &str,
+        default_project_name: &str,
+    ) -> SaveFileDialogResult {
+        let (initial_dir, suggested_name) =
+            resolve_save_dialog_defaults(initial_path, default_project_name);
+        let args = build_osascript_save_project_args(initial_dir.as_deref(), &suggested_name);
+        match run_osascript(&args, "Save As dialog") {
+            Ok((success, stdout, stderr)) => {
+                parse_osascript_save_file_output(success, &stdout, &stderr)
+            }
+            Err(msg) => SaveFileDialogResult::Error(msg),
+        }
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 const MACOS_FOLDER_APPLESCRIPT: &str = "\
 on run argv\n\
@@ -872,12 +1187,27 @@ fn linux_backend_order(xdg_current_desktop: Option<&str>) -> [LinuxDialogBackend
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn build_zenity_folder_args(initial_dir: Option<&Path>, title: &str) -> Vec<OsString> {
-    let mut args = vec![
-        OsString::from("--file-selection"),
-        OsString::from("--directory"),
-        OsString::from(format!("--title={title}")),
-    ];
+const ZENITY_PROJECT_FILTERS: &[&str] = &[
+    "--file-filter=SceneGrid Studio Project (*.studio.json) | *.studio.json",
+    "--file-filter=JSON Files (*.json) | *.json",
+    "--file-filter=All Files (*) | *",
+];
+
+#[cfg(any(target_os = "linux", test))]
+const ZENITY_WAV_FILTERS: &[&str] = &[
+    "--file-filter=WAV Audio (*.wav) | *.wav *.WAV",
+    "--file-filter=All Files (*) | *",
+];
+
+#[cfg(any(target_os = "linux", test))]
+const KDIALOG_PROJECT_FILTER: &str =
+    "SceneGrid Studio Project (*.studio.json);;JSON Files (*.json);;All Files (*)";
+
+#[cfg(any(target_os = "linux", test))]
+const KDIALOG_WAV_FILTER: &str = "WAV Audio (*.wav *.WAV);;All Files (*)";
+
+#[cfg(any(target_os = "linux", test))]
+fn append_zenity_dir_hint(args: &mut Vec<OsString>, initial_dir: Option<&Path>) {
     if let Some(dir) = initial_dir.filter(|p| !p.is_empty()) {
         let mut flag = OsString::from("--filename=");
         flag.push(dir.as_os_str());
@@ -886,6 +1216,74 @@ fn build_zenity_folder_args(initial_dir: Option<&Path>, title: &str) -> Vec<OsSt
         }
         args.push(flag);
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn build_zenity_folder_args(initial_dir: Option<&Path>, title: &str) -> Vec<OsString> {
+    let mut args = vec![
+        OsString::from("--file-selection"),
+        OsString::from("--directory"),
+        OsString::from(format!("--title={title}")),
+    ];
+    append_zenity_dir_hint(&mut args, initial_dir);
+    args
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn build_zenity_open_args(
+    initial_dir: Option<&Path>,
+    title: &str,
+    filters: &[&str],
+) -> Vec<OsString> {
+    let mut args = vec![
+        OsString::from("--file-selection"),
+        OsString::from(format!("--title={title}")),
+    ];
+    for filter in filters {
+        args.push(OsString::from(filter));
+    }
+    append_zenity_dir_hint(&mut args, initial_dir);
+    args
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn build_zenity_open_project_args(initial_dir: Option<&Path>) -> Vec<OsString> {
+    build_zenity_open_args(
+        initial_dir,
+        "Open SceneGrid Studio Project",
+        ZENITY_PROJECT_FILTERS,
+    )
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn build_zenity_open_wav_args(initial_dir: Option<&Path>) -> Vec<OsString> {
+    build_zenity_open_args(initial_dir, "Select WAV Audio Source", ZENITY_WAV_FILTERS)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn save_target_hint(initial_dir: Option<&Path>, suggested_name: &str) -> PathBuf {
+    match initial_dir.filter(|p| !p.is_empty()) {
+        Some(dir) => dir.join(suggested_name),
+        None => PathBuf::from(suggested_name),
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn build_zenity_save_project_args(
+    initial_dir: Option<&Path>,
+    suggested_name: &str,
+) -> Vec<OsString> {
+    let mut args = vec![
+        OsString::from("--file-selection"),
+        OsString::from("--save"),
+        OsString::from("--title=Save SceneGrid Studio Project"),
+    ];
+    for filter in ZENITY_PROJECT_FILTERS {
+        args.push(OsString::from(filter));
+    }
+    let mut filename_flag = OsString::from("--filename=");
+    filename_flag.push(save_target_hint(initial_dir, suggested_name));
+    args.push(filename_flag);
     args
 }
 
@@ -903,17 +1301,259 @@ fn build_kdialog_folder_args(initial_dir: Option<&Path>, title: &str) -> Vec<OsS
 }
 
 #[cfg(any(target_os = "linux", test))]
+fn build_kdialog_open_args(initial_dir: Option<&Path>, title: &str, filter: &str) -> Vec<OsString> {
+    let start_dir = initial_dir
+        .filter(|p| !p.is_empty())
+        .map_or_else(|| OsString::from("."), |p| p.as_os_str().to_os_string());
+    vec![
+        OsString::from("--title"),
+        OsString::from(title),
+        OsString::from("--getopenfilename"),
+        start_dir,
+        OsString::from(filter),
+    ]
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn build_kdialog_open_project_args(initial_dir: Option<&Path>) -> Vec<OsString> {
+    build_kdialog_open_args(
+        initial_dir,
+        "Open SceneGrid Studio Project",
+        KDIALOG_PROJECT_FILTER,
+    )
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn build_kdialog_open_wav_args(initial_dir: Option<&Path>) -> Vec<OsString> {
+    build_kdialog_open_args(initial_dir, "Select WAV Audio Source", KDIALOG_WAV_FILTER)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn build_kdialog_save_project_args(
+    initial_dir: Option<&Path>,
+    suggested_name: &str,
+) -> Vec<OsString> {
+    vec![
+        OsString::from("--title"),
+        OsString::from("Save SceneGrid Studio Project"),
+        OsString::from("--getsavefilename"),
+        save_target_hint(initial_dir, suggested_name).into_os_string(),
+        OsString::from(KDIALOG_PROJECT_FILTER),
+    ]
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn stderr_indicates_display_error(stderr: &str) -> bool {
     let lower = stderr.to_ascii_lowercase();
     lower.contains("cannot open display")
         || lower.contains("unable to init server")
         || lower.contains("failed to open display")
+        || lower.contains("failed to create display")
         || lower.contains("could not connect to display")
         || lower.contains("could not connect to any x display")
         || lower.contains("cannot connect to x server")
         || lower.contains("no qt platform plugin")
         || lower.contains("qt.qpa")
         || lower.contains("no display")
+        || lower.contains("no wayland")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_file_backend_output(
+    backend_name: &str,
+    dialog_kind: &str,
+    code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> NativeFileOutcome {
+    match code {
+        Some(0) => {
+            let cleaned = strip_matching_quotes(stdout);
+            if cleaned.is_empty() {
+                NativeFileOutcome::Error(format!(
+                    "Linux {dialog_kind} ({backend_name}) returned an empty file path."
+                ))
+            } else {
+                NativeFileOutcome::Selected(cleaned.to_string())
+            }
+        }
+        Some(1) => {
+            let trimmed = stderr.trim();
+            if stderr_indicates_display_error(trimmed) {
+                NativeFileOutcome::Error(format!(
+                    "Linux {dialog_kind} ({backend_name}) failed to open a graphical display: {trimmed}"
+                ))
+            } else {
+                NativeFileOutcome::Cancelled
+            }
+        }
+        Some(5) if backend_name == "zenity" => NativeFileOutcome::Cancelled,
+        other => {
+            let trimmed = stderr.trim();
+            let detail = if trimmed.is_empty() {
+                format!("exit status {other:?}")
+            } else {
+                trimmed.to_string()
+            };
+            NativeFileOutcome::Error(format!(
+                "Linux {dialog_kind} ({backend_name}) failed: {detail}"
+            ))
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_open_file_output(
+    backend_name: &str,
+    dialog_kind: &str,
+    code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> OpenFileDialogResult {
+    match parse_linux_file_backend_output(backend_name, dialog_kind, code, stdout, stderr) {
+        NativeFileOutcome::Selected(path) => OpenFileDialogResult::Selected(path),
+        NativeFileOutcome::Cancelled => OpenFileDialogResult::Cancelled,
+        NativeFileOutcome::Error(msg) => OpenFileDialogResult::Error(msg),
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_save_file_output(
+    backend_name: &str,
+    code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> SaveFileDialogResult {
+    match parse_linux_file_backend_output(backend_name, "Save As dialog", code, stdout, stderr) {
+        NativeFileOutcome::Selected(path) => SaveFileDialogResult::Selected(path),
+        NativeFileOutcome::Cancelled => SaveFileDialogResult::Cancelled,
+        NativeFileOutcome::Error(msg) => SaveFileDialogResult::Error(msg),
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_missing_file_backends_error(dialog_kind: &str, missing_backends: &[&str]) -> String {
+    format!(
+        "No supported Linux native {dialog_kind} binary was found on PATH (tried: {}). Install zenity or kdialog, or enter the file path directly.",
+        missing_backends.join(", ")
+    )
+}
+
+#[cfg(target_os = "linux")]
+mod linux_file {
+    use std::ffi::OsString;
+    use std::io::ErrorKind;
+    use std::path::Path;
+    use std::process::Command;
+
+    use super::{
+        LinuxDialogBackend, OpenFileDialogResult, SaveFileDialogResult,
+        build_kdialog_open_project_args, build_kdialog_open_wav_args,
+        build_kdialog_save_project_args, build_zenity_open_project_args,
+        build_zenity_open_wav_args, build_zenity_save_project_args, linux_backend_order,
+        linux_missing_file_backends_error, parse_linux_open_file_output,
+        parse_linux_save_file_output, resolve_open_file_initial_dir,
+        resolve_open_project_initial_dir, resolve_save_dialog_defaults,
+    };
+
+    fn run_linux_file_dialog<T>(
+        dialog_kind: &str,
+        build_args: impl Fn(LinuxDialogBackend) -> (&'static str, Vec<OsString>),
+        parse: impl Fn(&str, Option<i32>, &str, &str) -> T,
+        on_error: impl FnOnce(String) -> T,
+    ) -> T {
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
+        let backends = linux_backend_order(desktop.as_deref());
+        let mut missing_backends = Vec::new();
+
+        for backend in backends {
+            let (program, args) = build_args(backend);
+            match Command::new(program).args(&args).output() {
+                Ok(output) => {
+                    let stdout = String::from_utf8_lossy_owned(output.stdout);
+                    let stderr = String::from_utf8_lossy_owned(output.stderr);
+                    return parse(program, output.status.code(), &stdout, &stderr);
+                }
+                Err(err) if err.kind() == ErrorKind::NotFound => {
+                    missing_backends.push(program);
+                }
+                Err(err) => {
+                    return on_error(format!(
+                        "Failed to launch Linux {dialog_kind} ({program}): {err}"
+                    ));
+                }
+            }
+        }
+
+        on_error(linux_missing_file_backends_error(
+            dialog_kind,
+            &missing_backends,
+        ))
+    }
+
+    pub fn pick_open_studio_project(initial_path: &str) -> OpenFileDialogResult {
+        let initial_dir = resolve_open_project_initial_dir(initial_path);
+        run_linux_file_dialog(
+            "open project dialog",
+            |backend| match backend {
+                LinuxDialogBackend::Zenity => (
+                    "zenity",
+                    build_zenity_open_project_args(initial_dir.as_deref()),
+                ),
+                LinuxDialogBackend::KDialog => (
+                    "kdialog",
+                    build_kdialog_open_project_args(initial_dir.as_deref()),
+                ),
+            },
+            |program, code, stdout, stderr| {
+                parse_linux_open_file_output(program, "open project dialog", code, stdout, stderr)
+            },
+            OpenFileDialogResult::Error,
+        )
+    }
+
+    pub fn pick_open_wav_file(initial_dir_hint: Option<&Path>) -> OpenFileDialogResult {
+        let initial_dir = resolve_open_file_initial_dir(initial_dir_hint);
+        run_linux_file_dialog(
+            "open WAV dialog",
+            |backend| match backend {
+                LinuxDialogBackend::Zenity => {
+                    ("zenity", build_zenity_open_wav_args(initial_dir.as_deref()))
+                }
+                LinuxDialogBackend::KDialog => (
+                    "kdialog",
+                    build_kdialog_open_wav_args(initial_dir.as_deref()),
+                ),
+            },
+            |program, code, stdout, stderr| {
+                parse_linux_open_file_output(program, "open WAV dialog", code, stdout, stderr)
+            },
+            OpenFileDialogResult::Error,
+        )
+    }
+
+    pub fn pick_save_studio_project(
+        initial_path: &str,
+        default_project_name: &str,
+    ) -> SaveFileDialogResult {
+        let (initial_dir, suggested_name) =
+            resolve_save_dialog_defaults(initial_path, default_project_name);
+        run_linux_file_dialog(
+            "Save As dialog",
+            |backend| match backend {
+                LinuxDialogBackend::Zenity => (
+                    "zenity",
+                    build_zenity_save_project_args(initial_dir.as_deref(), &suggested_name),
+                ),
+                LinuxDialogBackend::KDialog => (
+                    "kdialog",
+                    build_kdialog_save_project_args(initial_dir.as_deref(), &suggested_name),
+                ),
+            },
+            parse_linux_save_file_output,
+            SaveFileDialogResult::Error,
+        )
+    }
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -1249,11 +1889,78 @@ mod tests {
         assert_eq!(dir_from_dir, Some(root.clone()));
         assert_eq!(name_from_dir, "My_Game__v2.studio.json");
 
+        let single_quoted = format!("'{}'", existing_proj.display());
+        let (dir_single_quoted, name_single_quoted) =
+            resolve_save_dialog_defaults(&single_quoted, "Ignored");
+        assert_eq!(dir_single_quoted, Some(root.clone()));
+        assert_eq!(name_single_quoted, "combat_audio.studio.json");
+
+        let expected_cwd = std::env::current_dir().ok().filter(|p| p.is_dir());
+        let (dir_fallback, name_fallback) = resolve_save_dialog_defaults("   ", "   ");
+        assert_eq!(dir_fallback, expected_cwd);
+        assert_eq!(name_fallback, "project.studio.json");
+
+        let (dir_missing_parent, name_missing_parent) = resolve_save_dialog_defaults(
+            &root
+                .join("missing_parent/custom.studio.json")
+                .to_string_lossy(),
+            "Fallback",
+        );
+        assert_eq!(dir_missing_parent, expected_cwd);
+        assert_eq!(name_missing_parent, "custom.studio.json");
+
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn save_file_dialog_result_variants_are_constructible_and_distinct() {
+    fn resolve_open_initial_dirs_handle_dirs_files_quotes_and_fallbacks() {
+        let root = temp_dir("open-init-dirs");
+        let sub_dir = root.join("sub");
+        fs::create_dir_all(&sub_dir).unwrap();
+        let proj_file = sub_dir.join("audio.studio.json");
+        fs::write(&proj_file, "{}").unwrap();
+        let expected_cwd = std::env::current_dir().ok().filter(|p| p.is_dir());
+
+        assert_eq!(
+            resolve_open_file_initial_dir(Some(&sub_dir)),
+            Some(sub_dir.clone())
+        );
+        assert_eq!(
+            resolve_open_file_initial_dir(Some(&proj_file)),
+            Some(sub_dir.clone())
+        );
+        assert_eq!(
+            resolve_open_file_initial_dir(Some(&sub_dir.join("new_project.studio.json"))),
+            Some(sub_dir.clone())
+        );
+        assert_eq!(
+            resolve_open_file_initial_dir(Some(&root.join("no_such_dir/file.wav"))),
+            expected_cwd
+        );
+        assert_eq!(resolve_open_file_initial_dir(None), expected_cwd);
+
+        assert_eq!(
+            resolve_open_project_initial_dir(&format!("  \"{}\"  ", proj_file.display())),
+            Some(sub_dir.clone())
+        );
+        assert_eq!(
+            resolve_open_project_initial_dir(&format!("'{}'", sub_dir.display())),
+            Some(sub_dir)
+        );
+        assert_eq!(resolve_open_project_initial_dir("   "), expected_cwd);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn open_and_save_file_dialog_result_variants_are_constructible_and_distinct() {
+        let open_selected = OpenFileDialogResult::Selected("temp/game.studio.json".to_string());
+        let open_cancelled = OpenFileDialogResult::Cancelled;
+        let open_error = OpenFileDialogResult::Error("open dialog launch failed".to_string());
+        assert_ne!(open_selected, open_cancelled);
+        assert_ne!(open_selected, open_error);
+        assert_ne!(open_cancelled, open_error);
+
         let selected = SaveFileDialogResult::Selected("temp/game.studio.json".to_string());
         let cancelled = SaveFileDialogResult::Cancelled;
         let error = SaveFileDialogResult::Error("dialog launch failed".to_string());
@@ -1261,5 +1968,272 @@ mod tests {
         assert_ne!(selected, cancelled);
         assert_ne!(selected, error);
         assert_ne!(cancelled, error);
+    }
+
+    #[test]
+    fn macos_file_osascript_args_and_output_parsing_cover_open_wav_and_save() {
+        let open_proj_args = build_osascript_open_project_args(Some(Path::new("/tmp/proj")));
+        assert_eq!(open_proj_args[0], "-e");
+        assert!(
+            open_proj_args[1]
+                .to_string_lossy()
+                .contains("choose file of type {\"public.json\", \"json\"}")
+        );
+        assert_eq!(open_proj_args[2], "--");
+        assert_eq!(open_proj_args[3], "Open SceneGrid Studio Project");
+        assert_eq!(open_proj_args[4], "/tmp/proj");
+
+        let open_proj_no_dir = build_osascript_open_project_args(None);
+        assert_eq!(open_proj_no_dir.len(), 4);
+
+        let open_wav_args = build_osascript_open_wav_args(Some(Path::new("/tmp/raw")));
+        assert!(
+            open_wav_args[1]
+                .to_string_lossy()
+                .contains("choose file of type {\"com.microsoft.waveform-audio\", \"wav\"}")
+        );
+        assert_eq!(open_wav_args[3], "Select WAV Audio Source");
+        assert_eq!(open_wav_args[4], "/tmp/raw");
+
+        let save_args = build_osascript_save_project_args(
+            Some(Path::new("/tmp/proj")),
+            "combat_audio.studio.json",
+        );
+        assert!(save_args[1].to_string_lossy().contains("choose file name"));
+        assert!(save_args[1].to_string_lossy().contains("default name"));
+        assert_eq!(save_args[2], "--");
+        assert_eq!(save_args[3], "Save SceneGrid Studio Project");
+        assert_eq!(save_args[4], "combat_audio.studio.json");
+        assert_eq!(save_args[5], "/tmp/proj");
+
+        let save_no_dir = build_osascript_save_project_args(None, "project.studio.json");
+        assert_eq!(save_no_dir.len(), 5);
+
+        assert_eq!(
+            parse_osascript_open_file_output(
+                "open project dialog",
+                true,
+                "/tmp/proj/game.studio.json\n",
+                ""
+            ),
+            OpenFileDialogResult::Selected("/tmp/proj/game.studio.json".to_string())
+        );
+        assert_eq!(
+            parse_osascript_open_file_output(
+                "open WAV dialog",
+                false,
+                "",
+                "execution error: User canceled. (-128)"
+            ),
+            OpenFileDialogResult::Cancelled
+        );
+        std::assert_matches!(
+            parse_osascript_open_file_output("open project dialog", true, "   ", ""),
+            OpenFileDialogResult::Error(msg) if msg.contains("empty file path")
+        );
+        std::assert_matches!(
+            parse_osascript_open_file_output("open WAV dialog", false, "", "osascript error"),
+            OpenFileDialogResult::Error(msg) if msg.contains("osascript error")
+        );
+        std::assert_matches!(
+            parse_osascript_open_file_output("open project dialog", false, "", ""),
+            OpenFileDialogResult::Error(msg) if msg.contains("osascript")
+        );
+
+        assert_eq!(
+            parse_osascript_save_file_output(true, "/tmp/proj/saved.studio.json\n", ""),
+            SaveFileDialogResult::Selected("/tmp/proj/saved.studio.json".to_string())
+        );
+        assert_eq!(
+            parse_osascript_save_file_output(false, "", "User canceled. (-128)"),
+            SaveFileDialogResult::Cancelled
+        );
+        std::assert_matches!(
+            parse_osascript_save_file_output(true, "  ", ""),
+            SaveFileDialogResult::Error(msg) if msg.contains("empty file path")
+        );
+        std::assert_matches!(
+            parse_osascript_save_file_output(false, "", "permission denied"),
+            SaveFileDialogResult::Error(msg) if msg.contains("permission denied")
+        );
+    }
+
+    #[test]
+    fn linux_file_backends_args_filters_and_output_parsing_cover_open_wav_and_save() {
+        let z_open_proj = build_zenity_open_project_args(Some(Path::new("/tmp/proj")));
+        assert!(z_open_proj.iter().any(|a| a == "--file-selection"));
+        assert!(!z_open_proj.iter().any(|a| a == "--directory"));
+        assert!(!z_open_proj.iter().any(|a| a == "--save"));
+        assert!(
+            z_open_proj
+                .iter()
+                .any(|a| a == "--title=Open SceneGrid Studio Project")
+        );
+        assert!(
+            z_open_proj
+                .iter()
+                .any(|a| a.to_string_lossy().contains("*.studio.json"))
+        );
+        assert!(z_open_proj.iter().any(|a| a == "--filename=/tmp/proj/"));
+
+        let z_open_wav = build_zenity_open_wav_args(None);
+        assert!(
+            z_open_wav
+                .iter()
+                .any(|a| a == "--title=Select WAV Audio Source")
+        );
+        assert!(
+            z_open_wav
+                .iter()
+                .any(|a| a.to_string_lossy().contains("*.wav"))
+        );
+        assert!(
+            !z_open_wav
+                .iter()
+                .any(|a| a.to_string_lossy().starts_with("--filename="))
+        );
+
+        let z_save =
+            build_zenity_save_project_args(Some(Path::new("/tmp/proj")), "game.studio.json");
+        assert!(z_save.iter().any(|a| a == "--file-selection"));
+        assert!(z_save.iter().any(|a| a == "--save"));
+        assert!(!z_save.iter().any(|a| a == "--confirm-overwrite"));
+        assert!(
+            z_save
+                .iter()
+                .any(|a| a == "--title=Save SceneGrid Studio Project")
+        );
+        assert!(
+            z_save
+                .iter()
+                .any(|a| a.to_string_lossy().contains("*.studio.json"))
+        );
+        let expected_z_save_flag = format!(
+            "--filename={}",
+            Path::new("/tmp/proj").join("game.studio.json").display()
+        );
+        assert!(z_save.iter().any(|a| a == expected_z_save_flag.as_str()));
+
+        let z_save_no_dir = build_zenity_save_project_args(None, "project.studio.json");
+        assert!(
+            z_save_no_dir
+                .iter()
+                .any(|a| a == "--filename=project.studio.json")
+        );
+
+        let k_open_proj = build_kdialog_open_project_args(Some(Path::new("/tmp/proj")));
+        assert_eq!(k_open_proj[0], "--title");
+        assert_eq!(k_open_proj[1], "Open SceneGrid Studio Project");
+        assert_eq!(k_open_proj[2], "--getopenfilename");
+        assert_eq!(k_open_proj[3], "/tmp/proj");
+        assert!(k_open_proj[4].to_string_lossy().contains("*.studio.json"));
+
+        let k_open_wav = build_kdialog_open_wav_args(None);
+        assert_eq!(k_open_wav[2], "--getopenfilename");
+        assert_eq!(k_open_wav[3], ".");
+        assert!(k_open_wav[4].to_string_lossy().contains("*.wav"));
+
+        let k_save =
+            build_kdialog_save_project_args(Some(Path::new("/tmp/proj")), "game.studio.json");
+        assert_eq!(k_save[1], "Save SceneGrid Studio Project");
+        assert_eq!(k_save[2], "--getsavefilename");
+        assert_eq!(
+            k_save[3],
+            Path::new("/tmp/proj").join("game.studio.json").as_os_str()
+        );
+        assert!(k_save[4].to_string_lossy().contains("*.studio.json"));
+
+        assert_eq!(
+            parse_linux_open_file_output(
+                "zenity",
+                "open project dialog",
+                Some(0),
+                "/tmp/proj/game.studio.json\n",
+                ""
+            ),
+            OpenFileDialogResult::Selected("/tmp/proj/game.studio.json".to_string())
+        );
+        assert_eq!(
+            parse_linux_open_file_output("zenity", "open WAV dialog", Some(1), "", ""),
+            OpenFileDialogResult::Cancelled
+        );
+        assert_eq!(
+            parse_linux_open_file_output("zenity", "open WAV dialog", Some(5), "", ""),
+            OpenFileDialogResult::Cancelled
+        );
+        std::assert_matches!(
+            parse_linux_open_file_output("kdialog", "open project dialog", Some(0), "  \n", ""),
+            OpenFileDialogResult::Error(msg) if msg.contains("empty file path")
+        );
+        std::assert_matches!(
+            parse_linux_open_file_output(
+                "zenity",
+                "open project dialog",
+                Some(1),
+                "",
+                "Gtk-WARNING **: cannot open display:"
+            ),
+            OpenFileDialogResult::Error(msg) if msg.contains("cannot open display")
+        );
+        std::assert_matches!(
+            parse_linux_open_file_output(
+                "kdialog",
+                "open WAV dialog",
+                Some(2),
+                "",
+                "unexpected failure"
+            ),
+            OpenFileDialogResult::Error(msg) if msg.contains("unexpected failure")
+        );
+
+        assert_eq!(
+            parse_linux_save_file_output("kdialog", Some(0), "/tmp/proj/saved.studio.json\n", ""),
+            SaveFileDialogResult::Selected("/tmp/proj/saved.studio.json".to_string())
+        );
+        assert_eq!(
+            parse_linux_save_file_output("kdialog", Some(1), "", ""),
+            SaveFileDialogResult::Cancelled
+        );
+        std::assert_matches!(
+            parse_linux_save_file_output(
+                "kdialog",
+                Some(1),
+                "",
+                "qt.qpa.xcb: could not connect to display"
+            ),
+            SaveFileDialogResult::Error(msg) if msg.contains("could not connect to display")
+        );
+        assert!(
+            linux_missing_file_backends_error("Save As dialog", &["zenity", "kdialog"])
+                .contains("zenity, kdialog")
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn win32_open_dialog_outcome_distinguishes_selection_cancel_and_errors() {
+        let mut selected_buf: Vec<u16> = "C:\\audio\\ping.wav"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        selected_buf.resize(64, 0);
+        assert_eq!(
+            imp::win32_open_dialog_outcome(1, 0, &selected_buf),
+            OpenFileDialogResult::Selected("C:\\audio\\ping.wav".to_string())
+        );
+
+        let empty_buf = vec![0u16; 16];
+        std::assert_matches!(
+            imp::win32_open_dialog_outcome(1, 0, &empty_buf),
+            OpenFileDialogResult::Error(msg) if msg.contains("empty file path")
+        );
+        assert_eq!(
+            imp::win32_open_dialog_outcome(0, 0, &empty_buf),
+            OpenFileDialogResult::Cancelled
+        );
+        std::assert_matches!(
+            imp::win32_open_dialog_outcome(0, 0x3002, &empty_buf),
+            OpenFileDialogResult::Error(msg) if msg.contains("0x00003002")
+        );
     }
 }

@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use slint::{ModelRc, SharedString, VecModel};
 
-use controller::{DesktopController, SaveProjectDialogAction};
-use dialogs::SaveFileDialogResult;
+use controller::{DesktopController, OpenProjectDialogAction, SaveProjectDialogAction};
+use dialogs::{DesktopDialogs, OpenFileDialogResult, SaveFileDialogResult};
 
 slint::include_modules!();
 
@@ -416,6 +416,73 @@ fn run_folder_dialog_flow(
     }
 }
 
+fn run_open_project_dialog_flow(
+    ui_weak: &slint::Weak<MainWindow>,
+    ctrl_ref: &Rc<RefCell<DesktopController>>,
+    dialog_open: &Arc<AtomicBool>,
+    prepare: fn(&DesktopController) -> OpenProjectDialogAction,
+) {
+    if dialog_open.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _dialog_guard = core::mem::DropGuard::new(Arc::clone(dialog_open), |flag| {
+        flag.store(false, Ordering::Release);
+    });
+    let Some(ui) = ui_weak.upgrade() else {
+        return;
+    };
+    let initial_path = {
+        let mut c = ctrl_ref.borrow_mut();
+        pull_forms_from_ui(&ui, &mut c);
+        match prepare(&c) {
+            OpenProjectDialogAction::PromptDialog { initial_path } => initial_path,
+            OpenProjectDialogAction::OpenDirectly(cleaned) => {
+                let _ = c.request_open_project(Some(cleaned));
+                sync_state_to_ui(&ui, &c);
+                return;
+            }
+        }
+    };
+
+    let result = dialogs::SystemDialogs.pick_open_studio_project(&initial_path);
+
+    if let Some(ui) = ui_weak.upgrade() {
+        let mut c = ctrl_ref.borrow_mut();
+        c.apply_open_project_dialog_result(result);
+        sync_state_to_ui(&ui, &c);
+    }
+}
+
+fn run_open_wav_dialog_flow(
+    ui_weak: &slint::Weak<MainWindow>,
+    ctrl_ref: &Rc<RefCell<DesktopController>>,
+    dialog_open: &Arc<AtomicBool>,
+    apply_result: fn(&mut DesktopController, OpenFileDialogResult),
+) {
+    if dialog_open.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _dialog_guard = core::mem::DropGuard::new(Arc::clone(dialog_open), |flag| {
+        flag.store(false, Ordering::Release);
+    });
+    let Some(ui) = ui_weak.upgrade() else {
+        return;
+    };
+    let initial_dir = {
+        let mut c = ctrl_ref.borrow_mut();
+        pull_forms_from_ui(&ui, &mut c);
+        c.open_wav_initial_dir()
+    };
+
+    let result = dialogs::SystemDialogs.pick_open_wav_file(initial_dir.as_deref());
+
+    if let Some(ui) = ui_weak.upgrade() {
+        let mut c = ctrl_ref.borrow_mut();
+        apply_result(&mut c, result);
+        sync_state_to_ui(&ui, &c);
+    }
+}
+
 fn run_save_dialog_flow(
     ui_weak: &slint::Weak<MainWindow>,
     ctrl_ref: &Rc<RefCell<DesktopController>>,
@@ -530,20 +597,31 @@ fn main() -> Result<(), Box<dyn Error>> {
         on_new_project,
         |c: &mut DesktopController| c.request_new_project()
     );
-    bind_action!(
-        actions,
-        ui,
-        ctrl,
-        on_browse_project,
-        |c: &mut DesktopController| c.browse_open_project(&dialogs::SystemDialogs)
-    );
-    bind_action!(
-        actions,
-        ui,
-        ctrl,
-        on_open_project,
-        |c: &mut DesktopController| c.open_project_with_dialogs(&dialogs::SystemDialogs)
-    );
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let dialog_open_ref = Arc::clone(&dialog_open);
+        actions.on_browse_project(move || {
+            run_open_project_dialog_flow(&ui_weak, &ctrl_ref, &dialog_open_ref, |c| {
+                OpenProjectDialogAction::PromptDialog {
+                    initial_path: c.prepare_browse_open_project(),
+                }
+            });
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let dialog_open_ref = Arc::clone(&dialog_open);
+        actions.on_open_project(move || {
+            run_open_project_dialog_flow(
+                &ui_weak,
+                &ctrl_ref,
+                &dialog_open_ref,
+                DesktopController::prepare_open_project,
+            );
+        });
+    }
     {
         let ui_weak = ui.as_weak();
         let ctrl_ref = Rc::clone(&ctrl);
@@ -667,18 +745,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         on_save_sound,
         |c: &mut DesktopController| c.save_sound()
     );
-    bind_action!(
-        actions,
-        ui,
-        ctrl,
-        on_browse_wav_for_sound,
-        |c: &mut DesktopController| {
-            if let Some(chosen) = dialogs::pick_open_wav_file(c.project_dir()) {
-                c.sound_form.source_path = c.preferred_wav_input_for(&chosen);
-                c.set_status_info(format!("Selected WAV '{}'.", c.sound_form.source_path));
-            }
-        }
-    );
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let dialog_open_ref = Arc::clone(&dialog_open);
+        actions.on_browse_wav_for_sound(move || {
+            run_open_wav_dialog_flow(
+                &ui_weak,
+                &ctrl_ref,
+                &dialog_open_ref,
+                DesktopController::apply_selected_wav_for_sound,
+            );
+        });
+    }
     bind_arg_action!(
         actions,
         ui,
@@ -852,18 +931,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         on_save_asset,
         |c: &mut DesktopController| c.save_asset()
     );
-    bind_action!(
-        actions,
-        ui,
-        ctrl,
-        on_browse_wav_for_asset,
-        |c: &mut DesktopController| {
-            if let Some(chosen) = dialogs::pick_open_wav_file(c.project_dir()) {
-                c.asset_form.source_path = c.preferred_wav_input_for(&chosen);
-                c.set_status_info(format!("Selected WAV '{}'.", c.asset_form.source_path));
-            }
-        }
-    );
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let dialog_open_ref = Arc::clone(&dialog_open);
+        actions.on_browse_wav_for_asset(move || {
+            run_open_wav_dialog_flow(
+                &ui_weak,
+                &ctrl_ref,
+                &dialog_open_ref,
+                DesktopController::apply_selected_wav_for_asset,
+            );
+        });
+    }
     bind_arg_action!(
         actions,
         ui,

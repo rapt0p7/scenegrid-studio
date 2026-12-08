@@ -5,7 +5,9 @@
 
 use std::path::Path;
 
-use crate::dialogs::{self, DesktopDialogs, FolderDialogResult, SaveFileDialogResult};
+#[cfg(test)]
+use crate::dialogs::DesktopDialogs;
+use crate::dialogs::{self, FolderDialogResult, OpenFileDialogResult, SaveFileDialogResult};
 
 use studio_core::StudioCore;
 use studio_core::operations::{
@@ -20,6 +22,12 @@ pub enum PendingProjectAction {
     NewProject,
     OpenProject(String),
     CloseWindow,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenProjectDialogAction {
+    PromptDialog { initial_path: String },
+    OpenDirectly(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -300,25 +308,111 @@ impl DesktopController {
         self.set_status_info("Cancelled action; unsaved edits preserved.");
     }
 
-    pub fn browse_open_project(&mut self, dialogs: &dyn DesktopDialogs) {
-        if let Some(chosen) = dialogs.pick_open_studio_project(&self.project_path_input) {
-            let _ = self.request_open_project(Some(chosen));
+    pub fn prepare_browse_open_project(&self) -> String {
+        self.project_path_input.clone()
+    }
+
+    pub fn prepare_open_project(&self) -> OpenProjectDialogAction {
+        let cleaned = sanitize_path_input(&self.project_path_input);
+        if cleaned.is_empty() || Path::new(&cleaned).is_dir() {
+            OpenProjectDialogAction::PromptDialog {
+                initial_path: cleaned,
+            }
         } else {
-            self.set_status_info("Open project cancelled.");
+            OpenProjectDialogAction::OpenDirectly(cleaned)
         }
     }
 
-    pub fn open_project_with_dialogs(&mut self, dialogs: &dyn DesktopDialogs) {
-        let cleaned = sanitize_path_input(&self.project_path_input);
-        if cleaned.is_empty() || Path::new(&cleaned).is_dir() {
-            if let Some(chosen) = dialogs.pick_open_studio_project(&cleaned) {
-                let _ = self.request_open_project(Some(chosen));
-            } else {
+    pub fn apply_open_project_dialog_result(&mut self, result: OpenFileDialogResult) {
+        match result {
+            OpenFileDialogResult::Selected(chosen) => {
+                if sanitize_path_input(&chosen).is_empty() {
+                    self.set_error_banner("Open project dialog returned an empty file path.");
+                } else {
+                    let _ = self.request_open_project(Some(chosen));
+                }
+            }
+            OpenFileDialogResult::Cancelled => {
                 self.set_status_info("Open project cancelled.");
             }
-        } else {
-            let _ = self.request_open_project(Some(cleaned));
+            OpenFileDialogResult::Error(msg) => {
+                self.set_error_banner(msg);
+            }
         }
+    }
+
+    #[cfg(test)]
+    pub fn browse_open_project(&mut self, dialogs: &dyn DesktopDialogs) {
+        let initial_path = self.prepare_browse_open_project();
+        let result = dialogs.pick_open_studio_project(&initial_path);
+        self.apply_open_project_dialog_result(result);
+    }
+
+    #[cfg(test)]
+    pub fn open_project_with_dialogs(&mut self, dialogs: &dyn DesktopDialogs) {
+        match self.prepare_open_project() {
+            OpenProjectDialogAction::PromptDialog { initial_path } => {
+                let result = dialogs.pick_open_studio_project(&initial_path);
+                self.apply_open_project_dialog_result(result);
+            }
+            OpenProjectDialogAction::OpenDirectly(cleaned) => {
+                let _ = self.request_open_project(Some(cleaned));
+            }
+        }
+    }
+
+    pub fn open_wav_initial_dir(&self) -> Option<std::path::PathBuf> {
+        dialogs::resolve_source_wav_initial_dir(&self.source_wav_dir_input, self.project_dir())
+    }
+
+    fn apply_selected_wav_result(
+        &mut self,
+        result: OpenFileDialogResult,
+        assign: impl FnOnce(&mut Self, String),
+    ) {
+        match result {
+            OpenFileDialogResult::Selected(chosen) => {
+                let preferred = self.preferred_wav_input_for(&chosen);
+                if preferred.is_empty() {
+                    self.set_error_banner("Selected WAV file path is empty.");
+                    return;
+                }
+                assign(self, preferred.clone());
+                self.set_status_info(format!("Selected WAV '{preferred}'."));
+            }
+            OpenFileDialogResult::Cancelled => {
+                self.set_status_info("WAV file selection cancelled.");
+            }
+            OpenFileDialogResult::Error(msg) => {
+                self.set_error_banner(msg);
+            }
+        }
+    }
+
+    pub fn apply_selected_wav_for_sound(&mut self, result: OpenFileDialogResult) {
+        self.apply_selected_wav_result(result, |c, preferred| {
+            c.sound_form.source_path = preferred;
+        });
+    }
+
+    pub fn apply_selected_wav_for_asset(&mut self, result: OpenFileDialogResult) {
+        self.apply_selected_wav_result(result, |c, preferred| {
+            c.asset_form.source_path = preferred;
+        });
+    }
+
+    #[cfg(test)]
+    pub fn browse_wav_for_sound(&mut self, dialogs: &dyn DesktopDialogs) {
+        let initial_dir = self.open_wav_initial_dir();
+        let result = dialogs.pick_open_wav_file(initial_dir.as_deref());
+        self.apply_selected_wav_for_sound(result);
+    }
+
+    #[cfg(test)]
+    pub fn browse_wav_for_asset(&mut self, dialogs: &dyn DesktopDialogs) {
+        let initial_dir = self.open_wav_initial_dir();
+        let result = dialogs.pick_open_wav_file(initial_dir.as_deref());
+        self.apply_selected_wav_for_asset(result);
     }
 
     pub fn prepare_save_project(&self) -> SaveProjectDialogAction {
@@ -337,7 +431,6 @@ impl DesktopController {
 
     pub fn apply_save_project_dialog_result(&mut self, result: SaveFileDialogResult) {
         match result {
-            #[cfg(any(target_os = "windows", test))]
             SaveFileDialogResult::Selected(chosen) => {
                 let _ = self.save_project_as_to_path(&chosen);
             }
@@ -380,8 +473,14 @@ impl DesktopController {
             .project_file_path()
             .is_some_and(|cur| !cleaned.is_empty() && cur == Path::new(&cleaned));
         if cleaned.is_empty() || Path::new(&cleaned).is_dir() || same_as_current {
+            let initial_path = if cleaned.is_empty() {
+                self.project_file_path()
+                    .map_or_default(|p| p.to_string_lossy().into_owned())
+            } else {
+                cleaned
+            };
             SaveProjectDialogAction::PromptDialog {
-                initial_path: cleaned,
+                initial_path,
                 default_project_name: self.project_name_input.clone(),
             }
         } else {
@@ -391,7 +490,6 @@ impl DesktopController {
 
     pub fn apply_save_project_as_dialog_result(&mut self, result: SaveFileDialogResult) {
         match result {
-            #[cfg(any(target_os = "windows", test))]
             SaveFileDialogResult::Selected(chosen) => {
                 let _ = self.save_project_as_to_path(&chosen);
             }
@@ -428,7 +526,6 @@ impl DesktopController {
             return false;
         }
         match result {
-            #[cfg(any(target_os = "windows", test))]
             SaveFileDialogResult::Selected(chosen) => {
                 let Some(action) = self.pending_unsaved_action.clone() else {
                     return false;
@@ -3007,13 +3104,19 @@ mod tests {
     }
 
     struct MockDialogs {
-        open_project_result: RefCell<Option<String>>,
+        open_project_result: RefCell<OpenFileDialogResult>,
+        open_wav_result: RefCell<OpenFileDialogResult>,
         save_project_result: RefCell<SaveFileDialogResult>,
         folder_result: RefCell<FolderDialogResult>,
         source_wav_folder_result: RefCell<FolderDialogResult>,
+        last_open_project_initial_path: RefCell<Option<String>>,
+        last_open_wav_initial_dir: RefCell<Option<PathBuf>>,
+        last_save_initial_path: RefCell<Option<String>>,
+        last_save_default_name: RefCell<Option<String>>,
         last_folder_initial_dir: RefCell<Option<PathBuf>>,
         last_source_wav_initial_dir: RefCell<Option<PathBuf>>,
         open_calls: std::cell::Cell<usize>,
+        open_wav_calls: std::cell::Cell<usize>,
         save_calls: std::cell::Cell<usize>,
         folder_calls: std::cell::Cell<usize>,
         source_wav_folder_calls: std::cell::Cell<usize>,
@@ -3022,13 +3125,19 @@ mod tests {
     impl MockDialogs {
         fn new() -> Self {
             Self {
-                open_project_result: RefCell::new(None),
+                open_project_result: RefCell::new(OpenFileDialogResult::Cancelled),
+                open_wav_result: RefCell::new(OpenFileDialogResult::Cancelled),
                 save_project_result: RefCell::new(SaveFileDialogResult::Cancelled),
                 folder_result: RefCell::new(FolderDialogResult::Cancelled),
                 source_wav_folder_result: RefCell::new(FolderDialogResult::Cancelled),
+                last_open_project_initial_path: RefCell::new(None),
+                last_open_wav_initial_dir: RefCell::new(None),
+                last_save_initial_path: RefCell::new(None),
+                last_save_default_name: RefCell::new(None),
                 last_folder_initial_dir: RefCell::new(None),
                 last_source_wav_initial_dir: RefCell::new(None),
                 open_calls: std::cell::Cell::new(0),
+                open_wav_calls: std::cell::Cell::new(0),
                 save_calls: std::cell::Cell::new(0),
                 folder_calls: std::cell::Cell::new(0),
                 source_wav_folder_calls: std::cell::Cell::new(0),
@@ -3037,17 +3146,26 @@ mod tests {
     }
 
     impl DesktopDialogs for MockDialogs {
-        fn pick_open_studio_project(&self, _initial_path: &str) -> Option<String> {
+        fn pick_open_studio_project(&self, initial_path: &str) -> OpenFileDialogResult {
             self.open_calls.update(|v| v + 1);
+            *self.last_open_project_initial_path.borrow_mut() = Some(initial_path.to_string());
             self.open_project_result.borrow().clone()
+        }
+
+        fn pick_open_wav_file(&self, initial_dir_hint: Option<&Path>) -> OpenFileDialogResult {
+            self.open_wav_calls.update(|v| v + 1);
+            *self.last_open_wav_initial_dir.borrow_mut() = initial_dir_hint.map(Path::to_path_buf);
+            self.open_wav_result.borrow().clone()
         }
 
         fn pick_save_studio_project(
             &self,
-            _initial_path: &str,
-            _default_project_name: &str,
+            initial_path: &str,
+            default_project_name: &str,
         ) -> SaveFileDialogResult {
             self.save_calls.update(|v| v + 1);
+            *self.last_save_initial_path.borrow_mut() = Some(initial_path.to_string());
+            *self.last_save_default_name.borrow_mut() = Some(default_project_name.to_string());
             self.save_project_result.borrow().clone()
         }
 
@@ -3292,7 +3410,8 @@ mod tests {
         assert!(!opener.status_is_error);
         assert!(opener.status_banner.contains("Open project cancelled"));
 
-        *dialogs.open_project_result.borrow_mut() = Some(proj_a.to_string_lossy().into_owned());
+        *dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_a.to_string_lossy().into_owned());
         opener.browse_open_project(&dialogs);
         assert_eq!(dialogs.open_calls.get(), 2);
         assert!(!opener.status_is_error);
@@ -3785,6 +3904,217 @@ mod tests {
             fs::read_to_string(&proj_c)
                 .unwrap()
                 .contains("Unsaved Guard Test")
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_open_project_dialogs_handle_selected_cancel_error_and_unsaved_guard() {
+        let root = temp_dir("open-proj-dialogs");
+        let proj_a = root.join("alpha.studio.json");
+        let proj_b = root.join("beta.studio.json");
+        copy_minimal_fixture_project(&proj_a);
+        copy_minimal_fixture_project(&proj_b);
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_a.to_string_lossy().into_owned();
+        ctrl.open_project();
+        assert!(!ctrl.status_is_error);
+        ctrl.project_name_input = "Unsaved Alpha".to_string();
+        ctrl.apply_metadata();
+        assert!(ctrl.has_unsaved_changes);
+
+        let dialogs = MockDialogs::new();
+
+        // 1. Cancellation preserves active project, input, and dirty flag.
+        *dialogs.open_project_result.borrow_mut() = OpenFileDialogResult::Cancelled;
+        ctrl.browse_open_project(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), 1);
+        assert_eq!(
+            dialogs.last_open_project_initial_path.borrow().as_deref(),
+            Some(proj_a.to_string_lossy().as_ref())
+        );
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.status_banner.contains("Open project cancelled"));
+        assert!(ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.project_file_path(), Some(proj_a.as_path()));
+        assert_eq!(ctrl.project_path_input, proj_a.to_string_lossy());
+
+        // 2. Native dialog error reports error and preserves active project, input, and dirty flag.
+        *dialogs.open_project_result.borrow_mut() = OpenFileDialogResult::Error(
+            "No supported Linux native open project dialog binary was found".to_string(),
+        );
+        ctrl.browse_open_project(&dialogs);
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.status_banner.contains("open project dialog"));
+        assert!(ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.project_file_path(), Some(proj_a.as_path()));
+        assert_eq!(ctrl.project_path_input, proj_a.to_string_lossy());
+
+        // 3. Empty Selected path surfaces explicit error without clearing active path/dirty flag.
+        *dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected("   ".to_string());
+        ctrl.browse_open_project(&dialogs);
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.status_banner.contains("empty file path"));
+        assert!(ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.project_file_path(), Some(proj_a.as_path()));
+        assert_eq!(ctrl.project_path_input, proj_a.to_string_lossy());
+
+        // 4. Selecting another project while dirty triggers the unsaved-changes guard.
+        *dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_b.to_string_lossy().into_owned());
+        ctrl.browse_open_project(&dialogs);
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.has_unsaved_changes);
+        std::assert_matches!(
+            ctrl.pending_unsaved_action,
+            Some(PendingProjectAction::OpenProject(ref path)) if path == &proj_b.to_string_lossy()
+        );
+
+        // Discarding pending edits completes opening proj_b cleanly.
+        assert!(!ctrl.confirm_unsaved_discard());
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.project_file_path(), Some(proj_b.as_path()));
+
+        // 5. open_project_with_dialogs prompts when input is a directory and opens directly on file path.
+        ctrl.project_path_input = root.to_string_lossy().into_owned();
+        *dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_a.to_string_lossy().into_owned());
+        let calls_before = dialogs.open_calls.get();
+        ctrl.open_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), calls_before + 1);
+        assert_eq!(ctrl.project_file_path(), Some(proj_a.as_path()));
+
+        ctrl.project_path_input = proj_b.to_string_lossy().into_owned();
+        ctrl.open_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), calls_before + 1);
+        assert_eq!(ctrl.project_file_path(), Some(proj_b.as_path()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_open_wav_dialogs_cover_hints_relative_paths_cancel_and_errors() {
+        let root = temp_dir("open-wav-dialogs");
+        let proj_dir = root.join("proj");
+        let raw_dir = proj_dir.join("raw");
+        let outside_dir = root.join("outside");
+        fs::create_dir_all(&raw_dir).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+
+        let proj_path = proj_dir.join("audio.studio.json");
+        let inside_wav = raw_dir.join("ping.wav");
+        let outside_wav = outside_dir.join("boom.wav");
+        fs::write(&inside_wav, make_test_wav(1, 48_000, 16, 128)).unwrap();
+        fs::write(&outside_wav, make_test_wav(1, 48_000, 16, 128)).unwrap();
+
+        let dialogs = MockDialogs::new();
+
+        // Unsaved project without source_wav_dir falls back to cwd.
+        let mut unsaved = DesktopController::new();
+        *dialogs.open_wav_result.borrow_mut() = OpenFileDialogResult::Cancelled;
+        unsaved.browse_wav_for_sound(&dialogs);
+        assert_eq!(
+            *dialogs.last_open_wav_initial_dir.borrow(),
+            std::env::current_dir().ok().filter(|p| p.is_dir())
+        );
+        assert!(!unsaved.status_is_error);
+        assert!(unsaved.status_banner.contains("cancelled"));
+
+        // Saved project with valid relative source_wav_dir initializes chooser to proj_dir/raw.
+        let mut ctrl = DesktopController::new();
+        ctrl.source_wav_dir_input = "raw".to_string();
+        ctrl.apply_metadata();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.has_unsaved_changes);
+
+        *dialogs.open_wav_result.borrow_mut() =
+            OpenFileDialogResult::Selected(inside_wav.to_string_lossy().into_owned());
+        ctrl.browse_wav_for_sound(&dialogs);
+        assert_eq!(
+            *dialogs.last_open_wav_initial_dir.borrow(),
+            Some(raw_dir.clone())
+        );
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.sound_form.source_path, "raw/ping.wav");
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Outside WAV stays absolute for Assets form.
+        *dialogs.open_wav_result.borrow_mut() =
+            OpenFileDialogResult::Selected(outside_wav.to_string_lossy().into_owned());
+        ctrl.browse_wav_for_asset(&dialogs);
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.asset_form.source_path, outside_wav.to_string_lossy());
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Missing source_wav_dir falls back to project_dir.
+        ctrl.source_wav_dir_input = "missing_raw".to_string();
+        *dialogs.open_wav_result.borrow_mut() = OpenFileDialogResult::Cancelled;
+        ctrl.browse_wav_for_asset(&dialogs);
+        assert_eq!(*dialogs.last_open_wav_initial_dir.borrow(), Some(proj_dir));
+        assert_eq!(ctrl.asset_form.source_path, outside_wav.to_string_lossy());
+
+        // Error preserves prior form paths and dirty flag.
+        *dialogs.open_wav_result.borrow_mut() =
+            OpenFileDialogResult::Error("macOS open WAV dialog failed: display error".to_string());
+        ctrl.browse_wav_for_sound(&dialogs);
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.status_banner.contains("display error"));
+        assert_eq!(ctrl.sound_form.source_path, "raw/ping.wav");
+        assert!(!ctrl.has_unsaved_changes);
+
+        *dialogs.open_wav_result.borrow_mut() = OpenFileDialogResult::Selected("   ".to_string());
+        ctrl.browse_wav_for_asset(&dialogs);
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.status_banner.contains("empty"));
+        assert_eq!(ctrl.asset_form.source_path, outside_wav.to_string_lossy());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_save_as_initializes_from_active_project_when_input_cleared_and_keeps_guard_on_error()
+     {
+        let root = temp_dir("save-as-init-and-guard-err");
+        let proj_a = root.join("alpha.studio.json");
+        copy_minimal_fixture_project(&proj_a);
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_a.to_string_lossy().into_owned();
+        ctrl.open_project();
+        ctrl.project_name_input = "Cleared Input Test".to_string();
+        ctrl.apply_metadata();
+
+        ctrl.project_path_input.clear();
+        let dialogs = MockDialogs::new();
+        *dialogs.save_project_result.borrow_mut() = SaveFileDialogResult::Cancelled;
+        ctrl.save_project_as_with_dialogs(&dialogs);
+        assert_eq!(
+            dialogs.last_save_initial_path.borrow().as_deref(),
+            Some(proj_a.to_string_lossy().as_ref())
+        );
+        assert_eq!(
+            dialogs.last_save_default_name.borrow().as_deref(),
+            Some("Cleared Input Test")
+        );
+
+        let mut unsaved = DesktopController::new();
+        unsaved.project_name_input = "Guard Error".to_string();
+        unsaved.apply_metadata();
+        unsaved.request_new_project();
+        *dialogs.save_project_result.borrow_mut() =
+            SaveFileDialogResult::Error("Linux Save As dialog failed: missing zenity".to_string());
+        assert!(!unsaved.confirm_unsaved_save_with_dialogs(&dialogs));
+        assert!(unsaved.status_is_error);
+        assert!(unsaved.status_banner.contains("missing zenity"));
+        assert!(unsaved.has_unsaved_changes);
+        assert_eq!(
+            unsaved.pending_unsaved_action,
+            Some(PendingProjectAction::NewProject)
         );
 
         let _ = fs::remove_dir_all(&root);
