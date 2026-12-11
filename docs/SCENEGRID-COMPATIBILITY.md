@@ -223,3 +223,253 @@ Target a strict, verified subset across all three user-selectable packaging mode
    - `minimal-valid`: 1 bus (`master`, `gain: 1.0`), 1 WAV sound, 1 bank (`main`: `{ "sounds": [...] }`), empty `snapshots: {}` and `events: {}` (matching `MinimalRuntimeConfig.test.ts`).
    - `multi-bus-basic`: 2 buses (`master`, `sfx` sending to `master`), 2 WAV sounds across 2 banks, 1 bus-gain snapshot, 1 `play`/`stop` event pair.
    - `invalid-cases` (negative tests): sound missing from all banks, sound duplicated in 2 banks, cyclic bus send (`A -> B -> A`), unknown `busId`, and high-priority RAM quota breach.
+
+---
+
+## 10. M3 Audited Contract (Pinned at `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5`)
+
+> **Audit scope:** Read-only inspection of `rapt0p7/scenegrid-console` at pinned commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (`@scene-grid/engine@0.3.0`) covering `packages/mcp-server/generated/schema.json` (Draft-07), `@scene-grid/engine` TypeScript ports/types, `ConsistencyChecker` rules, and runtime consumers prior to M3 Rust/Slint implementation.
+
+### 10.1 Bus `filter` and `sidechain`
+
+**Audited Console sources (`7dfbcb35`):**
+- `packages/engine/src/Domain/BusSystem/Ports/IBuses.ts`
+- `packages/engine/src/Domain/BusSystem/Ports/IFilter.ts`
+- `packages/engine/src/Infrastructure/types/IFilter.ts`
+- `packages/mcp-server/generated/schema.json` (`IBus` L103–148, `IFilter` L149–158, `IBiquadConfig` L159–173, `AudioFilterType` L174–177, `IReverbConfig` L178–193)
+- `packages/engine/src/Domain/Validation/Rules/BusesRule.ts`
+- `packages/engine/src/Infrastructure/busSystem/AudioBus.ts`, `AudioBusSystem.ts`
+- `packages/engine/src/Infrastructure/plugins/FiltersPlugin.ts`, `SidechainDucker.ts`
+- `packages/engine/src/Domain/BusSystem/ValueObjects/filterEquals.ts`
+
+**Draft-07 `schema.json` & TypeScript Port Constraints:**
+- **`IBus.filter`** (optional, `$ref: #/definitions/IFilter` = `anyOf: [IBiquadConfig, IReverbConfig]`):
+  - **`IBiquadConfig`:**
+    - `type` (**required**, `string`): enum of 8 Web Audio biquad types — `"lowpass" | "highpass" | "bandpass" | "lowshelf" | "highshelf" | "peaking" | "notch" | "allpass"`.
+    - `frequency` (**required**, `number`): no `minimum`/`maximum` in `schema.json`.
+    - `Q` (optional, `number`): **uppercase `"Q"`** (not `"q"`), no `minimum`/`maximum` in `schema.json`.
+    - **No `gain` field:** Domain `IBiquadConfig` (`Domain/BusSystem/Ports/IFilter.ts`) and `schema.json` do **not** declare a `gain` property (unlike `Infrastructure/types/IFilter.ts` `IFilterConfig` used for per-voice `NodeChain` filters). Studio must not emit `gain` on bus or snapshot filters.
+  - **`IReverbConfig`:**
+    - `type` (**required**, `string`, `const: "reverb"`).
+    - `reverbTime` (optional, `number`): no `minimum`/`maximum` in `schema.json`.
+    - `reverbDecay` (optional, `number`): no `minimum`/`maximum` in `schema.json`.
+    - Domain `IReverbConfig` declares `frequency?: never` (omitted in `schema.json`); Studio must never emit `frequency` or `Q` on `reverb`.
+- **`IBus.sidechain`** (optional, `object`):
+  - Single property `enabled` (**required** when `sidechain` object is present, `boolean`).
+  - No additional sidechain parameters (`attack`, `release`, `lookahead`, `threshold`, etc.) exist in `IBus` or `schema.json`.
+
+**`ConsistencyChecker` (`BusesRule.ts`) — Errors vs. Warnings:**
+- **Errors only** (zero warnings emitted by `BusesRule`):
+  - When `busCfg.filter` is defined: asserts `filter` is `object` and `filter.type` is required `string`.
+  - When `busCfg.sidechain` is defined: asserts `sidechain` is `object`; if `sidechain.enabled` is defined, asserts it is `boolean`.
+- **Schema vs. `ConsistencyChecker` gaps:**
+  - `BusesRule` does **not** check `filter.type` against the 9 enum values, does **not** require `frequency` on biquad filters, does **not** type/range-check `frequency`, `Q`, `reverbTime`, or `reverbDecay`, and does **not** reject `frequency` on `reverb`. Draft-07 `schema.json` enforces the enum and biquad `required: ["type", "frequency"]`, while neither enforces numeric bounds.
+  - `BusesRule` accepts `sidechain: {}` (omitted `enabled`), whereas `schema.json` requires `"required": ["enabled"]`.
+  - Neither `BusesRule` nor `DuckingTargetRule` warns if `sidechain: { enabled: true }` has no referencing sound.
+
+**Runtime Defaults & Nuances:**
+- `FiltersPlugin.createNode()` applies `type`, `frequency`, and `Q` (ignoring `gain`); omitted `Q` uses the browser's `BiquadFilterNode` default. For `'reverb'`, `reverbTime` defaults to `2` (seconds) and `reverbDecay` defaults to `2` (envelope exponent `(1 - n)^decay`). Because `generateImpulseResponse()` computes `length = sampleRate * duration` and calls `context.createBuffer(2, length, sampleRate)`, non-positive `reverbTime` (`<= 0`) will fail at runtime — Studio preflight should enforce finite numeric values with `frequency > 0` (e.g. `20..20_000` Hz warning/bounds), `Q > 0`, `reverbTime > 0`, and `reverbDecay > 0` (or `>= 0`).
+- `AudioBus.applyFilterTarget()` clamps RTPC-modulated biquad `frequency` to `[20, 20_000]` Hz. `isFilterEqual()` (`filterEquals.ts`) compares only `(reverbTime, reverbDecay)` for `'reverb'` and `(frequency, Q)` for biquad types.
+- `AudioBusSystem` treats omitted `sidechain` or `sidechain.enabled: false` identically (`Boolean(busConfig.sidechain?.enabled)`). When `enabled: true`, `createSidechain()` creates a `SidechainDucker` using internal constructor defaults (no config fields are forwarded from `IBus.sidechain`). Studio should omit `sidechain` when disabled (or emit `{ "enabled": true }` only when enabled) to keep M1/M2 outputs byte-identical.
+
+---
+
+### 10.2 Snapshot `filter` and `sends` Overrides + `GhostDuckingRule`
+
+**Audited Console sources (`7dfbcb35`):**
+- `packages/engine/src/Domain/Mixer/Ports/ISnapshots.ts`
+- `packages/engine/src/Domain/Mixer/Ports/IMixerTransitionEngine.ts`
+- `packages/mcp-server/generated/schema.json` (`ISnapshots` / `ISnapshot` / `MixerSnapshot` L284–354, `Sends` L355–360)
+- `packages/engine/src/Domain/Validation/Rules/SnapshotsRule.ts`
+- `packages/engine/src/Domain/Validation/Rules/GhostDuckingRule.ts`
+- `packages/engine/src/Domain/Validation/Rules/RoutingCyclesRule.ts`
+- `packages/engine/src/Domain/Mixer/MixerStateResolver.ts`, `MixerTransitionEngine.ts`, `MixerSnapshotManager.ts`
+- `packages/shared/src/guards.ts`
+
+**Draft-07 `schema.json` & TypeScript Port Constraints:**
+- `MixerSnapshot = Partial<MixerState>`: top-level `buses` and `metadata` are optional. (`metadata: { snapshotId?, timestamp }` is runtime-stamped by `MixerSnapshotManager.activateSnapshot()` and must not be emitted in authored configs.)
+- **Critical `schema.json` requirement on `snapshots.<snapshotId>.buses.<busId>`:**
+  - `gain` (**required** in `schema.json` L338 `"required": ["gain"]`, `number`): because `MixerState.buses[BusId].gain` is non-optional (`Partial<MixerState>` is shallow), Draft-07 `schema.json` **requires** numeric `gain` on every snapshot bus entry even when overriding only `filter` or `sends`. Studio **must always emit explicit numeric `gain`** on every `snapshots.<id>.buses.<busId>` entry to pass Ajv `schema.json` validation.
+  - `filter` (optional, `anyOf: [IFilter, { "type": "null" }]`):
+    - omitted -> inherit base/lower-layer bus filter;
+    - `IFilter` (`IBiquadConfig` or `IReverbConfig`) -> replace bus filter;
+    - `null` -> explicitly clear/bypass the bus filter.
+  - `sends` (optional, `$ref: #/definitions/Sends` = `Record<BusId, number | null>`, `additionalProperties: { "type": ["number", "null"] }`):
+    - omitted -> inherit base/lower-layer sends;
+    - `number` -> override/modulate send level to target bus;
+    - `null` -> explicitly remove that send target.
+  - No `minimum`/`maximum` bounds on `gain` or `sends` values in `schema.json`.
+
+**`ConsistencyChecker` (`SnapshotsRule.ts` & `GhostDuckingRule.ts`) — Errors vs. Warnings:**
+- **`SnapshotsRule` — Errors only** (zero warnings):
+  - `busId` must exist in `config.buses` (error: `Snapshot "<id>" refers to unknown bus "<busId>"`).
+  - `gain` is checked as optional `number` (`if (isDefined(busState.gain))`) — **more permissive than `schema.json`**, which requires `gain`.
+  - `filter`: because `isDefined(null)` is `false` (`guards.ts`), `filter: null` passes without error; non-null `filter` only asserts `filter.type` is required `string` (does not check enum or biquad/reverb parameters).
+  - `sends`: asserts `sends` is `object`; for each `[targetBus, sendGain]`, `assertOptionalType(..., 'number')` allows `null` (via `isAbsent(null) === true`) and verifies `targetBus` exists in `config.buses` (error: `Snapshot "<id>" bus "<busId>" sends to unknown bus "<targetBus>"`).
+  - **Gaps in `SnapshotsRule` / `RoutingCyclesRule`:** Neither `SnapshotsRule` nor `RoutingCyclesRule` checks snapshot `sends` for **self-sends** (`busId === targetBus`) or **snapshot-introduced routing cycles** (`RoutingCyclesRule` inspects only `config.buses[*].sends`). Neither checks numeric gain bounds. Studio preflight should defensively reject snapshot self-sends and cycles in the effective bus+snapshot send graph.
+- **`GhostDuckingRule` — Warnings only** (never errors; however, fails `verify.mjs --fail-on-warnings`):
+  - Returns early if `snapshots`, `soundMap`, or `buses` is absent.
+  - For each `[soundId, soundCfg]` in `soundMap` where `soundCfg` is a non-null object with defined `ducking` and a `busId` (`parentBusId`) present in `config.buses`:
+    - Note: does **not** check whether `ducking.target` is defined/non-empty (even `ducking: {}` triggers the check).
+    - For each `[snapshotId, snapshotCfg]` in `snapshots` where `snapshotCfg.buses` is defined (including empty `{}`):
+      - Computes `logicalGain`: `snapshotCfg.buses[parentBusId].gain` if both the bus entry and its `gain` are defined, else `config.buses[parentBusId]?.gain ?? 1`.
+      - If `logicalGain === 0` (strict equality to `0`), emits **warning**:
+        `Ghost Ducking Risk: Sound "<soundId>" on bus "<parentBusId>" triggers ducking on [<targets>]. However, bus "<parentBusId>" has a logical gain of 0 in snapshot "<snapshotId>". This will cause silent ducking.`
+  - **Diagnostic intent:** Sound voices tap sidechain triggers pre-bus (`NodeChain.sidechainTriggerNode`), so muting `parentBusId` (`gain: 0`) in a snapshot (or via base bus `gain: 0` when any snapshot has a `buses` object) silences the trigger sound on its bus while still ducking target buses.
+
+**Runtime Nuances:**
+- `MixerStateResolver.resolveBus()` multiplies `clamp(baseGain * patchGain, 0, 4)` across stacked mixer layers (defaulting omitted `patchGain` to `1`).
+- `MixerStateResolver.resolveSends()` deletes targets set to `null`; for numeric `patchValue`, if `base[target]` is defined it **multiplies** `clamp(baseValue * patchValue, 0, 4)`, otherwise it sets `clamp(patchValue, 0, 4)`.
+- `MixerStateResolver.resolveFilter()` returns `null` for `patch === null`, `patch` when defined, and `base ?? null` when omitted.
+
+---
+
+### 10.3 Leaf Sound `ducking`, `tail`, `spatial`, and `hasPanner`
+
+**Audited Console sources (`7dfbcb35`):**
+- `packages/engine/src/Domain/Configuration/Ports/ISoundConfig.ts`
+- `packages/mcp-server/generated/schema.json` (`ISoundConfig` L392–448, `IDuckingConfig` L463–483, `ISpatialConfig` L500–521)
+- `packages/engine/src/Domain/Validation/Rules/DuckingTargetRule.ts`, `SpatialSettingsRule.ts`, `SoundMapRule.ts`
+- `packages/engine/src/Domain/Managers/DuckingManager.ts`, `Domain/Router/AudioRouter.ts`
+- `packages/engine/src/Infrastructure/nodes/NodeChain.ts`, `AudioNodeFactory.ts`
+- `packages/engine/src/Infrastructure/plugins/SidechainDucker.ts`
+- `packages/engine/src/Application/AudioEngine.ts`, `Infrastructure/instance/SoundPoolManager.ts`
+
+**1. `ducking` (`ISoundConfig.ducking?: IDuckingConfig`):**
+- **Draft-07 `schema.json` (`IDuckingConfig` L463–483):** Both fields optional (no `required`):
+  - `target`: `BusId | BusId[]` (`string` or `string[]`).
+  - `intensity`: `number` (no `minimum`/`maximum` in `schema.json`).
+- **`ConsistencyChecker` (`DuckingTargetRule.ts`) — Errors only** (zero warnings):
+  - Asserts `ducking` is `object` when defined.
+  - When `ducking.target` is defined, normalizes `string | string[]` and checks each target:
+    - non-string -> error (`Sound "<id>" has non-string ducking target`);
+    - unknown bus ID -> error (`Sound "<id>" has invalid ducking target "<target>"`);
+    - target bus missing `sidechain` or `sidechain.enabled !== true` -> error (`Sound "<id>" targets bus "<target>" for ducking, but sidechain is not enabled on "<target>" bus.`).
+  - Does **not** validate `ducking.intensity` type or bounds, does **not** reject empty `target: []` or omitted `target`, and **permits** a sound to duck its own `busId` (explicitly tested in `DuckingTargetRule.test.ts`).
+- **Runtime defaults & nuances:**
+  - `AudioRouter.applyConfigToPlayback()` triggers ducking only when `config.ducking?.target` is truthy and defaults `intensity` to `1` (`config.ducking.intensity ?? 1`).
+  - **Upstream multi-target intensity nuance (`DuckingManager.ts` L24–30):** When `target` is an array of 2+ buses and `intensity` is a single number (the only schema-valid type), `DuckingManager.triggerDucking()` wraps `intensity` as `[intensity]` and indexes `intensityArray[index] ?? 1`, so `index >= 1` receives `1` instead of the authored `intensity`. Studio exports standard `IDuckingConfig` (`intensity?: number`), and should document this upstream runtime quirk rather than inventing an array-typed `intensity` (which would violate `schema.json`).
+
+**2. `tail` (`ISoundConfig.tail?: SoundId`):**
+- **Critical type finding:** On leaf sounds (`IBaseSoundConfig` / `ISoundConfig`), `tail` is **NOT** a numeric duration — it is an optional **`SoundId` string** (`"$ref": "#/definitions/SoundId"`, `schema.json` L424–426; example in `examples/audio-config/SoundMap.ts`: `tail: 'kickDrum2'`). *(Numeric tail durations belong exclusively to SmartLoop regions and `IMagnetConfig.tailDuration` in M6.)*
+- **`ConsistencyChecker`:** **No validation rule** checks `ISoundConfig.tail` in `7dfbcb35` (neither type nor existence in `soundMap`/`manifest` nor self-reference).
+- **Runtime behavior (`AudioRouter.ts` L206–221, L247–269):** When `stop(id, options)` runs with `options?.allowTail ?? true`, `spawnTailForPlayback()` calls `this.play(config.tail)` and copies the stopped voice's 3D panner position if present. If `config.tail` does not exist in `soundMap`, `AudioRouter.play()` logs a warning and drops it. Studio preflight should validate that `tail` (if set) references an existing defined sound (and guard against self-tail loops).
+
+**3. `spatial` (`ISoundConfig.spatial?: ISpatialConfig | boolean`) and `hasPanner` (`ISoundConfig.hasPanner?: boolean`):**
+- **Draft-07 `schema.json` (`ISoundConfig` L433–445, `ISpatialConfig` L500–521):**
+  - `spatial` (optional): `boolean` or `ISpatialConfig` object.
+  - `ISpatialConfig` (all fields optional, no `required`, no numeric bounds in `schema.json`):
+    - `distanceModel`: `"exponential" | "inverse" | "linear"`.
+    - `refDistance`: `number`.
+    - `maxDistance`: `number`.
+    - `rolloffFactor`: `number`.
+    - `panningModel`: `"HRTF" | "equalpower"` (note uppercase `"HRTF"`).
+  - `hasPanner` (optional): `boolean`.
+- **`ConsistencyChecker` (`SpatialSettingsRule.ts`) — Errors only** (zero warnings):
+  - Accepts absent `spatial`, `true`, `false`, or plain object; rejects arrays and other primitives with error (`Type Error at "soundMap.<id>.spatial": expected boolean or object, got <type>`).
+  - Validates `distanceModel` against `['linear', 'inverse', 'exponential']` (error on invalid).
+  - Validates `panningModel` against `['equalpower', 'HRTF']` (error on invalid).
+  - Asserts `refDistance`, `maxDistance`, and `rolloffFactor` are optional `number`s (no numeric range or `refDistance <= maxDistance` check).
+  - **`hasPanner` is NOT checked** by `SpatialSettingsRule` or `SoundMapRule` (only boolean-typed in `schema.json`), and **no error or warning** is emitted when both `spatial` (truthy) and `hasPanner: true` are set.
+- **Runtime defaults, clamps & precedence (`NodeChain.ts` L37–43, L112–123; `AudioNodeFactory.ts` L260–276):**
+  - **Precedence:** `if (options.spatial) { create3DPanner(...) } else if (options.hasPanner) { createStereoPanner(0) }`. Truthy `spatial` (`true` or `{...}`) always creates a 3D `PannerNode` and silently shadows `hasPanner: true` (2D `StereoPannerNode`). Studio may surface a non-blocking UX/preflight warning when both are enabled.
+  - **3D Panner defaults & clamps (`AudioNodeFactory.mutate3DPanner`):** `panningModel = 'HRTF'`, `distanceModel = 'inverse'`, `refDistance = clamp(val ?? 1, 0.1, 10_000)`, `maxDistance = clamp(val ?? 10_000, refDistance, 100_000)`, `rolloffFactor = clamp(val ?? 1, 0, 10)`.
+  - **Upstream pooling nuance (`AudioEngine.ts` L551–576; `SoundPoolManager.ts` L41–48, L86):** In `7dfbcb35`, `AudioEngine.createSoundPool()` passes `voiceConfigResolver` without `soundConfigResolver`, while `createSoundInstance()` reads `soundConfig?.spatial` and `soundConfig?.hasPanner`; this is an upstream runtime detail and does not change the config schema.
+
+---
+
+### 10.4 Expanded Non-RTPC / Non-Music Event Actions & Action Metadata
+
+**Audited Console sources (`7dfbcb35`):**
+- `packages/engine/src/Domain/Configuration/Ports/IEventConfig.ts`
+- `packages/mcp-server/generated/schema.json` (`IEventMap` / `IEventConfig` / `EventAction` and all 16 action schemas, L1008–1627)
+- `packages/engine/src/Domain/Validation/Rules/EventsRule.ts`
+- `packages/engine/src/Domain/Validation/Core/ValidationContext.ts` (`checkTargetExists`)
+- `packages/engine/src/Domain/Orchestration/AudioEventOrchestrator.ts`
+- `packages/engine/src/Domain/Mixer/MixerLayer.ts` (`PRIORITY`)
+
+**Attachment Level of `delay`, `probability`, and `tags` (Action-Level, NOT Event-Level):**
+- `IEventConfig` contains **only** `{ actions: EventAction[] }` (`schema.json` L1014–1025).
+- `delay`, `probability`, `tags` (and deferred `condition`) live on **`IBaseEventAction`** — i.e., **per action** inside `events.<eventId>.actions[i]`:
+  - `delay?: number` (milliseconds): optional `number` in `schema.json` (no `minimum`); `EventsRule` emits **error** if not `number` or `< 0` (`delay: 0` valid). Runtime schedules action if `delay > 0`.
+  - `probability?: number`: optional `number` in `schema.json` (no bounds); `EventsRule` emits **error** if not `number` or `< 0 || > 1` (`0.0` and `1.0` valid). Runtime skips action if `prng.next() > probability`.
+  - `tags?: string[]`: optional `string[]` in `schema.json`; `EventsRule` emits **error** if not array or any item is not `string` (empty `[]` valid). Runtime attaches tags to delayed scheduled actions and active `play`/`start_loop` playbacks for `cancel_pending`.
+
+**M1 + M3 Event Action Contract Table (11 of 16 `EventAction` variants):**
+
+| Action `type` | Required JSON fields | Optional JSON fields *(beyond `delay`, `probability`, `tags`)* | `EventsRule` Errors | `EventsRule` Warnings | Runtime / Schema Nuances |
+|---|---|---|---|---|---|
+| `play` *(M1+M3)* | `type`, `target` (`SoundId`) | — | `target` missing/non-string | `target` missing from both `manifest` and `soundMap` | `AudioEventOrchestrator` tracks playback IDs when `tags` present. |
+| `stop` *(M1+M3)* | `type`, `target` (`SoundId`) | `options?: { allowTail?: boolean, fadeOut?: number (ms) }` | `target` missing/non-string; `options` non-object; wrong types on `allowTail`/`fadeOut` | `target` missing from both `manifest` and `soundMap` | Exact field is `options.fadeOut` (ms, not `fadeTime`). Neither `schema.json` nor `EventsRule` rejects negative `fadeOut`; Studio preflight enforces `>= 0`. |
+| `pause` *(M3)* | `type`, `target` (`SoundId`) | — | `target` missing/non-string | `target` missing from both `manifest` and `soundMap` | Calls `router.pause(target)`. |
+| `resume` *(M3)* | `type`, `target` (`SoundId`) | — | `target` missing/non-string | `target` missing from both `manifest` and `soundMap` | Calls `router.resume(target)`. |
+| `set_mixer_state` *(M3)* | `type`, **`snapshotName`** (`SnapshotId`) | — | `snapshotName` missing/non-string | None | Exact field is `snapshotName` (not `snapshotId`/`stateId`). **`EventsRule` does NOT verify `snapshotName` exists in `config.snapshots`!** Runtime activates layer `'scene_main'` at `PRIORITY.BASE` (`0`), default fade `500` ms (silently no-ops if snapshot missing). Studio preflight should validate `snapshotName` against `project.snapshots`. |
+| `add_mixer_modifier` *(M3)* | `type`, **`snapshotName`** (`SnapshotId`), **`modifierId`** (`LayerId`) | `priority?: number` | `snapshotName` or `modifierId` missing/non-string; `priority` non-number | None | **`EventsRule` does NOT verify `snapshotName` exists in `config.snapshots`!** Runtime defaults `priority` to `PRIORITY.OVERLAY` (`100`; constants: `BASE=0`, `OVERLAY=100`, `MODAL=200`, `TRANSIENT=300`; higher wins). |
+| `remove_mixer_modifier` *(M3)* | `type`, **`modifierId`** (`LayerId`) | — | `modifierId` missing/non-string | None | Calls `mixer.clearLayer(modifierId)` (dynamic layer ID; no static table to cross-check). |
+| `trigger_event` *(M3)* | `type`, **`target`** (`EventId`) | — | `target` missing/non-string; `target` not in `config.events`; direct self-loop `target === eventId` | None | Exact field is `target` (not `eventId`). **`EventsRule` only checks direct self-loops (`A -> A`), NOT multi-hop cycles (`A -> B -> A`)!** Runtime caps recursion at `depth > 10`. Studio preflight must reject direct self-loops (and should guard multi-hop cycles). |
+| `load_bank` *(M3)* | `type`, **`target`** (`BankId`) | — | `target` missing/non-string; `target` not in `config.banks` | None | Exact field is `target` (not `bankId`). |
+| `unload_bank` *(M3)* | `type`, **`target`** (`BankId`) | — | `target` missing/non-string; `target` not in `config.banks` | None | Exact field is `target` (not `bankId`). |
+| `cancel_pending` *(M3)* | `type`, **`targetTags`** (`string[]`) | `stopActiveVoices?: boolean` | `targetTags` absent, non-array, or contains non-string | None | Empty `targetTags: []` passes schema and `EventsRule`. **`EventsRule` does NOT validate `stopActiveVoices`**, and **at runtime `AudioEventOrchestrator.handleCancelPendingAction()` ignores `stopActiveVoices`** (it always cancels matching delayed actions AND stops matching tagged active playbacks). |
+
+**Still-Deferred Event Actions & Base Field (5 of 16 actions + `condition`):**
+- **Deferred to M5 (RTPC):** `set_rtpc` (`param`, `value`) and action-level `condition` (`IConditionConfig`: `param`, `operator`, `value`, `hysteresis`).
+- **Deferred to M6 (Music / SmartLoop):** `start_loop` (`target`, `startRegion`), `stop_loop` (`target`), `music_transition` (`target`, `targetRegion`, `transitionRegionName?`, `options?`), `play_stinger` (`target`, `quantize?`, `referenceTrackId?`).
+
+---
+
+### 10.5 Optional `SceneGridRegistry` Type Augmentation in ES / TypeScript Barrel Export
+
+**Audited Console sources (`7dfbcb35`):**
+- `packages/engine/src/Application/Ports/SceneGridRegistry.ts`
+- `packages/engine/src/index.ts` (re-exports `export type { SceneGridRegistry }`)
+- `packages/engine/src/Application/AudioEngine.ts`, `Application/Ports/IAudioEngine.ts`
+- `packages/engine/package.json` (`"name": "@scene-grid/engine"`, `"types": "./dist/src/index.d.ts"`)
+- `packages/engine/README.md`, `examples/main.ts`, `examples/audio-config/index.ts`
+
+**Upstream Declaration & Consumption:**
+- Module specifier: **`'@scene-grid/engine'`**.
+- Exact interface name: **`SceneGridRegistry`** (`export interface SceneGridRegistry {}`).
+- Exact 5 recognized property keys (mapped via `ExtractRegistry<K>` -> `Autocomplete* = ExtractRegistry<K> | (string & {})`):
+  - `SoundIds` (`keyof typeof SoundMap`) -> `play`, `stop`, `pause`, `resume`, `music.playLoop`, `music.stopLoop`, `music.playStinger`
+  - `EventIds` (`keyof typeof Events`) -> `postEvent`
+  - `BankIds` (`keyof typeof BankManifest`) -> `banks.load`, `banks.unload`, `banks.getState`
+  - `SnapshotIds` (`keyof typeof Snapshots`) -> `mixer.setState`, `mixer.addModifier`
+  - `GameParamIds` (`keyof typeof RTPCManifest`) -> `rtpc.set`, `rtpc.get` *(omit in M3; omitted keys fall back to `string` via `ExtractRegistry` until M5 adds `RTPCManifest.ts`)*
+- **No `BusIds` property exists** in `SceneGridRegistry` at `7dfbcb35` — Studio must not emit `BusIds`.
+- Empty objects (`export default {} as const;` for `Events` or `Snapshots`) produce `keyof typeof Events = never`, which merges cleanly as `never | (string & {})` under `tsc --strict`.
+
+**Required Generated Shape & Verified `tsc --noEmit --strict` Behavior:**
+- Because Studio's `index.ts` uses `export { default as ... } from './....js';` (which does not bind identifiers in local scope), a generated augmentation requires local `import type` bindings **and** an explicit type-only import of `'@scene-grid/engine'`:
+  ```ts
+  import type {} from '@scene-grid/engine';
+  import type BankManifest from './BankManifest.js';
+  import type Events from './Events.js';
+  import type Snapshots from './Snapshots.js';
+  import type SoundMap from './SoundMap.js';
+
+  declare module '@scene-grid/engine' {
+      export interface SceneGridRegistry {
+          SoundIds: keyof typeof SoundMap;
+          EventIds: keyof typeof Events;
+          BankIds: keyof typeof BankManifest;
+          SnapshotIds: keyof typeof Snapshots;
+      }
+  }
+  ```
+- **Empirically verified `tsc --noEmit --strict` implications (tested against Console's `tsc`):**
+  1. **Why `import type {} from '@scene-grid/engine';` is required:** Without importing `'@scene-grid/engine'` in the compilation unit, TypeScript rejects `declare module '@scene-grid/engine'` with `TS2664: Invalid module name in augmentation, module '@scene-grid/engine' cannot be found.` even when `paths` maps `'@scene-grid/engine'` to `packages/engine/dist/src/index.d.ts`. Adding `import type {} from '@scene-grid/engine';` (erased at emit time, zero runtime side effects) resolves the module and passes `tsc --noEmit --strict` with exit code `0`.
+  2. **Standalone `tsc` implication (without `@scene-grid/engine` installed/mapped):** Running standalone `tsc --noEmit --strict ... ts-barrel/index.ts` (as Studio's existing `compat-verify` CI job does for default fixtures) **fails** (`TS2307` / `TS2664`) if `declare module '@scene-grid/engine'` is emitted unconditionally.
+  3. **M3 Studio design requirement:** `SceneGridRegistry` augmentation **must be opt-in** (e.g., `ExportSettings.emit_registry_augmentation: bool`, defaulting to `false`) so existing/default TS barrel exports remain standalone-checkable and byte-identical. Verification of the opt-in augmentation requires passing a `tsconfig.json` (or `node_modules` resolution) that maps `'@scene-grid/engine'` (and `'@scene-grid/shared'`) to the built Console declaration files.
+
+---
+
+### 10.6 Cross-Format Mapping & M1/M2 Backward Compatibility
+
+- **Combined JSON (`scenegrid.config.json`):** All M3 fields serialize directly inside `buses`, `snapshots`, `soundMap`, and `events` (including explicit JSON `null` for snapshot `filter: null` and `sends.<busId>: null`). Top-level runtime scalars (`ramQuotaMb`, `globalVoiceLimit`, `seed`) remain Combined JSON only.
+- **Split JSON (`buses.json`, `snapshots.json`, `sound-map.json`, `events.json`, `banks.json`, `sound-manifest.json`, `audio-sizes.json`):** Identical per-domain JSON shapes to Combined JSON (`buses.json` gains `filter`/`sidechain`; `snapshots.json` gains `filter`/`sends`; `sound-map.json` gains `ducking`/`tail`/`spatial`/`hasPanner`; `events.json` gains M3 action types and action-level `delay`/`probability`/`tags`). No new split files are added in M3, and top-level runtime scalars remain omitted by contract.
+- **ES / TypeScript Barrel (`Buses.ts`, `Snapshots.ts`, `SoundMap.ts`, `Events.ts`, `BankManifest.ts`, `sound-manifest.json`, `audio-sizes.json`, `index.ts`):** Every `.ts` module wraps the exact normalized JSON payload in `export default <json> as const;`, preserving literal types and `null` overrides. Optional `SceneGridRegistry` augmentation applies exclusively to ES / TypeScript Barrel exports when explicitly enabled.
+- **Backward Compatibility for M1/M2 `.studio.json` & Golden Outputs:**
+  - All new M3 fields on `BusConfig`, `SnapshotBusConfig`, `SoundConfig`, `EventAction`, and `ExportSettings` must be additive and optional (`#[serde(default)]` + `skip_serializing_if` when unset/empty/`false`).
+  - Snapshot `filter` and `sends` overrides must represent a 3-state model (`Inherit` / omitted vs. `Override(value)` vs. `Clear` / explicit JSON `null`) cleanly in `.studio.json` without emitting `null` when inherited.
+  - Existing M1/M2 `.studio.json` fixtures (`minimal-valid`, `multi-bus-basic`) must continue to deserialize without migration and export **byte-identical** Combined JSON, Split JSON, ES/TS Barrel, and `aliases.json` outputs.
+  - Studio metadata (`studio_format_version`, `target_console_version`, `target_console_commit`, local paths) remains strictly confined to `.studio.json` and is never emitted into any SceneGrid payload.
