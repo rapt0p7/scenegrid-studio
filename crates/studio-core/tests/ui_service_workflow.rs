@@ -102,6 +102,8 @@ fn full_user_workflow_and_save_open_relative_wav_export_round_trip() {
         gain: 1.0,
         send_target: None,
         send_gain: None,
+        filter: None,
+        sidechain: None,
     })
     .unwrap();
     core.upsert_bus_from_input(BusUpsertInput {
@@ -109,6 +111,8 @@ fn full_user_workflow_and_save_open_relative_wav_export_round_trip() {
         gain: 0.9,
         send_target: Some("master".to_string()),
         send_gain: Some(0.5),
+        filter: None,
+        sidechain: None,
     })
     .unwrap();
 
@@ -219,6 +223,8 @@ fn service_negative_preflight_surfaces_structured_diagnostics() {
         gain: 1.0,
         send_target: Some("b".to_string()),
         send_gain: Some(0.5),
+        filter: None,
+        sidechain: None,
     })
     .unwrap();
     core.upsert_bus_from_input(BusUpsertInput {
@@ -226,6 +232,8 @@ fn service_negative_preflight_surfaces_structured_diagnostics() {
         gain: 1.0,
         send_target: Some("a".to_string()),
         send_gain: Some(0.5),
+        filter: None,
+        sidechain: None,
     })
     .unwrap();
 
@@ -523,6 +531,8 @@ fn runtime_export_settings_update_validate_round_trip_and_export_modes() {
         gain: 1.0,
         send_target: None,
         send_gain: None,
+        filter: None,
+        sidechain: None,
     })
     .unwrap();
     core.upsert_leaf_sound_from_input(LeafSoundUpsertInput {
@@ -804,6 +814,8 @@ fn source_wav_dir_update_validation_round_trip_and_relative_path_preservation() 
         gain: 1.0,
         send_target: None,
         send_gain: None,
+        filter: None,
+        sidechain: None,
     })
     .unwrap();
     core.upsert_leaf_sound_from_input(LeafSoundUpsertInput {
@@ -1149,4 +1161,74 @@ fn multi_action_event_list_operations_validation_round_trip_and_export() {
     let split_bundle = reopened.export_project().unwrap();
     let split_events: Value = serde_json::from_str(&split_bundle.files["events.json"]).unwrap();
     assert_eq!(split_events, combined_cfg["events"]);
+}
+
+#[test]
+fn service_upsert_bus_exposes_and_updates_filter_and_sidechain_views() {
+    use studio_core::operations::{BiquadFilterType, BusFilterConfig, BusSidechainConfig};
+
+    let mut core = StudioCore::new();
+    core.create_project("Bus Filter Service Flow");
+
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "sfx".to_string(),
+        gain: 0.9,
+        send_target: None,
+        send_gain: None,
+        filter: Some(BusFilterConfig::biquad(
+            BiquadFilterType::Notch,
+            1500.0,
+            Some(2.0),
+        )),
+        sidechain: Some(BusSidechainConfig { enabled: true }),
+    })
+    .unwrap();
+
+    let snapshot = core.project_snapshot_view().unwrap();
+    let sfx = snapshot.buses.iter().find(|b| b.id == "sfx").unwrap();
+    assert_eq!(
+        sfx.filter,
+        Some(BusFilterConfig::biquad(
+            BiquadFilterType::Notch,
+            1500.0,
+            Some(2.0)
+        ))
+    );
+    assert_eq!(sfx.sidechain, Some(BusSidechainConfig { enabled: true }));
+
+    // Update to reverb and disable sidechain, then clear both.
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "sfx".to_string(),
+        gain: 0.75,
+        send_target: None,
+        send_gain: None,
+        filter: Some(BusFilterConfig::reverb(Some(1.8), Some(2.2))),
+        sidechain: Some(BusSidechainConfig { enabled: false }),
+    })
+    .unwrap();
+    let updated = core.project_snapshot_view().unwrap();
+    let sfx_updated = updated.buses.iter().find(|b| b.id == "sfx").unwrap();
+    assert_eq!(sfx_updated.gain, Some(0.75));
+    assert_eq!(
+        sfx_updated.filter,
+        Some(BusFilterConfig::reverb(Some(1.8), Some(2.2)))
+    );
+    assert_eq!(
+        sfx_updated.sidechain,
+        Some(BusSidechainConfig { enabled: false })
+    );
+
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "sfx".to_string(),
+        gain: 1.0,
+        send_target: None,
+        send_gain: None,
+        filter: None,
+        sidechain: None,
+    })
+    .unwrap();
+    let cleared = core.project_snapshot_view().unwrap();
+    let sfx_cleared = cleared.buses.iter().find(|b| b.id == "sfx").unwrap();
+    assert_eq!(sfx_cleared.filter, None);
+    assert_eq!(sfx_cleared.sidechain, None);
 }

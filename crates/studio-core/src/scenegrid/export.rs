@@ -11,8 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use super::model::{
-    DEFAULT_RAM_QUOTA_MB, ExportPackagingMode, LARGE_ASSET_WARNING_MB, ManifestPriority, SoundKind,
-    StudioProject,
+    BiquadFilterType, BusFilterConfig, DEFAULT_RAM_QUOTA_MB, ExportPackagingMode,
+    LARGE_ASSET_WARNING_MB, ManifestPriority, SoundKind, StudioProject,
 };
 use super::pcm;
 use super::validation::{
@@ -120,11 +120,40 @@ struct ManifestEntryDto {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum BusFilterDto {
+    Biquad {
+        #[serde(rename = "type")]
+        filter_type: BiquadFilterType,
+        frequency: f64,
+        #[serde(rename = "Q", skip_serializing_if = "Option::is_none")]
+        q: Option<f64>,
+    },
+    Reverb {
+        #[serde(rename = "type")]
+        filter_type: &'static str,
+        #[serde(rename = "reverbTime", skip_serializing_if = "Option::is_none")]
+        reverb_time: Option<f64>,
+        #[serde(rename = "reverbDecay", skip_serializing_if = "Option::is_none")]
+        reverb_decay: Option<f64>,
+    },
+}
+
+#[derive(Debug, Serialize)]
+struct BusSidechainDto {
+    enabled: bool,
+}
+
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BusDto {
     gain: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filter: Option<BusFilterDto>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     sends: BTreeMap<String, f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sidechain: Option<BusSidechainDto>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1409,11 +1438,36 @@ fn normalize_project_config(
         .buses
         .iter()
         .map(|(bus_id, bus)| {
+            let filter = bus.filter.as_ref().map(|cfg| match cfg {
+                BusFilterConfig::Biquad {
+                    filter_type,
+                    frequency,
+                    q,
+                } => BusFilterDto::Biquad {
+                    filter_type: *filter_type,
+                    frequency: *frequency,
+                    q: *q,
+                },
+                BusFilterConfig::Reverb {
+                    reverb_time,
+                    reverb_decay,
+                } => BusFilterDto::Reverb {
+                    filter_type: "reverb",
+                    reverb_time: *reverb_time,
+                    reverb_decay: *reverb_decay,
+                },
+            });
+            let sidechain = bus
+                .sidechain
+                .filter(|sc| sc.enabled)
+                .map(|_| BusSidechainDto { enabled: true });
             (
                 bus_id.clone(),
                 BusDto {
                     gain: bus.gain.unwrap_or(1.0),
+                    filter,
                     sends: bus.sends.clone(),
+                    sidechain,
                 },
             )
         })

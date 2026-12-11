@@ -819,11 +819,15 @@ impl DesktopController {
             None
         };
 
+        let trimmed_id = self.bus_form.id.trim();
+        let existing = self.snapshot.buses.iter().find(|b| b.id == trimmed_id);
         let input = BusUpsertInput {
             id: self.bus_form.id.clone(),
             gain,
             send_target,
             send_gain,
+            filter: existing.and_then(|b| b.filter.clone()),
+            sidechain: existing.and_then(|b| b.sidechain),
         };
         match self.core.upsert_bus_from_input(input) {
             Ok(()) => self.finish_mutation("Saved bus configuration."),
@@ -4115,6 +4119,140 @@ mod tests {
         assert_eq!(
             unsaved.pending_unsaved_action,
             Some(PendingProjectAction::NewProject)
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_editing_bus_gain_and_sends_preserves_filter_and_sidechain() {
+        let root = temp_dir("bus-filter-sidechain-preserve");
+        let proj_path = root.join("buses.studio.json");
+
+        let project_json = r#"{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "Bus Preservation"
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    },
+    "reverb_bus": {
+      "gain": 0.6,
+      "filter": {
+        "type": "reverb",
+        "reverbTime": 2.4,
+        "reverbDecay": 3.0
+      },
+      "sends": {
+        "master": 1.0
+      }
+    },
+    "sfx": {
+      "gain": 0.8,
+      "filter": {
+        "type": "lowpass",
+        "frequency": 2200.0,
+        "Q": 1.5
+      },
+      "sends": {
+        "master": 0.9
+      },
+      "sidechain": {
+        "enabled": true
+      }
+    }
+  }
+}
+"#;
+        fs::write(&proj_path, project_json).unwrap();
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.open_project();
+        assert!(!ctrl.status_is_error);
+
+        // Edit `sfx` gain and send via the M1/M2 bus form.
+        ctrl.select_bus("sfx");
+        ctrl.bus_form.gain = "0.65".to_string();
+        ctrl.bus_form.send_target = "reverb_bus".to_string();
+        ctrl.bus_form.send_gain = "0.4".to_string();
+        ctrl.save_bus();
+        assert!(!ctrl.status_is_error);
+
+        // Edit `reverb_bus` gain and remove its send edge.
+        ctrl.select_bus("reverb_bus");
+        ctrl.bus_form.gain = "0.55".to_string();
+        ctrl.bus_form.send_target.clear();
+        ctrl.save_bus();
+        assert!(!ctrl.status_is_error);
+        ctrl.remove_bus_send("reverb_bus", "master");
+        assert!(!ctrl.status_is_error);
+
+        // Verify snapshot views still hold untouched filter and sidechain values.
+        let sfx_view = ctrl.snapshot.buses.iter().find(|b| b.id == "sfx").unwrap();
+        assert_eq!(sfx_view.gain, Some(0.65));
+        assert_eq!(
+            sfx_view.sends,
+            vec![("master".to_string(), 0.9), ("reverb_bus".to_string(), 0.4),]
+        );
+        assert!(sfx_view.filter.is_some());
+        assert_eq!(sfx_view.sidechain.map(|s| s.enabled), Some(true));
+
+        // Save to disk, reopen into a fresh controller, and verify exact fields survived round-trip.
+        ctrl.save_project();
+        assert!(!ctrl.status_is_error);
+
+        let saved_raw = fs::read_to_string(&proj_path).unwrap();
+        assert!(saved_raw.contains("\"type\": \"lowpass\""));
+        assert!(saved_raw.contains("\"Q\": 1.5"));
+        assert!(saved_raw.contains("\"enabled\": true"));
+        assert!(saved_raw.contains("\"type\": \"reverb\""));
+        assert!(saved_raw.contains("\"reverbTime\": 2.4"));
+        assert!(saved_raw.contains("\"reverbDecay\": 3.0"));
+
+        let mut reopened = DesktopController::new();
+        reopened.project_path_input = proj_path.to_string_lossy().into_owned();
+        reopened.open_project();
+        assert!(!reopened.status_is_error);
+
+        let reopened_sfx = reopened
+            .snapshot
+            .buses
+            .iter()
+            .find(|b| b.id == "sfx")
+            .unwrap();
+        assert_eq!(reopened_sfx.gain, Some(0.65));
+        assert_eq!(
+            reopened_sfx.filter,
+            Some(studio_core::operations::BusFilterConfig::biquad(
+                studio_core::operations::BiquadFilterType::Lowpass,
+                2200.0,
+                Some(1.5),
+            ))
+        );
+        assert_eq!(
+            reopened_sfx.sidechain,
+            Some(studio_core::operations::BusSidechainConfig { enabled: true })
+        );
+
+        let reopened_reverb = reopened
+            .snapshot
+            .buses
+            .iter()
+            .find(|b| b.id == "reverb_bus")
+            .unwrap();
+        assert_eq!(reopened_reverb.gain, Some(0.55));
+        assert!(reopened_reverb.sends.is_empty());
+        assert_eq!(
+            reopened_reverb.filter,
+            Some(studio_core::operations::BusFilterConfig::reverb(
+                Some(2.4),
+                Some(3.0),
+            ))
         );
 
         let _ = fs::remove_dir_all(&root);

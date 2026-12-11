@@ -6,7 +6,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::scenegrid::SceneGridBoundaryInfo;
-use crate::scenegrid::model::ExportPackagingMode;
+pub use crate::scenegrid::model::{
+    BiquadFilterType, BusFilterConfig, BusSidechainConfig, ExportPackagingMode,
+};
 use crate::scenegrid::validation::{Diagnostic, EntityType, ValidationReport};
 
 /// Snapshot of application identity, scope, and boundary status returned by core operations.
@@ -106,13 +108,17 @@ pub struct ExportConfigUpdate {
     pub seed: Option<u64>,
 }
 
-/// Milestone 1 bus upsert input (explicit gain plus optional send edge).
+/// Bus upsert input (explicit gain, optional send edge, optional filter and sidechain).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BusUpsertInput {
     pub id: String,
     pub gain: f64,
     pub send_target: Option<String>,
     pub send_gain: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<BusFilterConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidechain: Option<BusSidechainConfig>,
 }
 
 /// Milestone 1 leaf sound upsert input (no unsupported `src` indirection).
@@ -190,6 +196,10 @@ pub struct BusView {
     pub id: String,
     pub gain: Option<f64>,
     pub sends: Vec<(String, f64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<BusFilterConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidechain: Option<BusSidechainConfig>,
 }
 
 /// Read-only view of one Milestone 1 leaf sound.

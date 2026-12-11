@@ -678,7 +678,7 @@ impl StudioCore {
         Ok(())
     }
 
-    /// Creates or updates a Milestone 1 bus with explicit gain and optional send edge.
+    /// Creates or updates a bus with explicit gain, optional send edge, filter, and sidechain.
     pub fn upsert_bus_from_input(&mut self, input: BusUpsertInput) -> Result<(), OperationError> {
         let id = input.id.trim().to_string();
         ensure_non_empty_id(EntityType::Bus, &id)?;
@@ -688,6 +688,8 @@ impl StudioCore {
             .entry(id)
             .or_insert_with(|| BusConfig::new(input.gain));
         bus.gain = Some(input.gain);
+        bus.filter = input.filter;
+        bus.sidechain = input.sidechain;
 
         if let Some(target) = input
             .send_target
@@ -1137,6 +1139,8 @@ impl StudioCore {
                 id: id.clone(),
                 gain: bus.gain,
                 sends: bus.sends.iter().map(|(k, v)| (k.clone(), *v)).collect(),
+                filter: bus.filter.clone(),
+                sidechain: bus.sidechain,
             })
             .collect();
 

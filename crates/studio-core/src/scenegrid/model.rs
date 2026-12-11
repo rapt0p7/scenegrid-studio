@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// Current SceneGrid Studio project file format version.
 pub const STUDIO_PROJECT_FORMAT_VERSION: &str = "1.0.0";
@@ -112,22 +112,223 @@ impl Default for ExportSettings {
     }
 }
 
-/// Milestone 1 bus definition (`IBus` subset: explicit numeric `gain` and optional acyclic `sends`).
+/// Web Audio biquad filter types supported by SceneGrid Console (`IBiquadConfig.type`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BiquadFilterType {
+    Lowpass,
+    Highpass,
+    Bandpass,
+    Lowshelf,
+    Highshelf,
+    Peaking,
+    Notch,
+    Allpass,
+}
+
+impl BiquadFilterType {
+    /// Returns the lowercase Web Audio / SceneGrid Console filter type string.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lowpass => "lowpass",
+            Self::Highpass => "highpass",
+            Self::Bandpass => "bandpass",
+            Self::Lowshelf => "lowshelf",
+            Self::Highshelf => "highshelf",
+            Self::Peaking => "peaking",
+            Self::Notch => "notch",
+            Self::Allpass => "allpass",
+        }
+    }
+
+    /// Parses one of the 8 verified lowercase Web Audio biquad filter type strings.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "lowpass" => Some(Self::Lowpass),
+            "highpass" => Some(Self::Highpass),
+            "bandpass" => Some(Self::Bandpass),
+            "lowshelf" => Some(Self::Lowshelf),
+            "highshelf" => Some(Self::Highshelf),
+            "peaking" => Some(Self::Peaking),
+            "notch" => Some(Self::Notch),
+            "allpass" => Some(Self::Allpass),
+            _ => None,
+        }
+    }
+}
+
+/// Optional bus filter configuration (`IFilter`: `IBiquadConfig | IReverbConfig`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum BusFilterConfig {
+    Biquad {
+        filter_type: BiquadFilterType,
+        frequency: f64,
+        q: Option<f64>,
+    },
+    Reverb {
+        reverb_time: Option<f64>,
+        reverb_decay: Option<f64>,
+    },
+}
+
+impl BusFilterConfig {
+    /// Creates a biquad filter configuration (`type`, `frequency`, optional uppercase `Q`).
+    pub const fn biquad(filter_type: BiquadFilterType, frequency: f64, q: Option<f64>) -> Self {
+        Self::Biquad {
+            filter_type,
+            frequency,
+            q,
+        }
+    }
+
+    /// Creates a reverb filter configuration (`type: "reverb"`, optional `reverbTime`/`reverbDecay`).
+    pub const fn reverb(reverb_time: Option<f64>, reverb_decay: Option<f64>) -> Self {
+        Self::Reverb {
+            reverb_time,
+            reverb_decay,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct BiquadFilterWire {
+    #[serde(rename = "type")]
+    filter_type: BiquadFilterType,
+    frequency: f64,
+    #[serde(rename = "Q", skip_serializing_if = "Option::is_none")]
+    q: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct ReverbFilterWire {
+    #[serde(rename = "type")]
+    filter_type: &'static str,
+    #[serde(rename = "reverbTime", skip_serializing_if = "Option::is_none")]
+    reverb_time: Option<f64>,
+    #[serde(rename = "reverbDecay", skip_serializing_if = "Option::is_none")]
+    reverb_decay: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct RawBusFilterWire {
+    #[serde(rename = "type")]
+    filter_type: String,
+    #[serde(default)]
+    frequency: Option<f64>,
+    #[serde(rename = "Q", default)]
+    q: Option<f64>,
+    #[serde(rename = "reverbTime", default)]
+    reverb_time: Option<f64>,
+    #[serde(rename = "reverbDecay", default)]
+    reverb_decay: Option<f64>,
+}
+
+impl Serialize for BusFilterConfig {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            Self::Biquad {
+                filter_type,
+                frequency,
+                q,
+            } => BiquadFilterWire {
+                filter_type: *filter_type,
+                frequency: *frequency,
+                q: *q,
+            }
+            .serialize(serializer),
+            Self::Reverb {
+                reverb_time,
+                reverb_decay,
+            } => ReverbFilterWire {
+                filter_type: "reverb",
+                reverb_time: *reverb_time,
+                reverb_decay: *reverb_decay,
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for BusFilterConfig {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawBusFilterWire::deserialize(deserializer)?;
+        if raw.filter_type == "reverb" {
+            if raw.frequency.is_some() || raw.q.is_some() {
+                return Err(serde::de::Error::custom(
+                    "reverb filter must not specify 'frequency' or 'Q'",
+                ));
+            }
+            Ok(Self::Reverb {
+                reverb_time: raw.reverb_time,
+                reverb_decay: raw.reverb_decay,
+            })
+        } else if let Some(biquad_type) = BiquadFilterType::parse(&raw.filter_type) {
+            if raw.reverb_time.is_some() || raw.reverb_decay.is_some() {
+                return Err(serde::de::Error::custom(
+                    "biquad filter must not specify 'reverbTime' or 'reverbDecay'",
+                ));
+            }
+            let frequency = raw
+                .frequency
+                .ok_or_else(|| serde::de::Error::missing_field("frequency"))?;
+            Ok(Self::Biquad {
+                filter_type: biquad_type,
+                frequency,
+                q: raw.q,
+            })
+        } else {
+            Err(serde::de::Error::unknown_variant(
+                &raw.filter_type,
+                &[
+                    "lowpass",
+                    "highpass",
+                    "bandpass",
+                    "lowshelf",
+                    "highshelf",
+                    "peaking",
+                    "notch",
+                    "allpass",
+                    "reverb",
+                ],
+            ))
+        }
+    }
+}
+
+/// Optional bus sidechain receiver configuration (`IBus.sidechain`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BusSidechainConfig {
+    pub enabled: bool,
+}
+
+/// Bus definition (`IBus`: explicit numeric `gain`, optional `filter`, optional acyclic `sends`, optional `sidechain`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BusConfig {
     /// Explicit numeric gain. Stored as `Option<f64>` so preflight catches missing gains structurally.
     #[serde(default)]
     pub gain: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<BusFilterConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sends: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidechain: Option<BusSidechainConfig>,
 }
 
 impl BusConfig {
-    /// Creates a Milestone 1 bus with explicit gain and no sends.
+    /// Creates a bus with explicit gain, no sends, no filter, and no sidechain.
     pub fn new(gain: f64) -> Self {
         Self {
             gain: Some(gain),
+            filter: None,
             sends: BTreeMap::new(),
+            sidechain: None,
         }
     }
 }

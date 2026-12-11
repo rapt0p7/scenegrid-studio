@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::model::{
-    DEFAULT_RAM_QUOTA_MB, EventAction, LARGE_ASSET_WARNING_MB, ManifestPriority, SoundKind,
-    StudioProject,
+    BusFilterConfig, DEFAULT_RAM_QUOTA_MB, EventAction, LARGE_ASSET_WARNING_MB, ManifestPriority,
+    SoundKind, StudioProject,
 };
 use super::pcm;
 
@@ -40,6 +40,7 @@ pub enum DiagnosticCode {
     NoBusesDefined,
     MissingBusGain,
     InvalidBusGain,
+    InvalidBusFilter,
     SelfBusSend,
     UnknownBusReference,
     InvalidSendGain,
@@ -279,6 +280,17 @@ fn validate_buses(project: &StudioProject, report: &mut ValidationReport) {
             Some(_) => {}
         }
 
+        if let Some(ref filter) = bus.filter {
+            validate_bus_filter(
+                filter,
+                EntityType::Bus,
+                bus_id,
+                &format!("buses.{bus_id}.filter"),
+                DiagnosticCode::InvalidBusFilter,
+                report,
+            );
+        }
+
         for (target_bus, send_gain) in &bus.sends {
             let field_path = format!("buses.{bus_id}.sends.{target_bus}");
             if !send_gain.is_finite() || *send_gain < 0.0 {
@@ -314,6 +326,75 @@ fn validate_buses(project: &StudioProject, report: &mut ValidationReport) {
     }
 
     detect_bus_send_cycles(project, report);
+}
+
+pub(crate) fn validate_bus_filter(
+    filter: &BusFilterConfig,
+    entity_type: EntityType,
+    entity_id: &str,
+    filter_path: &str,
+    code: DiagnosticCode,
+    report: &mut ValidationReport,
+) {
+    match filter {
+        BusFilterConfig::Biquad { frequency, q, .. } => {
+            if !frequency.is_finite() || *frequency <= 0.0 {
+                report.push_error(
+                    code,
+                    entity_type,
+                    entity_id,
+                    format!("{filter_path}.frequency"),
+                    format!(
+                        "Bus '{entity_id}' filter frequency must be a finite number > 0.0, got {frequency}."
+                    ),
+                );
+            }
+            if let Some(q_val) = q
+                && (!q_val.is_finite() || *q_val <= 0.0)
+            {
+                report.push_error(
+                    code,
+                    entity_type,
+                    entity_id,
+                    format!("{filter_path}.Q"),
+                    format!(
+                        "Bus '{entity_id}' filter Q must be a finite number > 0.0, got {q_val}."
+                    ),
+                );
+            }
+        }
+        BusFilterConfig::Reverb {
+            reverb_time,
+            reverb_decay,
+        } => {
+            if let Some(time) = reverb_time
+                && (!time.is_finite() || *time <= 0.0)
+            {
+                report.push_error(
+                    code,
+                    entity_type,
+                    entity_id,
+                    format!("{filter_path}.reverbTime"),
+                    format!(
+                        "Bus '{entity_id}' filter reverbTime must be a finite number > 0.0, got {time}."
+                    ),
+                );
+            }
+            if let Some(decay) = reverb_decay
+                && (!decay.is_finite() || *decay <= 0.0)
+            {
+                report.push_error(
+                    code,
+                    entity_type,
+                    entity_id,
+                    format!("{filter_path}.reverbDecay"),
+                    format!(
+                        "Bus '{entity_id}' filter reverbDecay must be a finite number > 0.0, got {decay}."
+                    ),
+                );
+            }
+        }
+    }
 }
 
 fn detect_bus_send_cycles(project: &StudioProject, report: &mut ValidationReport) {
