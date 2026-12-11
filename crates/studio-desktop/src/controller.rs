@@ -11,10 +11,10 @@ use crate::dialogs::{self, FolderDialogResult, OpenFileDialogResult, SaveFileDia
 
 use studio_core::StudioCore;
 use studio_core::operations::{
-    ApplicationStatus, BankUpsertInput, BusUpsertInput, DiagnosticView, EventActionInput,
-    ExportConfigUpdate, LeafSoundUpsertInput, OperationError, PackagingModeOption,
-    ProjectMetadataUpdate, ProjectSnapshotView, SnapshotBusGainInput, WavAssetUpsertInput,
-    diagnostics_to_views,
+    ApplicationStatus, BankUpsertInput, BiquadFilterType, BusFilterConfig, BusSidechainConfig,
+    BusUpsertInput, DiagnosticView, EventActionInput, ExportConfigUpdate, LeafSoundUpsertInput,
+    OperationError, PackagingModeOption, ProjectMetadataUpdate, ProjectSnapshotView,
+    SnapshotBusGainInput, WavAssetUpsertInput, diagnostics_to_views,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,12 +39,63 @@ pub enum SaveProjectDialogAction {
     SaveDirectly(String),
 }
 
+const BUS_FILTER_NONE_INDEX: i32 = 0;
+const BUS_FILTER_REVERB_INDEX: i32 = 9;
+const DEFAULT_BIQUAD_FREQUENCY: &str = "1000";
+
+const fn biquad_type_from_index(index: i32) -> Option<BiquadFilterType> {
+    match index {
+        1 => Some(BiquadFilterType::Lowpass),
+        2 => Some(BiquadFilterType::Highpass),
+        3 => Some(BiquadFilterType::Bandpass),
+        4 => Some(BiquadFilterType::Lowshelf),
+        5 => Some(BiquadFilterType::Highshelf),
+        6 => Some(BiquadFilterType::Peaking),
+        7 => Some(BiquadFilterType::Notch),
+        8 => Some(BiquadFilterType::Allpass),
+        _ => None,
+    }
+}
+
+const fn index_from_bus_filter(filter: Option<&BusFilterConfig>) -> i32 {
+    match filter {
+        None => BUS_FILTER_NONE_INDEX,
+        Some(BusFilterConfig::Biquad { filter_type, .. }) => match filter_type {
+            BiquadFilterType::Lowpass => 1,
+            BiquadFilterType::Highpass => 2,
+            BiquadFilterType::Bandpass => 3,
+            BiquadFilterType::Lowshelf => 4,
+            BiquadFilterType::Highshelf => 5,
+            BiquadFilterType::Peaking => 6,
+            BiquadFilterType::Notch => 7,
+            BiquadFilterType::Allpass => 8,
+        },
+        Some(BusFilterConfig::Reverb { .. }) => BUS_FILTER_REVERB_INDEX,
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct BusFormState {
     pub id: String,
     pub gain: String,
     pub send_target: String,
     pub send_gain: String,
+    pub sidechain_enabled: bool,
+    pub filter_type_index: i32,
+    pub filter_frequency: String,
+    pub filter_q: String,
+    pub filter_reverb_time: String,
+    pub filter_reverb_decay: String,
+}
+
+fn default_bus_form() -> BusFormState {
+    BusFormState {
+        id: "master".to_string(),
+        gain: "1.0".to_string(),
+        send_target: String::new(),
+        send_gain: "0.5".to_string(),
+        ..BusFormState::default()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -159,12 +210,7 @@ impl DesktopController {
             ram_quota_mb_input: format_opt_f64(snapshot.summary.ram_quota_mb),
             global_voice_limit_input: format_opt_display(snapshot.summary.global_voice_limit),
             seed_input: format_opt_display(snapshot.summary.seed),
-            bus_form: BusFormState {
-                id: "master".to_string(),
-                gain: "1.0".to_string(),
-                send_target: String::new(),
-                send_gain: "0.5".to_string(),
-            },
+            bus_form: default_bus_form(),
             sound_form: SoundFormState {
                 bus_id: "master".to_string(),
                 bank_id: "core".to_string(),
@@ -615,6 +661,7 @@ impl DesktopController {
         self.export_output_dir_input = "export_out".to_string();
         self.export_preview_title = "No dry-run export planned yet.".to_string();
         self.export_preview_lines.clear();
+        self.reset_bus_form();
         self.event_form = EventFormState::default();
         self.has_unsaved_changes = false;
         self.pending_unsaved_action = None;
@@ -797,6 +844,24 @@ impl DesktopController {
         self.apply_selected_source_wav_folder(result);
     }
 
+    pub fn reset_bus_form(&mut self) {
+        self.bus_form = default_bus_form();
+    }
+
+    pub fn set_bus_filter_type_index(&mut self, index: i32) {
+        let normalized = if (BUS_FILTER_NONE_INDEX..=BUS_FILTER_REVERB_INDEX).contains(&index) {
+            index
+        } else {
+            BUS_FILTER_NONE_INDEX
+        };
+        self.bus_form.filter_type_index = normalized;
+        if biquad_type_from_index(normalized).is_some()
+            && self.bus_form.filter_frequency.trim().is_empty()
+        {
+            self.bus_form.filter_frequency = DEFAULT_BIQUAD_FREQUENCY.to_string();
+        }
+    }
+
     pub fn save_bus(&mut self) {
         let gain = match parse_required_f64(&self.bus_form.gain, "Bus gain") {
             Ok(v) => v,
@@ -819,15 +884,66 @@ impl DesktopController {
             None
         };
 
-        let trimmed_id = self.bus_form.id.trim();
-        let existing = self.snapshot.buses.iter().find(|b| b.id == trimmed_id);
+        let filter = if self.bus_form.filter_type_index == BUS_FILTER_NONE_INDEX {
+            None
+        } else if let Some(filter_type) = biquad_type_from_index(self.bus_form.filter_type_index) {
+            let frequency = match parse_required_f64(
+                &self.bus_form.filter_frequency,
+                "Filter frequency (Hz)",
+            ) {
+                Ok(v) => v,
+                Err(msg) => {
+                    self.set_error_banner(msg);
+                    return;
+                }
+            };
+            let q = match parse_optional_f64(&self.bus_form.filter_q, "Filter Q") {
+                Ok(v) => v,
+                Err(msg) => {
+                    self.set_error_banner(msg);
+                    return;
+                }
+            };
+            Some(BusFilterConfig::biquad(filter_type, frequency, q))
+        } else if self.bus_form.filter_type_index == BUS_FILTER_REVERB_INDEX {
+            let reverb_time =
+                match parse_optional_f64(&self.bus_form.filter_reverb_time, "Reverb time (s)") {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        self.set_error_banner(msg);
+                        return;
+                    }
+                };
+            let reverb_decay =
+                match parse_optional_f64(&self.bus_form.filter_reverb_decay, "Reverb decay") {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        self.set_error_banner(msg);
+                        return;
+                    }
+                };
+            Some(BusFilterConfig::reverb(reverb_time, reverb_decay))
+        } else {
+            self.set_error_banner(format!(
+                "Invalid bus filter mode index {}.",
+                self.bus_form.filter_type_index
+            ));
+            return;
+        };
+
+        let sidechain = if self.bus_form.sidechain_enabled {
+            Some(BusSidechainConfig { enabled: true })
+        } else {
+            None
+        };
+
         let input = BusUpsertInput {
             id: self.bus_form.id.clone(),
             gain,
             send_target,
             send_gain,
-            filter: existing.and_then(|b| b.filter.clone()),
-            sidechain: existing.and_then(|b| b.sidechain),
+            filter,
+            sidechain,
         };
         match self.core.upsert_bus_from_input(input) {
             Ok(()) => self.finish_mutation("Saved bus configuration."),
@@ -844,6 +960,31 @@ impl DesktopController {
                 self.bus_form.send_gain = sg.to_string();
             } else {
                 self.bus_form.send_target.clear();
+            }
+            self.bus_form.sidechain_enabled = bus.sidechain.is_some_and(|sc| sc.enabled);
+            self.bus_form.filter_type_index = index_from_bus_filter(bus.filter.as_ref());
+            match &bus.filter {
+                None => {
+                    self.bus_form.filter_frequency.clear();
+                    self.bus_form.filter_q.clear();
+                    self.bus_form.filter_reverb_time.clear();
+                    self.bus_form.filter_reverb_decay.clear();
+                }
+                Some(BusFilterConfig::Biquad { frequency, q, .. }) => {
+                    self.bus_form.filter_frequency = frequency.to_string();
+                    self.bus_form.filter_q = format_opt_f64(*q);
+                    self.bus_form.filter_reverb_time.clear();
+                    self.bus_form.filter_reverb_decay.clear();
+                }
+                Some(BusFilterConfig::Reverb {
+                    reverb_time,
+                    reverb_decay,
+                }) => {
+                    self.bus_form.filter_frequency.clear();
+                    self.bus_form.filter_q.clear();
+                    self.bus_form.filter_reverb_time = format_opt_f64(*reverb_time);
+                    self.bus_form.filter_reverb_decay = format_opt_f64(*reverb_decay);
+                }
             }
         }
     }
@@ -1672,6 +1813,8 @@ impl DesktopController {
 
         if let Some(first_bus) = self.snapshot.buses.first().map(|b| b.id.clone()) {
             self.select_bus(&first_bus);
+        } else {
+            self.reset_bus_form();
         }
         if let Some(first_sound) = self.snapshot.sounds.first().map(|s| s.id.clone()) {
             self.select_sound(&first_sound);
@@ -1906,6 +2049,7 @@ mod tests {
             gain: "1.0".to_string(),
             send_target: String::new(),
             send_gain: String::new(),
+            ..BusFormState::default()
         };
         ctrl.save_bus();
 
@@ -2073,6 +2217,7 @@ mod tests {
             gain: "1.0".to_string(),
             send_target: String::new(),
             send_gain: String::new(),
+            ..BusFormState::default()
         };
         ctrl.save_bus();
         ctrl.bus_form = BusFormState {
@@ -2080,6 +2225,7 @@ mod tests {
             gain: "0.85".to_string(),
             send_target: "master".to_string(),
             send_gain: "0.6".to_string(),
+            ..BusFormState::default()
         };
         ctrl.save_bus();
 
@@ -2169,6 +2315,7 @@ mod tests {
             gain: "1.0".to_string(),
             send_target: String::new(),
             send_gain: String::new(),
+            ..BusFormState::default()
         };
         ctrl.save_bus();
         ctrl.bus_form = BusFormState {
@@ -2176,6 +2323,7 @@ mod tests {
             gain: "0.9".to_string(),
             send_target: "master".to_string(),
             send_gain: "0.5".to_string(),
+            ..BusFormState::default()
         };
         ctrl.save_bus();
         assert_eq!(ctrl.snapshot.buses.len(), 2);
@@ -2492,6 +2640,7 @@ mod tests {
                 gain: "1.0".to_string(),
                 send_target: String::new(),
                 send_gain: String::new(),
+                ..BusFormState::default()
             };
             ctrl.save_bus();
         }
@@ -2614,6 +2763,7 @@ mod tests {
             gain: "1.0".to_string(),
             send_target: String::new(),
             send_gain: String::new(),
+            ..BusFormState::default()
         };
         ctrl.save_bus();
 
@@ -4256,5 +4406,375 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_select_bus_and_reset_populate_filter_and_sidechain_draft_fields() {
+        let root = temp_dir("bus-select-filter-drafts");
+        let proj_path = root.join("select_bus.studio.json");
+
+        let project_json = r#"{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "Select Bus Drafts"
+  },
+  "buses": {
+    "b_none": {
+      "gain": 1.0
+    },
+    "b_bq_q": {
+      "gain": 0.9,
+      "filter": {
+        "type": "peaking",
+        "frequency": 1800.0,
+        "Q": 2.5
+      },
+      "sidechain": {
+        "enabled": true
+      }
+    },
+    "b_bq_no_q": {
+      "gain": 0.85,
+      "filter": {
+        "type": "allpass",
+        "frequency": 640.0
+      }
+    },
+    "b_rev_full": {
+      "gain": 0.6,
+      "filter": {
+        "type": "reverb",
+        "reverbTime": 2.5,
+        "reverbDecay": 3.5
+      }
+    },
+    "b_rev_defaults": {
+      "gain": 0.5,
+      "filter": {
+        "type": "reverb"
+      }
+    }
+  }
+}
+"#;
+        fs::write(&proj_path, project_json).unwrap();
+
+        let mut ctrl = DesktopController::new();
+        assert!(ctrl.request_open_project(Some(proj_path.to_string_lossy().into_owned())));
+        assert!(!ctrl.status_is_error);
+
+        // Select biquad with Q + sidechain enabled.
+        ctrl.select_bus("b_bq_q");
+        assert!(ctrl.bus_form.sidechain_enabled);
+        assert_eq!(ctrl.bus_form.filter_type_index, 6);
+        assert_eq!(ctrl.bus_form.filter_frequency, "1800");
+        assert_eq!(ctrl.bus_form.filter_q, "2.5");
+        assert!(ctrl.bus_form.filter_reverb_time.is_empty());
+        assert!(ctrl.bus_form.filter_reverb_decay.is_empty());
+
+        // Select biquad without Q.
+        ctrl.select_bus("b_bq_no_q");
+        assert!(!ctrl.bus_form.sidechain_enabled);
+        assert_eq!(ctrl.bus_form.filter_type_index, 8);
+        assert_eq!(ctrl.bus_form.filter_frequency, "640");
+        assert!(ctrl.bus_form.filter_q.is_empty());
+        assert!(ctrl.bus_form.filter_reverb_time.is_empty());
+        assert!(ctrl.bus_form.filter_reverb_decay.is_empty());
+
+        // Select reverb with parameters.
+        ctrl.select_bus("b_rev_full");
+        assert!(!ctrl.bus_form.sidechain_enabled);
+        assert_eq!(ctrl.bus_form.filter_type_index, 9);
+        assert!(ctrl.bus_form.filter_frequency.is_empty());
+        assert!(ctrl.bus_form.filter_q.is_empty());
+        assert_eq!(ctrl.bus_form.filter_reverb_time, "2.5");
+        assert_eq!(ctrl.bus_form.filter_reverb_decay, "3.5");
+
+        // Select reverb with defaults.
+        ctrl.select_bus("b_rev_defaults");
+        assert_eq!(ctrl.bus_form.filter_type_index, 9);
+        assert!(ctrl.bus_form.filter_reverb_time.is_empty());
+        assert!(ctrl.bus_form.filter_reverb_decay.is_empty());
+
+        // Select bus with no filter clears all filter/sidechain fields.
+        ctrl.select_bus("b_bq_q");
+        ctrl.select_bus("b_none");
+        assert!(!ctrl.bus_form.sidechain_enabled);
+        assert_eq!(ctrl.bus_form.filter_type_index, 0);
+        assert!(ctrl.bus_form.filter_frequency.is_empty());
+        assert!(ctrl.bus_form.filter_q.is_empty());
+        assert!(ctrl.bus_form.filter_reverb_time.is_empty());
+        assert!(ctrl.bus_form.filter_reverb_decay.is_empty());
+
+        // Switching to biquad from none/reverb populates default 1000 Hz only when empty, without marking dirty.
+        ctrl.set_bus_filter_type_index(1);
+        assert_eq!(ctrl.bus_form.filter_frequency, "1000");
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.bus_form.filter_frequency = "2400".to_string();
+        ctrl.set_bus_filter_type_index(2);
+        assert_eq!(ctrl.bus_form.filter_frequency, "2400");
+
+        // Creating a new project resets the bus form cleanly.
+        ctrl.select_bus("b_bq_q");
+        ctrl.new_project();
+        assert_eq!(ctrl.bus_form.id, "master");
+        assert_eq!(ctrl.bus_form.gain, "1.0");
+        assert!(!ctrl.bus_form.sidechain_enabled);
+        assert_eq!(ctrl.bus_form.filter_type_index, 0);
+        assert!(ctrl.bus_form.filter_frequency.is_empty());
+        assert!(ctrl.bus_form.filter_q.is_empty());
+        assert!(ctrl.bus_form.filter_reverb_time.is_empty());
+        assert!(ctrl.bus_form.filter_reverb_decay.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_bus_filter_and_sidechain_authoring_round_trips_and_exports() {
+        let root = temp_dir("bus-filter-authoring-export");
+        let wav_path = root.join("raw/tone.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 4_800)).unwrap();
+
+        let proj_path = root.join("authoring.studio.json");
+        let out_combined = root.join("out_combined");
+        let out_split = root.join("out_split");
+        let out_ts = root.join("out_ts");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Save master bus with default none/off.
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        assert!(ctrl.has_unsaved_changes);
+
+        // Save sfx bus with biquad + sidechain enabled.
+        ctrl.bus_form = BusFormState {
+            id: "sfx".to_string(),
+            gain: "0.85".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "0.9".to_string(),
+            sidechain_enabled: true,
+            filter_type_index: 3, // bandpass
+            filter_frequency: "1400".to_string(),
+            filter_q: "1.2".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        assert!(!ctrl.status_is_error);
+
+        // Switch sfx to reverb and toggle sidechain off, then back on.
+        ctrl.select_bus("sfx");
+        ctrl.bus_form.filter_type_index = 9; // reverb
+        ctrl.bus_form.filter_reverb_time = "2.25".to_string();
+        ctrl.bus_form.filter_reverb_decay = "3.0".to_string();
+        ctrl.bus_form.sidechain_enabled = false;
+        ctrl.save_bus();
+        assert!(!ctrl.status_is_error);
+        let after_reverb = ctrl
+            .snapshot
+            .buses
+            .iter()
+            .find(|b| b.id == "sfx")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            after_reverb.filter,
+            Some(BusFilterConfig::reverb(Some(2.25), Some(3.0)))
+        );
+        assert_eq!(after_reverb.sidechain, None);
+
+        // Toggle sidechain back on and clear filter back to none.
+        ctrl.select_bus("sfx");
+        ctrl.bus_form.filter_type_index = 0;
+        ctrl.bus_form.sidechain_enabled = true;
+        ctrl.save_bus();
+        let after_clear = ctrl
+            .snapshot
+            .buses
+            .iter()
+            .find(|b| b.id == "sfx")
+            .unwrap()
+            .clone();
+        assert_eq!(after_clear.filter, None);
+        assert_eq!(
+            after_clear.sidechain,
+            Some(BusSidechainConfig { enabled: true })
+        );
+
+        // Add an aux bus with highshelf (no Q) and a reverb bus with defaults for export verification.
+        ctrl.bus_form = BusFormState {
+            id: "fx_bq".to_string(),
+            gain: "0.75".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "1.0".to_string(),
+            sidechain_enabled: false,
+            filter_type_index: 5, // highshelf
+            filter_frequency: "4200".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        ctrl.bus_form = BusFormState {
+            id: "fx_rev".to_string(),
+            gain: "0.6".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "1.0".to_string(),
+            sidechain_enabled: true,
+            filter_type_index: 9, // reverb
+            filter_reverb_time: "1.75".to_string(),
+            filter_reverb_decay: String::new(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        // Add leaf sound so export succeeds cleanly.
+        ctrl.sound_form = SoundFormState {
+            id: "tone".to_string(),
+            bus_id: "sfx".to_string(),
+            source_path: "raw/tone.wav".to_string(),
+            bank_id: "core".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Reopen into fresh controller and verify all buses round-tripped.
+        let mut reopened = DesktopController::new();
+        assert!(reopened.request_open_project(Some(proj_path.to_string_lossy().into_owned())));
+        assert!(!reopened.status_is_error);
+        let bq = reopened
+            .snapshot
+            .buses
+            .iter()
+            .find(|b| b.id == "fx_bq")
+            .unwrap();
+        assert_eq!(
+            bq.filter,
+            Some(BusFilterConfig::biquad(
+                BiquadFilterType::Highshelf,
+                4200.0,
+                None
+            ))
+        );
+        let rev = reopened
+            .snapshot
+            .buses
+            .iter()
+            .find(|b| b.id == "fx_rev")
+            .unwrap();
+        assert_eq!(rev.filter, Some(BusFilterConfig::reverb(Some(1.75), None)));
+        assert_eq!(rev.sidechain, Some(BusSidechainConfig { enabled: true }));
+
+        // Export across all 3 packaging modes.
+        for (mode_idx, out_dir, target_file) in [
+            (0, &out_combined, "scenegrid.config.json"),
+            (1, &out_split, "buses.json"),
+            (2, &out_ts, "Buses.ts"),
+        ] {
+            reopened.packaging_mode_index = mode_idx;
+            reopened.export_output_dir_input = out_dir.to_string_lossy().into_owned();
+            reopened.export_package();
+            assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+            let exported = fs::read_to_string(out_dir.join(target_file)).unwrap();
+            assert!(exported.contains("\"highshelf\""));
+            assert!(exported.contains("4200"));
+            assert!(exported.contains("\"reverb\""));
+            assert!(exported.contains("\"reverbTime\": 1.75"));
+            assert!(exported.contains("\"enabled\": true"));
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_rejects_malformed_filter_inputs_and_surfaces_bound_diagnostics() {
+        let mut ctrl = DesktopController::new();
+        ctrl.bus_form = BusFormState {
+            id: "sfx".to_string(),
+            gain: "0.8".to_string(),
+            sidechain_enabled: true,
+            filter_type_index: 1, // lowpass
+            filter_frequency: "1200".to_string(),
+            filter_q: "0.707".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        assert!(!ctrl.status_is_error);
+        ctrl.has_unsaved_changes = false;
+
+        let saved_before_errors = ctrl.snapshot.buses.clone();
+
+        // Non-numeric / blank required / non-finite strings must fail cleanly without mutating or dirtying.
+        let malformed_cases = [
+            (1, "", "", "", ""),
+            (1, "abc", "", "", ""),
+            (1, "NaN", "", "", ""),
+            (1, "1200", "bad_q", "", ""),
+            (1, "1200", "inf", "", ""),
+            (9, "", "", "bad_time", ""),
+            (9, "", "", "2.0", "bad_decay"),
+        ];
+
+        for (mode, freq, q, rev_time, rev_decay) in malformed_cases {
+            ctrl.select_bus("sfx");
+            ctrl.bus_form.filter_type_index = mode;
+            ctrl.bus_form.filter_frequency = freq.to_string();
+            ctrl.bus_form.filter_q = q.to_string();
+            ctrl.bus_form.filter_reverb_time = rev_time.to_string();
+            ctrl.bus_form.filter_reverb_decay = rev_decay.to_string();
+            ctrl.save_bus();
+            assert!(
+                ctrl.status_is_error,
+                "expected error for mode={mode} freq={freq} q={q}"
+            );
+            assert!(!ctrl.has_unsaved_changes);
+            assert_eq!(ctrl.snapshot.buses, saved_before_errors);
+        }
+
+        // Invalid numeric bounds (e.g., frequency=0, reverbTime=-1) route to studio-core and surface `invalid_bus_filter`.
+        ctrl.select_bus("sfx");
+        ctrl.bus_form.filter_type_index = 1;
+        ctrl.bus_form.filter_frequency = "0".to_string();
+        ctrl.bus_form.filter_q.clear();
+        ctrl.save_bus();
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.diagnostics.iter().any(|d| {
+            d.code == "invalid_bus_filter"
+                && d.entity_type == "bus"
+                && d.entity_id == "sfx"
+                && d.field_path == "buses.sfx.filter.frequency"
+        }));
+
+        ctrl.select_bus("sfx");
+        ctrl.bus_form.filter_type_index = 9;
+        ctrl.bus_form.filter_reverb_time = "-1".to_string();
+        ctrl.bus_form.filter_reverb_decay = "0".to_string();
+        ctrl.save_bus();
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.diagnostics.iter().any(|d| {
+            d.code == "invalid_bus_filter"
+                && d.entity_type == "bus"
+                && d.entity_id == "sfx"
+                && d.field_path == "buses.sfx.filter.reverbTime"
+        }));
+        assert!(ctrl.diagnostics.iter().any(|d| {
+            d.code == "invalid_bus_filter"
+                && d.entity_type == "bus"
+                && d.entity_id == "sfx"
+                && d.field_path == "buses.sfx.filter.reverbDecay"
+        }));
     }
 }

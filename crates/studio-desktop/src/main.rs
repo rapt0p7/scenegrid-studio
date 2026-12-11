@@ -18,6 +18,47 @@ use dialogs::{DesktopDialogs, OpenFileDialogResult, SaveFileDialogResult};
 
 slint::include_modules!();
 
+fn format_bus_filter_summary(filter: Option<&studio_core::operations::BusFilterConfig>) -> String {
+    match filter {
+        None => "none".to_string(),
+        Some(studio_core::operations::BusFilterConfig::Biquad {
+            filter_type,
+            frequency,
+            q,
+        }) => match q {
+            Some(q_val) => format!("{} ({frequency} Hz, Q={q_val})", filter_type.as_str()),
+            None => format!("{} ({frequency} Hz)", filter_type.as_str()),
+        },
+        Some(studio_core::operations::BusFilterConfig::Reverb {
+            reverb_time,
+            reverb_decay,
+        }) => {
+            let mut parts = Vec::new();
+            if let Some(time) = reverb_time {
+                parts.push(format!("time={time}s"));
+            }
+            if let Some(decay) = reverb_decay {
+                parts.push(format!("decay={decay}"));
+            }
+            if parts.is_empty() {
+                "reverb (defaults)".to_string()
+            } else {
+                format!("reverb ({})", parts.join(", "))
+            }
+        }
+    }
+}
+
+fn format_bus_sidechain_summary(
+    sidechain: Option<studio_core::operations::BusSidechainConfig>,
+) -> &'static str {
+    if sidechain.is_some_and(|sc| sc.enabled) {
+        "on"
+    } else {
+        "off"
+    }
+}
+
 fn format_event_action_summary(action: &studio_core::operations::EventActionView) -> String {
     if action.action_type == "stop" {
         let mut details = Vec::new();
@@ -92,6 +133,8 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
                     .join(", ")
                     .into()
             },
+            filter_summary: format_bus_filter_summary(b.filter.as_ref()).into(),
+            sidechain_summary: format_bus_sidechain_summary(b.sidechain).into(),
         })
         .collect();
     state.set_bus_count(bus_rows.len() as i32);
@@ -247,6 +290,12 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_bus_form_gain(ctrl.bus_form.gain.clone().into());
     state.set_bus_form_send_target(ctrl.bus_form.send_target.clone().into());
     state.set_bus_form_send_gain(ctrl.bus_form.send_gain.clone().into());
+    state.set_bus_form_sidechain_enabled(ctrl.bus_form.sidechain_enabled);
+    state.set_bus_form_filter_type_index(ctrl.bus_form.filter_type_index);
+    state.set_bus_form_filter_frequency(ctrl.bus_form.filter_frequency.clone().into());
+    state.set_bus_form_filter_q(ctrl.bus_form.filter_q.clone().into());
+    state.set_bus_form_filter_reverb_time(ctrl.bus_form.filter_reverb_time.clone().into());
+    state.set_bus_form_filter_reverb_decay(ctrl.bus_form.filter_reverb_decay.clone().into());
 
     state.set_sound_form_id(ctrl.sound_form.id.clone().into());
     state.set_sound_form_bus_id(ctrl.sound_form.bus_id.clone().into());
@@ -307,6 +356,12 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.bus_form.gain = state.get_bus_form_gain().into();
     ctrl.bus_form.send_target = state.get_bus_form_send_target().into();
     ctrl.bus_form.send_gain = state.get_bus_form_send_gain().into();
+    ctrl.bus_form.sidechain_enabled = state.get_bus_form_sidechain_enabled();
+    ctrl.bus_form.filter_type_index = state.get_bus_form_filter_type_index();
+    ctrl.bus_form.filter_frequency = state.get_bus_form_filter_frequency().into();
+    ctrl.bus_form.filter_q = state.get_bus_form_filter_q().into();
+    ctrl.bus_form.filter_reverb_time = state.get_bus_form_filter_reverb_time().into();
+    ctrl.bus_form.filter_reverb_decay = state.get_bus_form_filter_reverb_decay().into();
 
     ctrl.sound_form.id = state.get_sound_form_id().into();
     ctrl.sound_form.bus_id = state.get_sound_form_bus_id().into();
@@ -704,6 +759,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         ctrl,
         on_save_bus,
         |c: &mut DesktopController| c.save_bus()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_bus_filter_type_changed,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.set_bus_filter_type_index(idx);
+        }
     );
     bind_arg_action!(
         actions,

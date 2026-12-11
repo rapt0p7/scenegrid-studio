@@ -4,6 +4,8 @@ export struct BusRow {
     id: string,
     gain: string,
     sends-summary: string,
+    filter-summary: string,
+    sidechain-summary: string,
 }
 
 export struct SoundRow {
@@ -119,6 +121,12 @@ export global AppState {
     in-out property <string> bus-form-gain: "1.0";
     in-out property <string> bus-form-send-target: "";
     in-out property <string> bus-form-send-gain: "0.5";
+    in-out property <bool> bus-form-sidechain-enabled: false;
+    in-out property <int> bus-form-filter-type-index: 0;
+    in-out property <string> bus-form-filter-frequency: "";
+    in-out property <string> bus-form-filter-q: "";
+    in-out property <string> bus-form-filter-reverb-time: "";
+    in-out property <string> bus-form-filter-reverb-decay: "";
 
     // Leaf sound editor form (no unsupported `src`)
     in-out property <string> sound-form-id: "";
@@ -186,6 +194,7 @@ export global AppActions {
     callback remove-bus(string);
     callback remove-bus-send(string, string);
     callback select-bus(string);
+    callback bus-filter-type-changed(int);
 
     callback save-sound();
     callback browse-wav-for-sound();
