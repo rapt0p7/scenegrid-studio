@@ -3,6 +3,7 @@
 //! Uses only `StudioCore` and `studio_core::operations::*` — never parses WAVs,
 //! never computes PCM MiB, never builds SceneGrid JSON, and never calls filesystem APIs directly.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[cfg(test)]
@@ -10,11 +11,14 @@ use crate::dialogs::DesktopDialogs;
 use crate::dialogs::{self, FolderDialogResult, OpenFileDialogResult, SaveFileDialogResult};
 
 use studio_core::StudioCore;
+#[cfg(test)]
+use studio_core::operations::SnapshotBusGainInput;
 use studio_core::operations::{
     ApplicationStatus, BankUpsertInput, BiquadFilterType, BusFilterConfig, BusSidechainConfig,
     BusUpsertInput, DiagnosticView, EventActionInput, ExportConfigUpdate, LeafSoundUpsertInput,
     OperationError, PackagingModeOption, ProjectMetadataUpdate, ProjectSnapshotView,
-    SnapshotBusGainInput, WavAssetUpsertInput, diagnostics_to_views,
+    SnapshotBusOverrideInput, SnapshotBusOverrideView, SnapshotFilterOverride,
+    SnapshotSendOverride, SnapshotView, WavAssetUpsertInput, diagnostics_to_views,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +45,11 @@ pub enum SaveProjectDialogAction {
 
 const BUS_FILTER_NONE_INDEX: i32 = 0;
 const BUS_FILTER_REVERB_INDEX: i32 = 9;
+const SNAP_FILTER_INHERIT_INDEX: i32 = 0;
+const SNAP_FILTER_CLEAR_INDEX: i32 = 1;
+const SNAP_FILTER_REVERB_INDEX: i32 = 10;
+const SNAP_SEND_MODE_MULTIPLY: i32 = 0;
+const SNAP_SEND_MODE_REMOVE: i32 = 1;
 const DEFAULT_BIQUAD_FREQUENCY: &str = "1000";
 
 const fn biquad_type_from_index(index: i32) -> Option<BiquadFilterType> {
@@ -72,6 +81,148 @@ const fn index_from_bus_filter(filter: Option<&BusFilterConfig>) -> i32 {
         },
         Some(BusFilterConfig::Reverb { .. }) => BUS_FILTER_REVERB_INDEX,
     }
+}
+
+const fn snapshot_biquad_type_from_index(index: i32) -> Option<BiquadFilterType> {
+    if index >= 2 && index <= 9 {
+        biquad_type_from_index(index - 1)
+    } else {
+        None
+    }
+}
+
+const fn index_from_snapshot_filter(filter: &SnapshotFilterOverride) -> i32 {
+    match filter {
+        SnapshotFilterOverride::Inherit => SNAP_FILTER_INHERIT_INDEX,
+        SnapshotFilterOverride::Clear => SNAP_FILTER_CLEAR_INDEX,
+        SnapshotFilterOverride::Set(cfg) => match cfg {
+            BusFilterConfig::Biquad { .. } => index_from_bus_filter(Some(cfg)) + 1,
+            BusFilterConfig::Reverb { .. } => SNAP_FILTER_REVERB_INDEX,
+        },
+    }
+}
+
+/// Formats a concrete `BusFilterConfig` for bus and snapshot summaries.
+pub fn format_filter_config_summary(filter: &BusFilterConfig) -> String {
+    match filter {
+        BusFilterConfig::Biquad {
+            filter_type,
+            frequency,
+            q,
+        } => match q {
+            Some(q_val) => format!("{} ({frequency} Hz, Q={q_val})", filter_type.as_str()),
+            None => format!("{} ({frequency} Hz)", filter_type.as_str()),
+        },
+        BusFilterConfig::Reverb {
+            reverb_time,
+            reverb_decay,
+        } => {
+            let mut parts = Vec::new();
+            if let Some(time) = reverb_time {
+                parts.push(format!("time={time}s"));
+            }
+            if let Some(decay) = reverb_decay {
+                parts.push(format!("decay={decay}"));
+            }
+            if parts.is_empty() {
+                "reverb (defaults)".to_string()
+            } else {
+                format!("reverb ({})", parts.join(", "))
+            }
+        }
+    }
+}
+
+/// Formats an optional bus filter for the Buses table.
+pub fn format_bus_filter_summary(filter: Option<&BusFilterConfig>) -> String {
+    filter.map_or_else(|| "none".to_string(), format_filter_config_summary)
+}
+
+/// Formats a tri-state snapshot bus filter override.
+pub fn format_snapshot_filter_summary(filter: &SnapshotFilterOverride) -> String {
+    match filter {
+        SnapshotFilterOverride::Inherit => "inherit".to_string(),
+        SnapshotFilterOverride::Clear => "clear (null)".to_string(),
+        SnapshotFilterOverride::Set(cfg) => format_filter_config_summary(cfg),
+    }
+}
+
+/// Formats a single snapshot send override value for the send override list.
+pub fn format_snapshot_send_value(send: SnapshotSendOverride) -> String {
+    match send {
+        SnapshotSendOverride::Set(val) => format!("x{val}"),
+        SnapshotSendOverride::Remove => "remove base send (null)".to_string(),
+    }
+}
+
+/// Formats a bus override's snapshot send overrides as a compact comma-separated summary.
+pub fn format_snapshot_sends_summary(sends: &[(String, SnapshotSendOverride)]) -> String {
+    if sends.is_empty() {
+        return "inherit".to_string();
+    }
+    sends
+        .iter()
+        .map(|(target, ov)| match ov {
+            SnapshotSendOverride::Set(val) => format!("{target}=x{val}"),
+            SnapshotSendOverride::Remove => format!("{target}=remove"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Formats one snapshot bus override row showing gain, optional filter, and optional sends.
+pub fn format_snapshot_bus_override_summary(bo: &SnapshotBusOverrideView) -> String {
+    let gain_str = bo
+        .gain
+        .map_or_else(|| "<missing>".to_string(), |g| g.to_string());
+    let mut parts = vec![format!("gain={gain_str}")];
+    if !bo.filter.is_inherit() {
+        parts.push(format!(
+            "filter: {}",
+            format_snapshot_filter_summary(&bo.filter)
+        ));
+    }
+    if !bo.sends.is_empty() {
+        parts.push(format!(
+            "sends: {}",
+            format_snapshot_sends_summary(&bo.sends)
+        ));
+    }
+    parts.join("  |  ")
+}
+
+/// Formats a snapshot summary row for the Configured Snapshots list.
+pub fn format_snapshot_row_summary(snap: &SnapshotView) -> String {
+    if snap.bus_overrides.is_empty() {
+        return "none".to_string();
+    }
+    snap.bus_overrides
+        .iter()
+        .map(|bo| {
+            let gain_str = bo
+                .gain
+                .map_or_else(|| "<missing>".to_string(), |g| g.to_string());
+            let mut extras = Vec::new();
+            if !bo.filter.is_inherit() {
+                extras.push(format!(
+                    "filter: {}",
+                    format_snapshot_filter_summary(&bo.filter)
+                ));
+            }
+            if !bo.sends.is_empty() {
+                extras.push(format!(
+                    "sends: {}",
+                    format_snapshot_sends_summary(&bo.sends)
+                ));
+            }
+            if extras.is_empty() {
+                format!("{}={gain_str}", bo.bus_id)
+            } else {
+                format!("{}={gain_str} [{}]", bo.bus_id, extras.join("; "))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[derive(Debug, Clone, Default)]
@@ -126,6 +277,23 @@ pub struct SnapshotFormState {
     pub id: String,
     pub bus_id: String,
     pub gain: String,
+    pub filter_type_index: i32,
+    pub filter_frequency: String,
+    pub filter_q: String,
+    pub filter_reverb_time: String,
+    pub filter_reverb_decay: String,
+    pub send_target: String,
+    pub send_mode_index: i32,
+    pub send_multiplier: String,
+}
+
+fn default_snapshot_form() -> SnapshotFormState {
+    SnapshotFormState {
+        bus_id: "master".to_string(),
+        gain: "0.5".to_string(),
+        send_multiplier: "1.0".to_string(),
+        ..SnapshotFormState::default()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -220,11 +388,7 @@ impl DesktopController {
                 id: "core".to_string(),
                 sounds: String::new(),
             },
-            snapshot_form: SnapshotFormState {
-                bus_id: "master".to_string(),
-                gain: "0.5".to_string(),
-                ..SnapshotFormState::default()
-            },
+            snapshot_form: default_snapshot_form(),
             event_form: EventFormState {
                 fade_out: String::new(),
                 ..EventFormState::default()
@@ -673,6 +837,7 @@ impl DesktopController {
         self.export_preview_title = "No dry-run export planned yet.".to_string();
         self.export_preview_lines.clear();
         self.reset_bus_form();
+        self.reset_snapshot_form();
         self.event_form = EventFormState::default();
         self.has_unsaved_changes = false;
         self.pending_unsaved_action = None;
@@ -905,42 +1070,28 @@ impl DesktopController {
         let filter = if self.bus_form.filter_type_index == BUS_FILTER_NONE_INDEX {
             None
         } else if let Some(filter_type) = biquad_type_from_index(self.bus_form.filter_type_index) {
-            let frequency = match parse_required_f64(
+            match parse_biquad_filter(
+                filter_type,
                 &self.bus_form.filter_frequency,
-                "Filter frequency (Hz)",
+                &self.bus_form.filter_q,
             ) {
-                Ok(v) => v,
+                Ok(f) => Some(f),
                 Err(msg) => {
                     self.set_error_banner(msg);
                     return;
                 }
-            };
-            let q = match parse_optional_f64(&self.bus_form.filter_q, "Filter Q") {
-                Ok(v) => v,
-                Err(msg) => {
-                    self.set_error_banner(msg);
-                    return;
-                }
-            };
-            Some(BusFilterConfig::biquad(filter_type, frequency, q))
+            }
         } else if self.bus_form.filter_type_index == BUS_FILTER_REVERB_INDEX {
-            let reverb_time =
-                match parse_optional_f64(&self.bus_form.filter_reverb_time, "Reverb time (s)") {
-                    Ok(v) => v,
-                    Err(msg) => {
-                        self.set_error_banner(msg);
-                        return;
-                    }
-                };
-            let reverb_decay =
-                match parse_optional_f64(&self.bus_form.filter_reverb_decay, "Reverb decay") {
-                    Ok(v) => v,
-                    Err(msg) => {
-                        self.set_error_banner(msg);
-                        return;
-                    }
-                };
-            Some(BusFilterConfig::reverb(reverb_time, reverb_decay))
+            match parse_reverb_filter(
+                &self.bus_form.filter_reverb_time,
+                &self.bus_form.filter_reverb_decay,
+            ) {
+                Ok(f) => Some(f),
+                Err(msg) => {
+                    self.set_error_banner(msg);
+                    return;
+                }
+            }
         } else {
             self.set_error_banner(format!(
                 "Invalid bus filter mode index {}.",
@@ -1154,6 +1305,188 @@ impl DesktopController {
         }
     }
 
+    pub fn reset_snapshot_form(&mut self) {
+        self.snapshot_form = default_snapshot_form();
+    }
+
+    pub fn active_snapshot_id(&self) -> Option<&str> {
+        let trimmed = self.snapshot_form.id.trim();
+        if !trimmed.is_empty() && self.snapshot.snapshots.iter().any(|s| s.id == trimmed) {
+            Some(trimmed)
+        } else {
+            None
+        }
+    }
+
+    pub fn set_snapshot_filter_type_index(&mut self, index: i32) {
+        let normalized = if (SNAP_FILTER_INHERIT_INDEX..=SNAP_FILTER_REVERB_INDEX).contains(&index)
+        {
+            index
+        } else {
+            SNAP_FILTER_INHERIT_INDEX
+        };
+        self.snapshot_form.filter_type_index = normalized;
+        if snapshot_biquad_type_from_index(normalized).is_some()
+            && self.snapshot_form.filter_frequency.trim().is_empty()
+        {
+            self.snapshot_form.filter_frequency = DEFAULT_BIQUAD_FREQUENCY.to_string();
+        }
+    }
+
+    fn clear_snapshot_filter_draft(&mut self) {
+        self.snapshot_form.filter_type_index = SNAP_FILTER_INHERIT_INDEX;
+        self.snapshot_form.filter_frequency.clear();
+        self.snapshot_form.filter_q.clear();
+        self.snapshot_form.filter_reverb_time.clear();
+        self.snapshot_form.filter_reverb_decay.clear();
+    }
+
+    fn clear_snapshot_send_draft(&mut self) {
+        self.snapshot_form.send_target.clear();
+        self.snapshot_form.send_mode_index = SNAP_SEND_MODE_MULTIPLY;
+        self.snapshot_form.send_multiplier = "1.0".to_string();
+    }
+
+    fn populate_snapshot_send_draft(&mut self, target: &str, send_override: SnapshotSendOverride) {
+        self.snapshot_form.send_target = target.to_string();
+        match send_override {
+            SnapshotSendOverride::Set(val) => {
+                self.snapshot_form.send_mode_index = SNAP_SEND_MODE_MULTIPLY;
+                self.snapshot_form.send_multiplier = val.to_string();
+            }
+            SnapshotSendOverride::Remove => {
+                self.snapshot_form.send_mode_index = SNAP_SEND_MODE_REMOVE;
+                self.snapshot_form.send_multiplier.clear();
+            }
+        }
+    }
+
+    fn load_snapshot_bus_override_into_form(&mut self, snapshot_id: &str, bus_id: &str) -> bool {
+        let Some(bo) = self
+            .snapshot
+            .snapshots
+            .iter()
+            .find(|s| s.id == snapshot_id)
+            .and_then(|s| s.bus_overrides.iter().find(|bo| bo.bus_id == bus_id))
+            .cloned()
+        else {
+            return false;
+        };
+
+        self.snapshot_form.id = snapshot_id.to_string();
+        self.snapshot_form.bus_id = bo.bus_id.clone();
+        self.snapshot_form.gain = bo.gain.map_or_default(|g| g.to_string());
+        self.snapshot_form.filter_type_index = index_from_snapshot_filter(&bo.filter);
+        match &bo.filter {
+            SnapshotFilterOverride::Inherit | SnapshotFilterOverride::Clear => {
+                self.snapshot_form.filter_frequency.clear();
+                self.snapshot_form.filter_q.clear();
+                self.snapshot_form.filter_reverb_time.clear();
+                self.snapshot_form.filter_reverb_decay.clear();
+            }
+            SnapshotFilterOverride::Set(BusFilterConfig::Biquad { frequency, q, .. }) => {
+                self.snapshot_form.filter_frequency = frequency.to_string();
+                self.snapshot_form.filter_q = format_opt_f64(*q);
+                self.snapshot_form.filter_reverb_time.clear();
+                self.snapshot_form.filter_reverb_decay.clear();
+            }
+            SnapshotFilterOverride::Set(BusFilterConfig::Reverb {
+                reverb_time,
+                reverb_decay,
+            }) => {
+                self.snapshot_form.filter_frequency.clear();
+                self.snapshot_form.filter_q.clear();
+                self.snapshot_form.filter_reverb_time = format_opt_f64(*reverb_time);
+                self.snapshot_form.filter_reverb_decay = format_opt_f64(*reverb_decay);
+            }
+        }
+
+        if let Some((target, send_ov)) = bo.sends.first() {
+            self.populate_snapshot_send_draft(target, *send_ov);
+        } else {
+            self.clear_snapshot_send_draft();
+        }
+        true
+    }
+
+    fn parse_snapshot_filter_from_form(&self) -> Result<SnapshotFilterOverride, String> {
+        let idx = self.snapshot_form.filter_type_index;
+        if idx == SNAP_FILTER_INHERIT_INDEX {
+            Ok(SnapshotFilterOverride::Inherit)
+        } else if idx == SNAP_FILTER_CLEAR_INDEX {
+            Ok(SnapshotFilterOverride::Clear)
+        } else if let Some(filter_type) = snapshot_biquad_type_from_index(idx) {
+            parse_biquad_filter(
+                filter_type,
+                &self.snapshot_form.filter_frequency,
+                &self.snapshot_form.filter_q,
+            )
+            .map(SnapshotFilterOverride::Set)
+        } else if idx == SNAP_FILTER_REVERB_INDEX {
+            parse_reverb_filter(
+                &self.snapshot_form.filter_reverb_time,
+                &self.snapshot_form.filter_reverb_decay,
+            )
+            .map(SnapshotFilterOverride::Set)
+        } else {
+            Err(format!("Invalid snapshot filter mode index {idx}."))
+        }
+    }
+
+    fn existing_snapshot_bus_override(
+        &self,
+        snapshot_id: &str,
+        bus_id: &str,
+    ) -> Option<&SnapshotBusOverrideView> {
+        self.snapshot
+            .snapshots
+            .iter()
+            .find(|s| s.id == snapshot_id)
+            .and_then(|s| s.bus_overrides.iter().find(|bo| bo.bus_id == bus_id))
+    }
+
+    pub fn save_snapshot_bus_override(&mut self) {
+        let gain = match parse_required_f64(&self.snapshot_form.gain, "Snapshot bus gain") {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let filter = match self.parse_snapshot_filter_from_form() {
+            Ok(f) => f,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+
+        let snapshot_id = self.snapshot_form.id.trim().to_string();
+        let bus_id = self.snapshot_form.bus_id.trim().to_string();
+        let existing_sends: BTreeMap<String, SnapshotSendOverride> = self
+            .existing_snapshot_bus_override(&snapshot_id, &bus_id)
+            .map_or_default(|bo| bo.sends.iter().map(|(t, s)| (t.clone(), *s)).collect());
+
+        let input = SnapshotBusOverrideInput {
+            snapshot_id: snapshot_id.clone(),
+            bus_id: bus_id.clone(),
+            gain,
+            filter,
+            sends: existing_sends,
+        };
+        match self.core.upsert_snapshot_bus_override(input) {
+            Ok(()) => {
+                self.snapshot_form.id = snapshot_id.clone();
+                self.snapshot_form.bus_id = bus_id.clone();
+                self.finish_mutation(format!(
+                    "Saved bus override '{bus_id}' in snapshot '{snapshot_id}'."
+                ));
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    #[cfg(test)]
     pub fn save_snapshot_gain(&mut self) {
         let gain = match parse_required_f64(&self.snapshot_form.gain, "Snapshot bus gain") {
             Ok(v) => v,
@@ -1162,8 +1495,6 @@ impl DesktopController {
                 return;
             }
         };
-        // Delegates to StudioCore::upsert_snapshot_bus_gain, which preserves any loaded
-        // `filter` and `sends` overrides on this snapshot bus entry until M3.3b adds UI controls.
         let input = SnapshotBusGainInput {
             snapshot_id: self.snapshot_form.id.clone(),
             bus_id: self.snapshot_form.bus_id.clone(),
@@ -1177,13 +1508,169 @@ impl DesktopController {
 
     pub fn select_snapshot(&mut self, id: &str) {
         if let Some(snap) = self.snapshot.snapshots.iter().find(|s| s.id == id) {
-            self.snapshot_form.id = snap.id.clone();
-            if let Some((bus_id, gain)) = snap.bus_gains.first() {
-                self.snapshot_form.bus_id = bus_id.clone();
-                self.snapshot_form.gain = gain.map_or_default(|g| g.to_string());
+            let snap_id = snap.id.clone();
+            if let Some(first_bus) = snap.bus_overrides.first().map(|bo| bo.bus_id.clone()) {
+                let _ = self.load_snapshot_bus_override_into_form(&snap_id, &first_bus);
             } else {
+                self.snapshot_form.id = snap_id;
                 self.snapshot_form.bus_id.clear();
+                self.clear_snapshot_filter_draft();
+                self.clear_snapshot_send_draft();
             }
+        }
+    }
+
+    pub fn select_snapshot_bus_override(&mut self, snapshot_id: &str, bus_id: &str) {
+        let snapshot_id = snapshot_id.trim();
+        let bus_id = bus_id.trim();
+        if snapshot_id.is_empty() || bus_id.is_empty() {
+            return;
+        }
+        if self.load_snapshot_bus_override_into_form(snapshot_id, bus_id) {
+            self.set_status_info(format!(
+                "Selected bus override '{bus_id}' in snapshot '{snapshot_id}'."
+            ));
+        } else {
+            self.set_status_info(format!(
+                "Bus '{bus_id}' has no override in snapshot '{snapshot_id}' yet."
+            ));
+        }
+    }
+
+    pub fn select_snapshot_bus_send(&mut self, target_bus: &str) {
+        let target_bus = target_bus.trim();
+        let snapshot_id = self.snapshot_form.id.trim().to_string();
+        let bus_id = self.snapshot_form.bus_id.trim().to_string();
+        let Some(send_ov) = self
+            .existing_snapshot_bus_override(&snapshot_id, &bus_id)
+            .and_then(|bo| bo.sends.iter().find(|(t, _)| t == target_bus))
+            .map(|(_, s)| *s)
+        else {
+            return;
+        };
+        self.populate_snapshot_send_draft(target_bus, send_ov);
+        self.set_status_info(format!(
+            "Selected send override '-> {target_bus}' on '{snapshot_id}.{bus_id}'."
+        ));
+    }
+
+    pub fn save_snapshot_bus_send(&mut self) {
+        let snapshot_id = self.snapshot_form.id.trim().to_string();
+        let bus_id = self.snapshot_form.bus_id.trim().to_string();
+        let target_bus = self.snapshot_form.send_target.trim().to_string();
+        if snapshot_id.is_empty() || bus_id.is_empty() {
+            self.set_error_banner(
+                "Enter both Snapshot ID and Bus ID before saving a send override.",
+            );
+            return;
+        }
+        if target_bus.is_empty() {
+            self.set_error_banner("Enter a Target Bus ID before saving a send override.");
+            return;
+        }
+
+        let send_override = match self.snapshot_form.send_mode_index {
+            SNAP_SEND_MODE_MULTIPLY => {
+                match parse_required_f64(&self.snapshot_form.send_multiplier, "Send multiplier") {
+                    Ok(v) => SnapshotSendOverride::Set(v),
+                    Err(msg) => {
+                        self.set_error_banner(msg);
+                        return;
+                    }
+                }
+            }
+            SNAP_SEND_MODE_REMOVE => SnapshotSendOverride::Remove,
+            other => {
+                self.set_error_banner(format!(
+                    "Invalid snapshot send override mode index {other}."
+                ));
+                return;
+            }
+        };
+
+        let (gain, filter, mut sends) = if let Some(existing) =
+            self.existing_snapshot_bus_override(&snapshot_id, &bus_id)
+        {
+            let gain = match existing.gain {
+                Some(g) => g,
+                None => match parse_required_f64(&self.snapshot_form.gain, "Snapshot bus gain") {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        self.set_error_banner(msg);
+                        return;
+                    }
+                },
+            };
+            let sends: BTreeMap<String, SnapshotSendOverride> = existing
+                .sends
+                .iter()
+                .map(|(t, s)| (t.clone(), *s))
+                .collect();
+            (gain, existing.filter.clone(), sends)
+        } else {
+            let gain = match parse_required_f64(&self.snapshot_form.gain, "Snapshot bus gain") {
+                Ok(v) => v,
+                Err(msg) => {
+                    self.set_error_banner(msg);
+                    return;
+                }
+            };
+            (gain, SnapshotFilterOverride::Inherit, BTreeMap::new())
+        };
+
+        sends.insert(target_bus.clone(), send_override);
+
+        let input = SnapshotBusOverrideInput {
+            snapshot_id: snapshot_id.clone(),
+            bus_id: bus_id.clone(),
+            gain,
+            filter,
+            sends,
+        };
+        match self.core.upsert_snapshot_bus_override(input) {
+            Ok(()) => {
+                self.snapshot_form.id = snapshot_id.clone();
+                self.snapshot_form.bus_id = bus_id.clone();
+                self.snapshot_form.send_target = target_bus.clone();
+                self.finish_mutation(format!(
+                    "Saved send override '-> {target_bus}' on '{snapshot_id}.{bus_id}'."
+                ));
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn delete_snapshot_bus_send(&mut self, target_bus: &str) {
+        let snapshot_id = self.snapshot_form.id.trim().to_string();
+        let bus_id = self.snapshot_form.bus_id.trim().to_string();
+        let target_bus = target_bus.trim().to_string();
+        if snapshot_id.is_empty() || bus_id.is_empty() || target_bus.is_empty() {
+            self.set_error_banner(
+                "Enter Snapshot ID, Bus ID, and Target Bus ID before deleting a send override.",
+            );
+            return;
+        }
+        match self
+            .core
+            .remove_snapshot_bus_send(&snapshot_id, &bus_id, &target_bus)
+        {
+            Ok(()) => {
+                self.finish_mutation(format!(
+                    "Deleted send override '-> {target_bus}' on '{snapshot_id}.{bus_id}' (reverted to inherit)."
+                ));
+                if self.snapshot_form.send_target.trim() == target_bus {
+                    if let Some((next_target, next_ov)) = self
+                        .existing_snapshot_bus_override(&snapshot_id, &bus_id)
+                        .and_then(|bo| bo.sends.first())
+                        .map(|(t, s)| (t.clone(), *s))
+                    {
+                        self.populate_snapshot_send_draft(&next_target, next_ov);
+                    } else {
+                        self.clear_snapshot_send_draft();
+                    }
+                }
+            }
+            Err(err) => self.handle_operation_error(err),
         }
     }
 
@@ -1204,17 +1691,19 @@ impl DesktopController {
                 if self.snapshot_form.id.trim() == snapshot_id
                     && self.snapshot_form.bus_id.trim() == bus_id
                 {
-                    if let Some((next_bus, next_gain)) = self
+                    if let Some(next_bus) = self
                         .snapshot
                         .snapshots
                         .iter()
                         .find(|s| s.id == snapshot_id)
-                        .and_then(|s| s.bus_gains.first())
+                        .and_then(|s| s.bus_overrides.first())
+                        .map(|bo| bo.bus_id.clone())
                     {
-                        self.snapshot_form.bus_id = next_bus.clone();
-                        self.snapshot_form.gain = next_gain.map_or_default(|g| g.to_string());
+                        let _ = self.load_snapshot_bus_override_into_form(snapshot_id, &next_bus);
                     } else {
                         self.snapshot_form.bus_id.clear();
+                        self.clear_snapshot_filter_draft();
+                        self.clear_snapshot_send_draft();
                     }
                 }
             }
@@ -1224,7 +1713,17 @@ impl DesktopController {
 
     pub fn remove_snapshot(&mut self, id: &str) {
         match self.core.remove_snapshot(id) {
-            Ok(_) => self.finish_mutation(format!("Removed snapshot '{id}'.")),
+            Ok(_) => {
+                self.finish_mutation(format!("Removed snapshot '{id}'."));
+                if self.snapshot_form.id.trim() == id.trim() {
+                    if let Some(first_snap) = self.snapshot.snapshots.first().map(|s| s.id.clone())
+                    {
+                        self.select_snapshot(&first_snap);
+                    } else {
+                        self.reset_snapshot_form();
+                    }
+                }
+            }
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -1844,6 +2343,8 @@ impl DesktopController {
         }
         if let Some(first_snap) = self.snapshot.snapshots.first().map(|s| s.id.clone()) {
             self.select_snapshot(&first_snap);
+        } else {
+            self.reset_snapshot_form();
         }
         if let Some(first_evt) = self.snapshot.events.first().map(|e| e.id.clone()) {
             self.select_event(&first_evt);
@@ -1920,6 +2421,22 @@ fn optional_trimmed(raw: &str) -> Option<String> {
     } else {
         Some(trimmed.to_string())
     }
+}
+
+fn parse_biquad_filter(
+    filter_type: BiquadFilterType,
+    freq_raw: &str,
+    q_raw: &str,
+) -> Result<BusFilterConfig, String> {
+    let frequency = parse_required_f64(freq_raw, "Filter frequency (Hz)")?;
+    let q = parse_optional_f64(q_raw, "Filter Q")?;
+    Ok(BusFilterConfig::biquad(filter_type, frequency, q))
+}
+
+fn parse_reverb_filter(time_raw: &str, decay_raw: &str) -> Result<BusFilterConfig, String> {
+    let reverb_time = parse_optional_f64(time_raw, "Reverb time (s)")?;
+    let reverb_decay = parse_optional_f64(decay_raw, "Reverb decay")?;
+    Ok(BusFilterConfig::reverb(reverb_time, reverb_decay))
 }
 
 fn parse_required_f64(raw: &str, label: &str) -> Result<f64, String> {
@@ -2090,6 +2607,7 @@ mod tests {
             id: "quiet".to_string(),
             bus_id: "master".to_string(),
             gain: "0.5".to_string(),
+            ..SnapshotFormState::default()
         };
         ctrl.save_snapshot_gain();
 
@@ -2267,6 +2785,7 @@ mod tests {
             id: "duck".to_string(),
             bus_id: "sfx".to_string(),
             gain: "0.35".to_string(),
+            ..SnapshotFormState::default()
         };
         ctrl.save_snapshot_gain();
 
@@ -2393,6 +2912,7 @@ mod tests {
             id: "pause".to_string(),
             bus_id: "fx".to_string(),
             gain: "0.2".to_string(),
+            ..SnapshotFormState::default()
         };
         ctrl.save_snapshot_gain();
         assert_eq!(ctrl.snapshot.snapshots.len(), 1);
@@ -2679,18 +3199,21 @@ mod tests {
             id: "quiet".to_string(),
             bus_id: "master".to_string(),
             gain: "0.5".to_string(),
+            ..SnapshotFormState::default()
         };
         ctrl.save_snapshot_gain();
         ctrl.snapshot_form = SnapshotFormState {
             id: "quiet".to_string(),
             bus_id: "sfx".to_string(),
             gain: "0.25".to_string(),
+            ..SnapshotFormState::default()
         };
         ctrl.save_snapshot_gain();
         ctrl.snapshot_form = SnapshotFormState {
             id: "quiet".to_string(),
             bus_id: "ghost_bus".to_string(),
             gain: "0.1".to_string(),
+            ..SnapshotFormState::default()
         };
         ctrl.save_snapshot_gain();
         assert!(
@@ -5405,6 +5928,7 @@ mod tests {
             id: "underwater".to_string(),
             bus_id: "sfx".to_string(),
             gain: "0.35".to_string(),
+            ..SnapshotFormState::default()
         };
         ctrl.save_snapshot_gain();
         assert!(
@@ -5417,6 +5941,7 @@ mod tests {
             id: "underwater".to_string(),
             bus_id: "master".to_string(),
             gain: "0.65".to_string(),
+            ..SnapshotFormState::default()
         };
         ctrl.save_snapshot_gain();
         assert!(
@@ -5465,5 +5990,564 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_snapshot_override_selection_autofill_summaries_and_resets() {
+        let root = temp_dir("snap-select-summaries");
+        let proj_path = root.join("snap_select.studio.json");
+
+        let studio_json = r#"{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "Snapshot Selection",
+    "project_paths": {}
+  },
+  "export_settings": {
+    "packaging_mode": "combined_json",
+    "asset_base_url": "assets",
+    "emit_bank_id": false,
+    "emit_cli_handoff": false
+  },
+  "buses": {
+    "master": { "gain": 1.0 },
+    "delay_aux": { "gain": 0.8, "sends": { "master": 1.0 } },
+    "reverb_aux": { "gain": 0.9, "sends": { "master": 1.0 } },
+    "sfx": { "gain": 0.85, "sends": { "master": 0.5, "reverb_aux": 0.4, "delay_aux": 0.2 } },
+    "voice": { "gain": 1.0 }
+  },
+  "sounds": {},
+  "banks": {},
+  "snapshots": {
+    "complex": {
+      "buses": {
+        "master": { "gain": 0.9, "filter": null },
+        "reverb_aux": { "gain": 0.75, "filter": { "type": "reverb", "reverbTime": 2.5, "reverbDecay": 1.8 } },
+        "sfx": {
+          "gain": 0.6,
+          "filter": { "type": "bandpass", "frequency": 800.0, "Q": 1.25 },
+          "sends": { "delay_aux": null, "reverb_aux": 0.5 }
+        },
+        "voice": { "gain": 1.1 }
+      }
+    }
+  },
+  "events": {},
+  "assets": {}
+}
+"#;
+        fs::write(&proj_path, studio_json).unwrap();
+
+        let mut ctrl = DesktopController::new();
+        assert!(ctrl.request_open_project(Some(proj_path.to_string_lossy().into_owned())));
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert!(!ctrl.has_unsaved_changes);
+
+        let snap = &ctrl.snapshot.snapshots[0];
+        assert_eq!(ctrl.active_snapshot_id(), Some("complex"));
+        assert_eq!(
+            format_snapshot_row_summary(snap),
+            "master=0.9 [filter: clear (null)], reverb_aux=0.75 [filter: reverb (time=2.5s, decay=1.8)], sfx=0.6 [filter: bandpass (800 Hz, Q=1.25); sends: delay_aux=remove, reverb_aux=x0.5], voice=1.1"
+        );
+        assert_eq!(
+            format_snapshot_bus_override_summary(&snap.bus_overrides[0]),
+            "gain=0.9  |  filter: clear (null)"
+        );
+        assert_eq!(
+            format_snapshot_bus_override_summary(&snap.bus_overrides[2]),
+            "gain=0.6  |  filter: bandpass (800 Hz, Q=1.25)  |  sends: delay_aux=remove, reverb_aux=x0.5"
+        );
+        assert_eq!(
+            format_snapshot_bus_override_summary(&snap.bus_overrides[3]),
+            "gain=1.1"
+        );
+
+        // Opening auto-selected snapshot 'complex' and first bus 'master' (Clear).
+        assert_eq!(ctrl.snapshot_form.id, "complex");
+        assert_eq!(ctrl.snapshot_form.bus_id, "master");
+        assert_eq!(ctrl.snapshot_form.gain, "0.9");
+        assert_eq!(ctrl.snapshot_form.filter_type_index, 1);
+        assert!(ctrl.snapshot_form.filter_frequency.is_empty());
+
+        // Select 'sfx' (biquad + 2 sends: delay_aux=null, reverb_aux=0.5).
+        ctrl.select_snapshot_bus_override("complex", "sfx");
+        assert_eq!(ctrl.snapshot_form.bus_id, "sfx");
+        assert_eq!(ctrl.snapshot_form.gain, "0.6");
+        assert_eq!(ctrl.snapshot_form.filter_type_index, 4); // bandpass (2 + 2)
+        assert_eq!(ctrl.snapshot_form.filter_frequency, "800");
+        assert_eq!(ctrl.snapshot_form.filter_q, "1.25");
+        assert_eq!(ctrl.snapshot_form.send_target, "delay_aux");
+        assert_eq!(ctrl.snapshot_form.send_mode_index, 1); // remove base send (null)
+        assert!(ctrl.snapshot_form.send_multiplier.is_empty());
+
+        // Select second send override ('reverb_aux' = x0.5).
+        ctrl.select_snapshot_bus_send("reverb_aux");
+        assert_eq!(ctrl.snapshot_form.send_target, "reverb_aux");
+        assert_eq!(ctrl.snapshot_form.send_mode_index, 0);
+        assert_eq!(ctrl.snapshot_form.send_multiplier, "0.5");
+
+        // Select 'reverb_aux' bus override (reverb).
+        ctrl.select_snapshot_bus_override("complex", "reverb_aux");
+        assert_eq!(ctrl.snapshot_form.filter_type_index, 10);
+        assert_eq!(ctrl.snapshot_form.filter_reverb_time, "2.5");
+        assert_eq!(ctrl.snapshot_form.filter_reverb_decay, "1.8");
+        assert!(ctrl.snapshot_form.filter_frequency.is_empty());
+        assert!(ctrl.snapshot_form.send_target.is_empty());
+
+        // Switching to a biquad type when Frequency is empty fills "1000" without dirtying.
+        ctrl.set_snapshot_filter_type_index(2); // lowpass
+        assert_eq!(ctrl.snapshot_form.filter_type_index, 2);
+        assert_eq!(ctrl.snapshot_form.filter_frequency, "1000");
+        assert!(!ctrl.has_unsaved_changes);
+
+        // User-entered frequency is preserved when switching between biquad types.
+        ctrl.snapshot_form.filter_frequency = "650".to_string();
+        ctrl.set_snapshot_filter_type_index(7); // peaking
+        assert_eq!(ctrl.snapshot_form.filter_frequency, "650");
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Select 'voice' (Inherit) resets filter/sends fields.
+        ctrl.select_snapshot_bus_override("complex", "voice");
+        assert_eq!(ctrl.snapshot_form.filter_type_index, 0);
+        assert!(ctrl.snapshot_form.filter_frequency.is_empty());
+        assert!(ctrl.snapshot_form.filter_q.is_empty());
+        assert!(ctrl.snapshot_form.filter_reverb_time.is_empty());
+        assert!(ctrl.snapshot_form.filter_reverb_decay.is_empty());
+
+        // Deleting snapshot resets snapshot form cleanly.
+        ctrl.remove_snapshot("complex");
+        assert!(ctrl.snapshot.snapshots.is_empty());
+        assert!(ctrl.snapshot_form.id.is_empty());
+        assert_eq!(ctrl.snapshot_form.bus_id, "master");
+        assert_eq!(ctrl.snapshot_form.filter_type_index, 0);
+
+        // new_project resets snapshot form cleanly.
+        ctrl.snapshot_form.id = "temp".to_string();
+        ctrl.snapshot_form.filter_type_index = 3;
+        ctrl.snapshot_form.filter_frequency = "250".to_string();
+        ctrl.has_unsaved_changes = false;
+        ctrl.new_project();
+        assert!(ctrl.snapshot_form.id.is_empty());
+        assert_eq!(ctrl.snapshot_form.filter_type_index, 0);
+        assert!(ctrl.snapshot_form.filter_frequency.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_snapshot_filter_and_sends_authoring_round_trips_and_exports() {
+        let root = temp_dir("snap-authoring-export");
+        let wav_path = root.join("raw/tone.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 4_800)).unwrap();
+
+        let proj_path = root.join("snap_authoring.studio.json");
+        let out_combined = root.join("out_combined");
+        let out_split = root.join("out_split");
+        let out_ts = root.join("out_ts");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.status_is_error);
+
+        // Setup buses: master (lowpass), reverb_aux -> master, sfx -> master + reverb_aux.
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            filter_type_index: 1,
+            filter_frequency: "12000".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        ctrl.bus_form = BusFormState {
+            id: "reverb_aux".to_string(),
+            gain: "0.9".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        ctrl.bus_form = BusFormState {
+            id: "sfx".to_string(),
+            gain: "0.85".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "0.5".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.bus_form.send_target = "reverb_aux".to_string();
+        ctrl.bus_form.send_gain = "0.4".to_string();
+        ctrl.save_bus();
+
+        ctrl.sound_form = SoundFormState {
+            id: "tone".to_string(),
+            bus_id: "sfx".to_string(),
+            source_path: "raw/tone.wav".to_string(),
+            bank_id: "core".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+
+        // 1. Add snapshot 'underwater' -> 'sfx' with Biquad (Q omitted) and two send overrides.
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "underwater".to_string(),
+            bus_id: "sfx".to_string(),
+            gain: "0.5".to_string(),
+            filter_type_index: 2, // lowpass
+            filter_frequency: "700".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_override();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.snapshot_form.send_target = "reverb_aux".to_string();
+        ctrl.snapshot_form.send_mode_index = 0;
+        ctrl.snapshot_form.send_multiplier = "1.5".to_string();
+        ctrl.save_snapshot_bus_send();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.snapshot_form.send_target = "master".to_string();
+        ctrl.snapshot_form.send_mode_index = 1; // remove base send (null)
+        ctrl.save_snapshot_bus_send();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Update filter to Clear (null), then Reverb, then Biquad with Q, verifying sends are preserved.
+        ctrl.snapshot_form.filter_type_index = 1; // clear (null)
+        ctrl.save_snapshot_bus_override();
+        assert!(!ctrl.status_is_error);
+        let sfx_clear = ctrl
+            .snapshot
+            .snapshots
+            .iter()
+            .find(|s| s.id == "underwater")
+            .unwrap()
+            .bus_overrides
+            .iter()
+            .find(|bo| bo.bus_id == "sfx")
+            .unwrap()
+            .clone();
+        assert_eq!(sfx_clear.filter, SnapshotFilterOverride::Clear);
+        assert_eq!(sfx_clear.sends.len(), 2);
+
+        ctrl.snapshot_form.filter_type_index = 10; // reverb
+        ctrl.snapshot_form.filter_reverb_time = "2.0".to_string();
+        ctrl.snapshot_form.filter_reverb_decay = "2.5".to_string();
+        ctrl.save_snapshot_bus_override();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.snapshot_form.filter_type_index = 2; // lowpass
+        ctrl.snapshot_form.filter_frequency = "550".to_string();
+        ctrl.snapshot_form.filter_q = "1.2".to_string();
+        ctrl.save_snapshot_bus_override();
+        assert!(!ctrl.status_is_error);
+
+        // Switch 'master' override to Clear (null), then Inherit, then back to Clear (null).
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "underwater".to_string(),
+            bus_id: "master".to_string(),
+            gain: "0.8".to_string(),
+            filter_type_index: 1, // clear (null)
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_override();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.snapshot_form.filter_type_index = 0; // inherit
+        ctrl.save_snapshot_bus_override();
+        assert_eq!(
+            ctrl.snapshot
+                .snapshots
+                .iter()
+                .find(|s| s.id == "underwater")
+                .unwrap()
+                .bus_overrides
+                .iter()
+                .find(|bo| bo.bus_id == "master")
+                .unwrap()
+                .filter,
+            SnapshotFilterOverride::Inherit
+        );
+
+        ctrl.snapshot_form.filter_type_index = 1; // clear (null)
+        ctrl.save_snapshot_bus_override();
+
+        // Add send override directly to 'reverb_aux' (not yet in snapshot) -> requires valid Gain.
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "underwater".to_string(),
+            bus_id: "reverb_aux".to_string(),
+            gain: "0.95".to_string(),
+            send_target: "master".to_string(),
+            send_mode_index: 0,
+            send_multiplier: "0.75".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_send();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Update multiplier, switch to remove (null), then delete send override back to inherit.
+        ctrl.snapshot_form.send_multiplier = "0.6".to_string();
+        ctrl.save_snapshot_bus_send();
+        ctrl.snapshot_form.send_mode_index = 1; // remove (null)
+        ctrl.save_snapshot_bus_send();
+        assert_eq!(
+            ctrl.snapshot
+                .snapshots
+                .iter()
+                .find(|s| s.id == "underwater")
+                .unwrap()
+                .bus_overrides
+                .iter()
+                .find(|bo| bo.bus_id == "reverb_aux")
+                .unwrap()
+                .sends,
+            vec![("master".to_string(), SnapshotSendOverride::Remove)]
+        );
+        ctrl.delete_snapshot_bus_send("master");
+        assert!(!ctrl.status_is_error);
+        let rev_after_delete = ctrl
+            .snapshot
+            .snapshots
+            .iter()
+            .find(|s| s.id == "underwater")
+            .unwrap()
+            .bus_overrides
+            .iter()
+            .find(|bo| bo.bus_id == "reverb_aux")
+            .unwrap()
+            .clone();
+        assert_eq!(rev_after_delete.gain, Some(0.95));
+        assert!(rev_after_delete.sends.is_empty());
+
+        // Remove Bus Override still deletes entire bus override entry cleanly.
+        ctrl.remove_snapshot_bus_gain("underwater", "reverb_aux");
+        assert!(!ctrl.status_is_error);
+        assert!(
+            !ctrl
+                .snapshot
+                .snapshots
+                .iter()
+                .find(|s| s.id == "underwater")
+                .unwrap()
+                .bus_overrides
+                .iter()
+                .any(|bo| bo.bus_id == "reverb_aux")
+        );
+
+        // Save .studio.json, reopen, and verify round-trip + all 3 export modes.
+        ctrl.save_project();
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+
+        let mut reopened = DesktopController::new();
+        assert!(reopened.request_open_project(Some(proj_path.to_string_lossy().into_owned())));
+        assert!(!reopened.status_is_error);
+        let sfx_reopened = reopened
+            .snapshot
+            .snapshots
+            .iter()
+            .find(|s| s.id == "underwater")
+            .unwrap()
+            .bus_overrides
+            .iter()
+            .find(|bo| bo.bus_id == "sfx")
+            .unwrap();
+        assert_eq!(
+            sfx_reopened.filter,
+            SnapshotFilterOverride::Set(BusFilterConfig::biquad(
+                BiquadFilterType::Lowpass,
+                550.0,
+                Some(1.2),
+            ))
+        );
+        assert_eq!(
+            sfx_reopened.sends,
+            vec![
+                ("master".to_string(), SnapshotSendOverride::Remove),
+                ("reverb_aux".to_string(), SnapshotSendOverride::Set(1.5)),
+            ]
+        );
+
+        for (mode_idx, out_dir, target_file) in [
+            (0, &out_combined, "scenegrid.config.json"),
+            (1, &out_split, "snapshots.json"),
+            (2, &out_ts, "Snapshots.ts"),
+        ] {
+            reopened.packaging_mode_index = mode_idx;
+            reopened.export_output_dir_input = out_dir.to_string_lossy().into_owned();
+            reopened.export_package();
+            assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+            let exported = fs::read_to_string(out_dir.join(target_file)).unwrap();
+            assert!(exported.contains("\"filter\": null"));
+            assert!(exported.contains("\"master\": null"));
+            assert!(exported.contains("\"reverb_aux\": 1.5"));
+            assert!(exported.contains("\"Q\": 1.2"));
+            assert!(exported.contains("550"));
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_rejects_malformed_snapshot_inputs_and_surfaces_live_diagnostics() {
+        let mut ctrl = DesktopController::new();
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.bus_form = BusFormState {
+            id: "sfx".to_string(),
+            gain: "0.8".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "0.5".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "underwater".to_string(),
+            bus_id: "sfx".to_string(),
+            gain: "0.5".to_string(),
+            filter_type_index: 2, // lowpass
+            filter_frequency: "800".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_override();
+        assert!(!ctrl.status_is_error);
+        ctrl.has_unsaved_changes = false;
+
+        let before_errors = ctrl.snapshot.snapshots.clone();
+
+        // Malformed bus override inputs (blank/non-numeric/non-finite) must error with zero mutation.
+        let bad_filter_cases = [
+            ("", 0, "", "", "", ""),
+            ("bad_gain", 0, "", "", "", ""),
+            ("NaN", 0, "", "", "", ""),
+            ("0.5", 2, "", "", "", ""),
+            ("0.5", 2, "bad_freq", "", "", ""),
+            ("0.5", 2, "800", "bad_q", "", ""),
+            ("0.5", 2, "800", "inf", "", ""),
+            ("0.5", 10, "", "", "bad_time", ""),
+            ("0.5", 10, "", "", "2.0", "bad_decay"),
+        ];
+        for (gain, mode, freq, q, rev_time, rev_decay) in bad_filter_cases {
+            ctrl.select_snapshot_bus_override("underwater", "sfx");
+            ctrl.snapshot_form.gain = gain.to_string();
+            ctrl.snapshot_form.filter_type_index = mode;
+            ctrl.snapshot_form.filter_frequency = freq.to_string();
+            ctrl.snapshot_form.filter_q = q.to_string();
+            ctrl.snapshot_form.filter_reverb_time = rev_time.to_string();
+            ctrl.snapshot_form.filter_reverb_decay = rev_decay.to_string();
+            ctrl.save_snapshot_bus_override();
+            assert!(ctrl.status_is_error);
+            assert!(!ctrl.has_unsaved_changes);
+            assert_eq!(ctrl.snapshot.snapshots, before_errors);
+        }
+
+        // Malformed send override inputs must error with zero mutation.
+        for (target, mode, mult, gain) in [
+            ("", 0, "0.5", "0.5"),
+            ("master", 0, "", "0.5"),
+            ("master", 0, "bad_mult", "0.5"),
+            ("master", 0, "inf", "0.5"),
+        ] {
+            ctrl.select_snapshot_bus_override("underwater", "sfx");
+            ctrl.snapshot_form.send_target = target.to_string();
+            ctrl.snapshot_form.send_mode_index = mode;
+            ctrl.snapshot_form.send_multiplier = mult.to_string();
+            ctrl.snapshot_form.gain = gain.to_string();
+            ctrl.save_snapshot_bus_send();
+            assert!(ctrl.status_is_error);
+            assert!(!ctrl.has_unsaved_changes);
+            assert_eq!(ctrl.snapshot.snapshots, before_errors);
+        }
+
+        // Adding a send override to a new bus in snapshot requires valid Gain.
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "underwater".to_string(),
+            bus_id: "master".to_string(),
+            gain: String::new(),
+            send_target: "sfx".to_string(),
+            send_mode_index: 0,
+            send_multiplier: "0.5".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_send();
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.snapshot.snapshots, before_errors);
+
+        // Out-of-bounds filter frequency = 0 surfaces `invalid_snapshot_bus_filter`.
+        ctrl.select_snapshot_bus_override("underwater", "sfx");
+        ctrl.snapshot_form.filter_type_index = 2;
+        ctrl.snapshot_form.filter_frequency = "0".to_string();
+        ctrl.save_snapshot_bus_override();
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.diagnostics.iter().any(|d| {
+            d.code == "invalid_snapshot_bus_filter"
+                && d.entity_type == "snapshot"
+                && d.entity_id == "underwater"
+        }));
+
+        // Restore valid filter, then test invalid_snapshot_send_gain (multiplier = 5.0).
+        ctrl.snapshot_form.filter_frequency = "800".to_string();
+        ctrl.save_snapshot_bus_override();
+        ctrl.snapshot_form.send_target = "master".to_string();
+        ctrl.snapshot_form.send_mode_index = 0;
+        ctrl.snapshot_form.send_multiplier = "5.0".to_string();
+        ctrl.save_snapshot_bus_send();
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.diagnostics.iter().any(|d| {
+            d.code == "invalid_snapshot_send_gain"
+                && d.entity_type == "snapshot"
+                && d.entity_id == "underwater"
+        }));
+
+        // Self-send surfaces `self_bus_send`.
+        ctrl.snapshot_form.send_target = "sfx".to_string();
+        ctrl.snapshot_form.send_multiplier = "0.5".to_string();
+        ctrl.save_snapshot_bus_send();
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.code == "self_bus_send" && d.entity_id == "underwater")
+        );
+
+        // Unknown target bus surfaces `unknown_bus_reference`.
+        ctrl.snapshot_form.send_target = "missing_bus".to_string();
+        ctrl.save_snapshot_bus_send();
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.code == "unknown_bus_reference" && d.entity_id == "underwater")
+        );
+
+        // Snapshot-introduced cycle (master -> sfx while sfx -> master) surfaces `cyclic_bus_send`.
+        ctrl.delete_snapshot_bus_send("sfx");
+        ctrl.delete_snapshot_bus_send("missing_bus");
+        ctrl.snapshot_form.send_target = "master".to_string();
+        ctrl.snapshot_form.send_multiplier = "1.0".to_string();
+        ctrl.save_snapshot_bus_send();
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "underwater".to_string(),
+            bus_id: "master".to_string(),
+            gain: "1.0".to_string(),
+            send_target: "sfx".to_string(),
+            send_mode_index: 0,
+            send_multiplier: "0.5".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_send();
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.code == "cyclic_bus_send" && d.entity_id == "underwater")
+        );
     }
 }

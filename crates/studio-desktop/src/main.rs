@@ -18,37 +18,6 @@ use dialogs::{DesktopDialogs, OpenFileDialogResult, SaveFileDialogResult};
 
 slint::include_modules!();
 
-fn format_bus_filter_summary(filter: Option<&studio_core::operations::BusFilterConfig>) -> String {
-    match filter {
-        None => "none".to_string(),
-        Some(studio_core::operations::BusFilterConfig::Biquad {
-            filter_type,
-            frequency,
-            q,
-        }) => match q {
-            Some(q_val) => format!("{} ({frequency} Hz, Q={q_val})", filter_type.as_str()),
-            None => format!("{} ({frequency} Hz)", filter_type.as_str()),
-        },
-        Some(studio_core::operations::BusFilterConfig::Reverb {
-            reverb_time,
-            reverb_decay,
-        }) => {
-            let mut parts = Vec::new();
-            if let Some(time) = reverb_time {
-                parts.push(format!("time={time}s"));
-            }
-            if let Some(decay) = reverb_decay {
-                parts.push(format!("decay={decay}"));
-            }
-            if parts.is_empty() {
-                "reverb (defaults)".to_string()
-            } else {
-                format!("reverb ({})", parts.join(", "))
-            }
-        }
-    }
-}
-
 fn format_bus_sidechain_summary(
     sidechain: Option<studio_core::operations::BusSidechainConfig>,
 ) -> &'static str {
@@ -133,7 +102,7 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
                     .join(", ")
                     .into()
             },
-            filter_summary: format_bus_filter_summary(b.filter.as_ref()).into(),
+            filter_summary: controller::format_bus_filter_summary(b.filter.as_ref()).into(),
             sidechain_summary: format_bus_sidechain_summary(b.sidechain).into(),
         })
         .collect();
@@ -180,26 +149,56 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         .iter()
         .map(|s| SnapshotRow {
             id: s.id.clone().into(),
-            buses_summary: if s.bus_gains.is_empty() {
-                "none".into()
-            } else {
-                s.bus_gains
-                    .iter()
-                    .map(|(b, g)| {
-                        format!(
-                            "{b}={}",
-                            g.map(|v| v.to_string())
-                                .unwrap_or_else(|| "<missing>".to_string())
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
-                    .into()
-            },
+            buses_summary: controller::format_snapshot_row_summary(s).into(),
         })
         .collect();
     state.set_snapshot_count(snap_rows.len() as i32);
     state.set_snapshots(ModelRc::new(VecModel::from(snap_rows)));
+
+    let active_snapshot_id = ctrl.active_snapshot_id().unwrap_or_default().to_string();
+    let selected_snap_bus_id = ctrl.snapshot_form.bus_id.trim().to_string();
+    let active_snap_ref = ctrl
+        .snapshot
+        .snapshots
+        .iter()
+        .find(|s| s.id == active_snapshot_id);
+    let active_bus_override_rows: Vec<SnapshotBusOverrideRow> =
+        active_snap_ref.map_or_default(|snap| {
+            snap.bus_overrides
+                .iter()
+                .map(|bo| SnapshotBusOverrideRow {
+                    bus_id: bo.bus_id.clone().into(),
+                    gain: bo
+                        .gain
+                        .map_or_else(|| "<missing>".to_string(), |g| g.to_string())
+                        .into(),
+                    filter_summary: controller::format_snapshot_filter_summary(&bo.filter).into(),
+                    sends_summary: controller::format_snapshot_sends_summary(&bo.sends).into(),
+                    summary: controller::format_snapshot_bus_override_summary(bo).into(),
+                    selected: bo.bus_id == selected_snap_bus_id,
+                })
+                .collect()
+        });
+    let selected_send_target = ctrl.snapshot_form.send_target.trim().to_string();
+    let active_send_rows: Vec<SnapshotSendOverrideRow> = active_snap_ref
+        .and_then(|snap| {
+            snap.bus_overrides
+                .iter()
+                .find(|bo| bo.bus_id == selected_snap_bus_id)
+        })
+        .map_or_default(|bo| {
+            bo.sends
+                .iter()
+                .map(|(target, send_ov)| SnapshotSendOverrideRow {
+                    target_bus: target.clone().into(),
+                    value_display: controller::format_snapshot_send_value(*send_ov).into(),
+                    selected: target == &selected_send_target,
+                })
+                .collect()
+        });
+    state.set_active_snapshot_id(active_snapshot_id.into());
+    state.set_active_snapshot_bus_overrides(ModelRc::new(VecModel::from(active_bus_override_rows)));
+    state.set_active_snapshot_bus_sends(ModelRc::new(VecModel::from(active_send_rows)));
 
     let event_rows: Vec<EventRow> = ctrl
         .snapshot
@@ -317,6 +316,14 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_snap_form_id(ctrl.snapshot_form.id.clone().into());
     state.set_snap_form_bus_id(ctrl.snapshot_form.bus_id.clone().into());
     state.set_snap_form_gain(ctrl.snapshot_form.gain.clone().into());
+    state.set_snap_form_filter_type_index(ctrl.snapshot_form.filter_type_index);
+    state.set_snap_form_filter_frequency(ctrl.snapshot_form.filter_frequency.clone().into());
+    state.set_snap_form_filter_q(ctrl.snapshot_form.filter_q.clone().into());
+    state.set_snap_form_filter_reverb_time(ctrl.snapshot_form.filter_reverb_time.clone().into());
+    state.set_snap_form_filter_reverb_decay(ctrl.snapshot_form.filter_reverb_decay.clone().into());
+    state.set_snap_form_send_target(ctrl.snapshot_form.send_target.clone().into());
+    state.set_snap_form_send_mode_index(ctrl.snapshot_form.send_mode_index);
+    state.set_snap_form_send_multiplier(ctrl.snapshot_form.send_multiplier.clone().into());
 
     state.set_event_form_id(ctrl.event_form.id.clone().into());
     state.set_event_form_action_index(ctrl.event_form.action_index);
@@ -383,6 +390,14 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.snapshot_form.id = state.get_snap_form_id().into();
     ctrl.snapshot_form.bus_id = state.get_snap_form_bus_id().into();
     ctrl.snapshot_form.gain = state.get_snap_form_gain().into();
+    ctrl.snapshot_form.filter_type_index = state.get_snap_form_filter_type_index();
+    ctrl.snapshot_form.filter_frequency = state.get_snap_form_filter_frequency().into();
+    ctrl.snapshot_form.filter_q = state.get_snap_form_filter_q().into();
+    ctrl.snapshot_form.filter_reverb_time = state.get_snap_form_filter_reverb_time().into();
+    ctrl.snapshot_form.filter_reverb_decay = state.get_snap_form_filter_reverb_decay().into();
+    ctrl.snapshot_form.send_target = state.get_snap_form_send_target().into();
+    ctrl.snapshot_form.send_mode_index = state.get_snap_form_send_mode_index();
+    ctrl.snapshot_form.send_multiplier = state.get_snap_form_send_multiplier().into();
 
     ctrl.event_form.id = state.get_event_form_id().into();
     ctrl.event_form.action_index = state.get_event_form_action_index();
@@ -876,8 +891,59 @@ fn main() -> Result<(), Box<dyn Error>> {
         actions,
         ui,
         ctrl,
-        on_save_snapshot_gain,
-        |c: &mut DesktopController| c.save_snapshot_gain()
+        on_save_snapshot_bus_override,
+        |c: &mut DesktopController| c.save_snapshot_bus_override()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_snapshot_filter_type_changed,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.set_snapshot_filter_type_index(idx);
+        }
+    );
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_select_snapshot_bus_override(
+            move |snapshot_id: SharedString, bus_id: SharedString| {
+                if let Some(ui) = ui_weak.upgrade() {
+                    let mut c = ctrl_ref.borrow_mut();
+                    pull_forms_from_ui(&ui, &mut c);
+                    c.select_snapshot_bus_override(snapshot_id.as_str(), bus_id.as_str());
+                    sync_state_to_ui(&ui, &c);
+                }
+            },
+        );
+    }
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_save_snapshot_bus_send,
+        |c: &mut DesktopController| c.save_snapshot_bus_send()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_snapshot_bus_send,
+        SharedString,
+        |c: &mut DesktopController, target: SharedString| {
+            c.select_snapshot_bus_send(target.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_delete_snapshot_bus_send,
+        SharedString,
+        |c: &mut DesktopController, target: SharedString| {
+            c.delete_snapshot_bus_send(target.as_str());
+        }
     );
     {
         let ui_weak = ui.as_weak();

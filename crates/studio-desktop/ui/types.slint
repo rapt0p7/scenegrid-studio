@@ -29,6 +29,21 @@ export struct SnapshotRow {
     buses-summary: string,
 }
 
+export struct SnapshotBusOverrideRow {
+    bus-id: string,
+    gain: string,
+    filter-summary: string,
+    sends-summary: string,
+    summary: string,
+    selected: bool,
+}
+
+export struct SnapshotSendOverrideRow {
+    target-bus: string,
+    value-display: string,
+    selected: bool,
+}
+
 export struct EventRow {
     id: string,
     actions-summary: string,
@@ -149,8 +164,19 @@ export global AppState {
 
     // Snapshot editor form
     in-out property <string> snap-form-id: "";
+    in property <string> active-snapshot-id: "";
+    in property <[SnapshotBusOverrideRow]> active-snapshot-bus-overrides: [];
     in-out property <string> snap-form-bus-id: "master";
     in-out property <string> snap-form-gain: "0.5";
+    in-out property <int> snap-form-filter-type-index: 0;
+    in-out property <string> snap-form-filter-frequency: "";
+    in-out property <string> snap-form-filter-q: "";
+    in-out property <string> snap-form-filter-reverb-time: "";
+    in-out property <string> snap-form-filter-reverb-decay: "";
+    in property <[SnapshotSendOverrideRow]> active-snapshot-bus-sends: [];
+    in-out property <string> snap-form-send-target: "";
+    in-out property <int> snap-form-send-mode-index: 0;
+    in-out property <string> snap-form-send-multiplier: "1.0";
 
     // Event editor form
     in-out property <string> event-form-id: "";
@@ -205,8 +231,13 @@ export global AppActions {
     callback remove-bank(string);
     callback select-bank(string);
 
-    callback save-snapshot-gain();
+    callback save-snapshot-bus-override();
+    callback snapshot-filter-type-changed(int);
+    callback select-snapshot-bus-override(string, string);
     callback remove-snapshot-bus-gain(string, string);
+    callback save-snapshot-bus-send();
+    callback select-snapshot-bus-send(string);
+    callback delete-snapshot-bus-send(string);
     callback remove-snapshot(string);
     callback select-snapshot(string);
 
