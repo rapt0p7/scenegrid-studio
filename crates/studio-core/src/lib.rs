@@ -16,7 +16,8 @@ use operations::{
     DiagnosticView, EventActionInput, EventActionView, EventView, ExportConfigUpdate,
     ExportOutcomeView, ExportPlanPreview, LeafSoundUpsertInput, OperationError,
     ProjectMetadataUpdate, ProjectSnapshotView, ProjectSummaryView, SnapshotBusGainInput,
-    SnapshotView, SoundView, WavAssetUpsertInput, diagnostics_to_views,
+    SnapshotBusOverrideInput, SnapshotBusOverrideView, SnapshotView, SoundView,
+    WavAssetUpsertInput, diagnostics_to_views,
 };
 use scenegrid::export::{
     self, ExportBundle, ValidatedWavAsset, WavAssetPlan, WavPackageExportPlan,
@@ -24,8 +25,9 @@ use scenegrid::export::{
 };
 use scenegrid::model::{
     BankConfig, BusConfig, CliAliasMetadata, EventAction, EventConfig, ExportPackagingMode,
-    ExportSettings, ManifestPriority, SnapshotBusConfig, SnapshotConfig, SoundConfig, SoundKind,
-    StopOptions, StudioProject, VariationConfig, VoiceConfig, VoiceVirtualization, WavAssetSpec,
+    ExportSettings, ManifestPriority, SnapshotBusConfig, SnapshotConfig, SnapshotSendOverride,
+    SoundConfig, SoundKind, StopOptions, StudioProject, VariationConfig, VoiceConfig,
+    VoiceVirtualization, WavAssetSpec,
 };
 use scenegrid::pcm;
 use scenegrid::validation::{self, DiagnosticCode, EntityType, ValidationReport};
@@ -878,7 +880,8 @@ impl StudioCore {
         Ok(())
     }
 
-    /// Creates or updates a single bus-gain entry inside a Milestone 1 snapshot.
+    /// Creates or updates a single bus-gain entry inside a snapshot while preserving any existing
+    /// `filter` and `sends` overrides on that bus entry.
     pub fn upsert_snapshot_bus_gain(
         &mut self,
         input: SnapshotBusGainInput,
@@ -890,8 +893,78 @@ impl StudioCore {
 
         let project = self.project_mut()?;
         let snap = project.snapshots.entry(snapshot_id).or_default();
-        snap.buses
-            .insert(bus_id, SnapshotBusConfig::new(input.gain));
+        let entry = snap
+            .buses
+            .entry(bus_id)
+            .or_insert_with(|| SnapshotBusConfig::new(input.gain));
+        entry.gain = Some(input.gain);
+        Ok(())
+    }
+
+    /// Creates or replaces a full bus override (`gain`, tri-state `filter`, and `sends`) inside a snapshot.
+    pub fn upsert_snapshot_bus_override(
+        &mut self,
+        input: SnapshotBusOverrideInput,
+    ) -> Result<(), OperationError> {
+        let snapshot_id = input.snapshot_id.trim().to_string();
+        ensure_non_empty_id(EntityType::Snapshot, &snapshot_id)?;
+        let bus_id = input.bus_id.trim().to_string();
+        ensure_non_empty_id(EntityType::Bus, &bus_id)?;
+
+        let mut sends = BTreeMap::<String, SnapshotSendOverride>::new();
+        for (raw_target, send_override) in input.sends {
+            let trimmed_target = raw_target.trim().to_string();
+            ensure_non_empty_id(EntityType::Bus, &trimmed_target)?;
+            sends.insert(trimmed_target, send_override);
+        }
+
+        let project = self.project_mut()?;
+        let snap = project.snapshots.entry(snapshot_id).or_default();
+        snap.buses.insert(
+            bus_id,
+            SnapshotBusConfig {
+                gain: Some(input.gain),
+                filter: input.filter,
+                sends,
+            },
+        );
+        Ok(())
+    }
+
+    /// Removes a single send override entry from an existing snapshot bus override.
+    pub fn remove_snapshot_bus_send(
+        &mut self,
+        snapshot_id: &str,
+        bus_id: &str,
+        target_bus: &str,
+    ) -> Result<(), OperationError> {
+        let snapshot_id = snapshot_id.trim();
+        ensure_non_empty_id(EntityType::Snapshot, snapshot_id)?;
+        let bus_id = bus_id.trim();
+        ensure_non_empty_id(EntityType::Bus, bus_id)?;
+        let target_bus = target_bus.trim();
+        ensure_non_empty_id(EntityType::Bus, target_bus)?;
+
+        let project = self.project_mut()?;
+        let snap = project.snapshots.get_mut(snapshot_id).ok_or_else(|| {
+            OperationError::EntityNotFound {
+                entity_type: EntityType::Snapshot,
+                id: snapshot_id.to_string(),
+            }
+        })?;
+        let bus_override =
+            snap.buses
+                .get_mut(bus_id)
+                .ok_or_else(|| OperationError::EntityNotFound {
+                    entity_type: EntityType::Bus,
+                    id: bus_id.to_string(),
+                })?;
+        if bus_override.sends.remove(target_bus).is_none() {
+            return Err(OperationError::EntityNotFound {
+                entity_type: EntityType::Bus,
+                id: target_bus.to_string(),
+            });
+        }
         Ok(())
     }
 
@@ -1223,6 +1296,16 @@ impl StudioCore {
                     .buses
                     .iter()
                     .map(|(b, g)| (b.clone(), g.gain))
+                    .collect(),
+                bus_overrides: snap
+                    .buses
+                    .iter()
+                    .map(|(b, cfg)| SnapshotBusOverrideView {
+                        bus_id: b.clone(),
+                        gain: cfg.gain,
+                        filter: cfg.filter.clone(),
+                        sends: cfg.sends.iter().map(|(t, s)| (t.clone(), *s)).collect(),
+                    })
                     .collect(),
             })
             .collect();

@@ -6,9 +6,14 @@ use serde::{Deserialize, Serialize};
 
 use super::model::{
     BusFilterConfig, DEFAULT_RAM_QUOTA_MB, EventAction, LARGE_ASSET_WARNING_MB, ManifestPriority,
-    SoundKind, StudioProject,
+    SnapshotConfig, SnapshotFilterOverride, SnapshotSendOverride, SoundKind, StudioProject,
 };
 use super::pcm;
+
+/// Upper bound for numeric snapshot send overrides matching Section 10.2 of
+/// `docs/SCENEGRID-COMPATIBILITY.md` (`MixerStateResolver.resolveSends()` clamps
+/// resolved send values to `[0, 4]`).
+const MAX_SNAPSHOT_SEND_MULTIPLIER: f64 = 4.0;
 
 /// Severity level for a preflight validation finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +66,8 @@ pub enum DiagnosticCode {
     SoundInMultipleBanks,
     MissingSnapshotBusGain,
     InvalidSnapshotBusGain,
+    InvalidSnapshotBusFilter,
+    InvalidSnapshotSendGain,
     InvalidEventActionOption,
     UnsupportedMultiActionEventEdit,
     InvalidExportSetting,
@@ -286,6 +293,7 @@ fn validate_buses(project: &StudioProject, report: &mut ValidationReport) {
                 EntityType::Bus,
                 bus_id,
                 &format!("buses.{bus_id}.filter"),
+                &format!("Bus '{bus_id}'"),
                 DiagnosticCode::InvalidBusFilter,
                 report,
             );
@@ -333,6 +341,7 @@ pub(crate) fn validate_bus_filter(
     entity_type: EntityType,
     entity_id: &str,
     filter_path: &str,
+    subject: &str,
     code: DiagnosticCode,
     report: &mut ValidationReport,
 ) {
@@ -345,7 +354,7 @@ pub(crate) fn validate_bus_filter(
                     entity_id,
                     format!("{filter_path}.frequency"),
                     format!(
-                        "Bus '{entity_id}' filter frequency must be a finite number > 0.0, got {frequency}."
+                        "{subject} filter frequency must be a finite number > 0.0, got {frequency}."
                     ),
                 );
             }
@@ -357,9 +366,7 @@ pub(crate) fn validate_bus_filter(
                     entity_type,
                     entity_id,
                     format!("{filter_path}.Q"),
-                    format!(
-                        "Bus '{entity_id}' filter Q must be a finite number > 0.0, got {q_val}."
-                    ),
+                    format!("{subject} filter Q must be a finite number > 0.0, got {q_val}."),
                 );
             }
         }
@@ -376,7 +383,7 @@ pub(crate) fn validate_bus_filter(
                     entity_id,
                     format!("{filter_path}.reverbTime"),
                     format!(
-                        "Bus '{entity_id}' filter reverbTime must be a finite number > 0.0, got {time}."
+                        "{subject} filter reverbTime must be a finite number > 0.0, got {time}."
                     ),
                 );
             }
@@ -389,7 +396,7 @@ pub(crate) fn validate_bus_filter(
                     entity_id,
                     format!("{filter_path}.reverbDecay"),
                     format!(
-                        "Bus '{entity_id}' filter reverbDecay must be a finite number > 0.0, got {decay}."
+                        "{subject} filter reverbDecay must be a finite number > 0.0, got {decay}."
                     ),
                 );
             }
@@ -826,6 +833,201 @@ fn validate_snapshots(project: &StudioProject, report: &mut ValidationReport) {
                 ),
                 Some(_) => {}
             }
+
+            if let SnapshotFilterOverride::Set(ref filter) = bus_state.filter {
+                validate_bus_filter(
+                    filter,
+                    EntityType::Snapshot,
+                    snapshot_id,
+                    &format!("{bus_field}.filter"),
+                    &format!("Snapshot '{snapshot_id}' bus '{bus_id}'"),
+                    DiagnosticCode::InvalidSnapshotBusFilter,
+                    report,
+                );
+            }
+
+            for (target_bus, send_override) in &bus_state.sends {
+                let send_field = format!("{bus_field}.sends.{target_bus}");
+                // Section 10.2: MixerStateResolver.resolveSends() clamps numeric send levels to [0, 4].
+                if let SnapshotSendOverride::Set(multiplier) = send_override
+                    && (!multiplier.is_finite()
+                        || !(0.0..=MAX_SNAPSHOT_SEND_MULTIPLIER).contains(multiplier))
+                {
+                    report.push_error(
+                        DiagnosticCode::InvalidSnapshotSendGain,
+                        EntityType::Snapshot,
+                        snapshot_id,
+                        &send_field,
+                        format!(
+                            "Snapshot '{snapshot_id}' bus '{bus_id}' send to '{target_bus}' has invalid multiplier {multiplier}: expected finite number in 0.0..={MAX_SNAPSHOT_SEND_MULTIPLIER}."
+                        ),
+                    );
+                }
+
+                // Section 10.2: SnapshotsRule requires every targetBus (numeric or null) to exist in buses,
+                // and Studio defensively rejects snapshot self-sends (feedback loops).
+                if !project.buses.contains_key(target_bus) {
+                    report.push_error(
+                        DiagnosticCode::UnknownBusReference,
+                        EntityType::Snapshot,
+                        snapshot_id,
+                        &send_field,
+                        format!(
+                            "Snapshot '{snapshot_id}' bus '{bus_id}' sends to unknown bus '{target_bus}'."
+                        ),
+                    );
+                } else if target_bus == bus_id {
+                    report.push_error(
+                        DiagnosticCode::SelfBusSend,
+                        EntityType::Snapshot,
+                        snapshot_id,
+                        &send_field,
+                        format!(
+                            "Snapshot '{snapshot_id}' bus '{bus_id}' sends to itself (feedback loop)."
+                        ),
+                    );
+                }
+            }
+        }
+
+        detect_snapshot_send_cycles(project, snapshot_id, snapshot, report);
+    }
+}
+
+/// Checks the effective base-bus + snapshot send graph for routing cycles introduced by this snapshot
+/// (closing the Section 10.2 gap where `SnapshotsRule` and `RoutingCyclesRule` inspect base sends only).
+fn detect_snapshot_send_cycles(
+    project: &StudioProject,
+    snapshot_id: &str,
+    snapshot: &SnapshotConfig,
+    report: &mut ValidationReport,
+) {
+    if snapshot.buses.values().all(|b| {
+        !b.sends
+            .values()
+            .any(|send| matches!(send, SnapshotSendOverride::Set(_)))
+    }) {
+        return;
+    }
+
+    let mut effective = BTreeMap::<&str, BTreeSet<&str>>::new();
+    for (bus_id, bus) in &project.buses {
+        let targets = effective.entry(bus_id.as_str()).or_default();
+        for target_bus in bus.sends.keys() {
+            if target_bus != bus_id && project.buses.contains_key(target_bus) {
+                targets.insert(target_bus.as_str());
+            }
+        }
+    }
+
+    let mut introduced_edges = BTreeSet::<(&str, &str)>::new();
+    for (bus_id, bus_state) in &snapshot.buses {
+        let Some(base_bus) = project.buses.get(bus_id) else {
+            continue;
+        };
+        let targets = effective.entry(bus_id.as_str()).or_default();
+        for (target_bus, send_override) in &bus_state.sends {
+            if target_bus == bus_id || !project.buses.contains_key(target_bus) {
+                continue;
+            }
+            match send_override {
+                SnapshotSendOverride::Remove => {
+                    targets.remove(target_bus.as_str());
+                }
+                SnapshotSendOverride::Set(_) => {
+                    targets.insert(target_bus.as_str());
+                    if !base_bus.sends.contains_key(target_bus) {
+                        introduced_edges.insert((bus_id.as_str(), target_bus.as_str()));
+                    }
+                }
+            }
+        }
+    }
+
+    if introduced_edges.is_empty() {
+        return;
+    }
+
+    let mut visited = BTreeSet::<&str>::new();
+    let mut visiting = BTreeSet::<&str>::new();
+    let mut path = Vec::<&str>::new();
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "recursive DFS helper mirrors detect_bus_send_cycles without extra wrapper structs"
+    )]
+    fn dfs<'a>(
+        bus_id: &'a str,
+        snapshot_id: &str,
+        effective: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+        introduced_edges: &BTreeSet<(&'a str, &'a str)>,
+        visited: &mut BTreeSet<&'a str>,
+        visiting: &mut BTreeSet<&'a str>,
+        path: &mut Vec<&'a str>,
+        report: &mut ValidationReport,
+    ) {
+        if visiting.contains(bus_id) {
+            if let Some(cycle_start) = path.iter().position(|id| *id == bus_id) {
+                let mut cycle: Vec<&str> = path[cycle_start..].to_vec();
+                cycle.push(bus_id);
+                if let Some(&[origin, target]) = cycle
+                    .array_windows::<2>()
+                    .find(|[u, v]| introduced_edges.contains(&(*u, *v)))
+                {
+                    report.push_error(
+                        DiagnosticCode::CyclicBusSend,
+                        EntityType::Snapshot,
+                        snapshot_id,
+                        format!("snapshots.{snapshot_id}.buses.{origin}.sends.{target}"),
+                        format!(
+                            "Audio routing loop detected in snapshot '{snapshot_id}' effective sends: {}.",
+                            cycle.join(" -> ")
+                        ),
+                    );
+                }
+            }
+            return;
+        }
+
+        if visited.contains(bus_id) {
+            return;
+        }
+
+        visiting.insert(bus_id);
+        path.push(bus_id);
+
+        if let Some(targets) = effective.get(bus_id) {
+            for target_bus in targets {
+                dfs(
+                    target_bus,
+                    snapshot_id,
+                    effective,
+                    introduced_edges,
+                    visited,
+                    visiting,
+                    path,
+                    report,
+                );
+            }
+        }
+
+        path.pop();
+        visiting.remove(bus_id);
+        visited.insert(bus_id);
+    }
+
+    for bus_id in project.buses.keys() {
+        if !visited.contains(bus_id.as_str()) {
+            dfs(
+                bus_id.as_str(),
+                snapshot_id,
+                &effective,
+                &introduced_edges,
+                &mut visited,
+                &mut visiting,
+                &mut path,
+                report,
+            );
         }
     }
 }

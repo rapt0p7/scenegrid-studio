@@ -12,7 +12,8 @@ use serde::Serialize;
 
 use super::model::{
     BiquadFilterType, BusFilterConfig, DEFAULT_RAM_QUOTA_MB, ExportPackagingMode,
-    LARGE_ASSET_WARNING_MB, ManifestPriority, SoundKind, StudioProject,
+    LARGE_ASSET_WARNING_MB, ManifestPriority, SnapshotFilterOverride, SnapshotSendOverride,
+    SoundKind, StudioProject,
 };
 use super::pcm;
 use super::validation::{
@@ -160,6 +161,10 @@ struct BusDto {
 #[serde(rename_all = "camelCase")]
 struct SnapshotBusDto {
     gain: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filter: Option<Option<BusFilterDto>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    sends: BTreeMap<String, Option<f64>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1416,6 +1421,28 @@ fn insert_ts_barrel_files(
     files.insert("index.ts".to_string(), ts_barrel_index());
 }
 
+fn bus_filter_to_dto(cfg: &BusFilterConfig) -> BusFilterDto {
+    match cfg {
+        BusFilterConfig::Biquad {
+            filter_type,
+            frequency,
+            q,
+        } => BusFilterDto::Biquad {
+            filter_type: *filter_type,
+            frequency: *frequency,
+            q: *q,
+        },
+        BusFilterConfig::Reverb {
+            reverb_time,
+            reverb_decay,
+        } => BusFilterDto::Reverb {
+            filter_type: "reverb",
+            reverb_time: *reverb_time,
+            reverb_decay: *reverb_decay,
+        },
+    }
+}
+
 fn normalize_project_config(
     project: &StudioProject,
     wav_plan: &WavAssetPlan,
@@ -1438,25 +1465,7 @@ fn normalize_project_config(
         .buses
         .iter()
         .map(|(bus_id, bus)| {
-            let filter = bus.filter.as_ref().map(|cfg| match cfg {
-                BusFilterConfig::Biquad {
-                    filter_type,
-                    frequency,
-                    q,
-                } => BusFilterDto::Biquad {
-                    filter_type: *filter_type,
-                    frequency: *frequency,
-                    q: *q,
-                },
-                BusFilterConfig::Reverb {
-                    reverb_time,
-                    reverb_decay,
-                } => BusFilterDto::Reverb {
-                    filter_type: "reverb",
-                    reverb_time: *reverb_time,
-                    reverb_decay: *reverb_decay,
-                },
-            });
+            let filter = bus.filter.as_ref().map(bus_filter_to_dto);
             let sidechain = bus
                 .sidechain
                 .filter(|sc| sc.enabled)
@@ -1481,10 +1490,28 @@ fn normalize_project_config(
                 .buses
                 .iter()
                 .map(|(bus_id, bus_cfg)| {
+                    let filter = match &bus_cfg.filter {
+                        SnapshotFilterOverride::Inherit => None,
+                        SnapshotFilterOverride::Clear => Some(None),
+                        SnapshotFilterOverride::Set(cfg) => Some(Some(bus_filter_to_dto(cfg))),
+                    };
+                    let sends = bus_cfg
+                        .sends
+                        .iter()
+                        .map(|(target_bus, send_override)| {
+                            let wire_val = match send_override {
+                                SnapshotSendOverride::Set(multiplier) => Some(*multiplier),
+                                SnapshotSendOverride::Remove => None,
+                            };
+                            (target_bus.clone(), wire_val)
+                        })
+                        .collect();
                     (
                         bus_id.clone(),
                         SnapshotBusDto {
                             gain: bus_cfg.gain.unwrap_or(1.0),
+                            filter,
+                            sends,
                         },
                     )
                 })

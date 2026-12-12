@@ -1162,6 +1162,8 @@ impl DesktopController {
                 return;
             }
         };
+        // Delegates to StudioCore::upsert_snapshot_bus_gain, which preserves any loaded
+        // `filter` and `sends` overrides on this snapshot bus entry until M3.3b adds UI controls.
         let input = SnapshotBusGainInput {
             snapshot_id: self.snapshot_form.id.clone(),
             bus_id: self.snapshot_form.bus_id.clone(),
@@ -5272,6 +5274,195 @@ mod tests {
         assert_eq!(dialogs.folder_calls.get(), 4);
         assert!(!ctrl.status_is_error);
         assert_eq!(ctrl.export_output_dir_input, out_dir_b.to_string_lossy());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_save_snapshot_gain_preserves_existing_filter_and_sends_overrides() {
+        use studio_core::operations::{
+            SnapshotBusOverrideView, SnapshotFilterOverride, SnapshotSendOverride,
+        };
+
+        let root = temp_dir("snapshot-preserve");
+        let proj_path = root.join("snapshot_overrides.studio.json");
+
+        let studio_json = r#"{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "Snapshot Preserve",
+    "project_paths": {}
+  },
+  "export_settings": {
+    "packaging_mode": "combined_json",
+    "asset_base_url": "assets",
+    "emit_bank_id": false,
+    "emit_cli_handoff": false
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0,
+      "filter": {
+        "type": "lowpass",
+        "frequency": 12000.0
+      }
+    },
+    "reverb_aux": {
+      "gain": 0.9,
+      "sends": {
+        "master": 1.0
+      }
+    },
+    "sfx": {
+      "gain": 0.85,
+      "sends": {
+        "master": 0.5,
+        "reverb_aux": 0.3
+      }
+    }
+  },
+  "sounds": {
+    "click": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "click",
+      "manifest_priority": "low"
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": ["click"]
+    }
+  },
+  "snapshots": {
+    "underwater": {
+      "buses": {
+        "master": {
+          "gain": 0.8,
+          "filter": null
+        },
+        "sfx": {
+          "gain": 0.5,
+          "filter": {
+            "type": "lowpass",
+            "frequency": 450.0,
+            "Q": 1.5
+          },
+          "sends": {
+            "master": null,
+            "reverb_aux": 1.25
+          }
+        }
+      }
+    }
+  },
+  "events": {},
+  "assets": {
+    "click": {
+      "stem": "click",
+      "duration_sec": 0.5,
+      "channels": 1,
+      "sample_rate": 48000
+    }
+  }
+}
+"#;
+        fs::write(&proj_path, studio_json).unwrap();
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.open_project();
+        assert!(!ctrl.status_is_error, "open failed: {}", ctrl.status_banner);
+
+        let expected_master = SnapshotBusOverrideView {
+            bus_id: "master".to_string(),
+            gain: Some(0.8),
+            filter: SnapshotFilterOverride::Clear,
+            sends: Vec::new(),
+        };
+        let expected_sfx_before = SnapshotBusOverrideView {
+            bus_id: "sfx".to_string(),
+            gain: Some(0.5),
+            filter: SnapshotFilterOverride::Set(BusFilterConfig::biquad(
+                BiquadFilterType::Lowpass,
+                450.0,
+                Some(1.5),
+            )),
+            sends: vec![
+                ("master".to_string(), SnapshotSendOverride::Remove),
+                ("reverb_aux".to_string(), SnapshotSendOverride::Set(1.25)),
+            ],
+        };
+        assert_eq!(
+            ctrl.snapshot.snapshots[0].bus_overrides,
+            vec![expected_master.clone(), expected_sfx_before]
+        );
+
+        // Edit only gain on both buses via the existing M1/M2 Snapshots UI action.
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "underwater".to_string(),
+            bus_id: "sfx".to_string(),
+            gain: "0.35".to_string(),
+        };
+        ctrl.save_snapshot_gain();
+        assert!(
+            !ctrl.status_is_error,
+            "save_snapshot_gain failed: {}",
+            ctrl.status_banner
+        );
+
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "underwater".to_string(),
+            bus_id: "master".to_string(),
+            gain: "0.65".to_string(),
+        };
+        ctrl.save_snapshot_gain();
+        assert!(
+            !ctrl.status_is_error,
+            "save_snapshot_gain failed: {}",
+            ctrl.status_banner
+        );
+
+        let expected_master_after = SnapshotBusOverrideView {
+            gain: Some(0.65),
+            ..expected_master
+        };
+        let expected_sfx_after = SnapshotBusOverrideView {
+            bus_id: "sfx".to_string(),
+            gain: Some(0.35),
+            filter: SnapshotFilterOverride::Set(BusFilterConfig::biquad(
+                BiquadFilterType::Lowpass,
+                450.0,
+                Some(1.5),
+            )),
+            sends: vec![
+                ("master".to_string(), SnapshotSendOverride::Remove),
+                ("reverb_aux".to_string(), SnapshotSendOverride::Set(1.25)),
+            ],
+        };
+        assert_eq!(
+            ctrl.snapshot.snapshots[0].bus_overrides,
+            vec![expected_master_after.clone(), expected_sfx_after.clone()]
+        );
+
+        ctrl.save_project();
+        assert!(!ctrl.status_is_error);
+
+        let saved_raw = fs::read_to_string(&proj_path).unwrap();
+        assert!(saved_raw.contains("\"filter\": null"));
+        assert!(saved_raw.contains("\"master\": null"));
+        assert!(saved_raw.contains("\"reverb_aux\": 1.25"));
+
+        let mut reopened = DesktopController::new();
+        reopened.project_path_input = proj_path.to_string_lossy().into_owned();
+        reopened.open_project();
+        assert!(!reopened.status_is_error);
+        assert_eq!(
+            reopened.snapshot.snapshots[0].bus_overrides,
+            vec![expected_master_after, expected_sfx_after]
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

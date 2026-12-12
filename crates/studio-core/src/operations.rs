@@ -1,5 +1,6 @@
 //! Shared application operation models, DTOs, and error types exposed to UI and MCP adapters.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
@@ -8,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::scenegrid::SceneGridBoundaryInfo;
 pub use crate::scenegrid::model::{
     BiquadFilterType, BusFilterConfig, BusSidechainConfig, ExportPackagingMode,
+    SnapshotFilterOverride, SnapshotSendOverride,
 };
 use crate::scenegrid::validation::{Diagnostic, EntityType, ValidationReport};
 
@@ -146,12 +148,24 @@ pub struct BankUpsertInput {
     pub sounds: Vec<String>,
 }
 
-/// Milestone 1 snapshot bus-gain upsert input.
+/// Snapshot bus-gain upsert input (updates `gain` while preserving existing `filter` and `sends` overrides).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotBusGainInput {
     pub snapshot_id: String,
     pub bus_id: String,
     pub gain: f64,
+}
+
+/// Full snapshot bus override upsert input (`gain`, tri-state `filter`, and `sends` overrides).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SnapshotBusOverrideInput {
+    pub snapshot_id: String,
+    pub bus_id: String,
+    pub gain: f64,
+    #[serde(default, skip_serializing_if = "SnapshotFilterOverride::is_inherit")]
+    pub filter: SnapshotFilterOverride,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sends: BTreeMap<String, SnapshotSendOverride>,
 }
 
 /// Milestone 1 event action upsert input (`play` or `stop`).
@@ -228,11 +242,24 @@ pub struct BankView {
     pub sounds: Vec<String>,
 }
 
+/// Read-only view of one bus override inside a snapshot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SnapshotBusOverrideView {
+    pub bus_id: String,
+    pub gain: Option<f64>,
+    #[serde(default, skip_serializing_if = "SnapshotFilterOverride::is_inherit")]
+    pub filter: SnapshotFilterOverride,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sends: Vec<(String, SnapshotSendOverride)>,
+}
+
 /// Read-only view of one snapshot.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotView {
     pub id: String,
     pub bus_gains: Vec<(String, Option<f64>)>,
+    #[serde(default)]
+    pub bus_overrides: Vec<SnapshotBusOverrideView>,
 }
 
 /// Read-only view of one event action.

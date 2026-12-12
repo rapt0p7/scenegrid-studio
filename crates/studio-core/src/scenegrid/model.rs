@@ -450,21 +450,116 @@ impl BankConfig {
     }
 }
 
-/// Simple bus-gain override inside a Milestone 1 snapshot.
+/// Tri-state bus filter override inside a mixer snapshot (`MixerSnapshot.buses.<busId>.filter`).
+///
+/// Matches Section 10.2 of `docs/SCENEGRID-COMPATIBILITY.md`:
+/// - `Inherit` (default): omitted in `.studio.json` and SceneGrid exports.
+/// - `Clear`: serialized as JSON `null` (explicitly clears/bypasses the base bus filter).
+/// - `Set(BusFilterConfig)`: serialized as a biquad or reverb `IFilter` object.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum SnapshotFilterOverride {
+    #[default]
+    Inherit,
+    Clear,
+    Set(BusFilterConfig),
+}
+
+impl SnapshotFilterOverride {
+    /// Returns `true` when this override inherits the base bus filter (omitted on serialization).
+    pub const fn is_inherit(&self) -> bool {
+        matches!(self, Self::Inherit)
+    }
+}
+
+impl Serialize for SnapshotFilterOverride {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            Self::Inherit => Err(serde::ser::Error::custom(
+                "SnapshotFilterOverride::Inherit must be skipped during serialization",
+            )),
+            Self::Clear => serializer.serialize_none(),
+            Self::Set(filter) => filter.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SnapshotFilterOverride {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        match Option::<BusFilterConfig>::deserialize(deserializer)? {
+            None => Ok(Self::Clear),
+            Some(filter) => Ok(Self::Set(filter)),
+        }
+    }
+}
+
+/// Per-target send override inside a mixer snapshot (`Sends` = `Record<BusId, number | null>`).
+///
+/// Matches Section 10.2 of `docs/SCENEGRID-COMPATIBILITY.md`:
+/// - Absent keys inherit the base/lower-layer send.
+/// - `Set(f64)` serializes as a JSON number (override/modulate send level).
+/// - `Remove` serializes as JSON `null` (explicitly removes the send target).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SnapshotSendOverride {
+    Set(f64),
+    Remove,
+}
+
+impl Serialize for SnapshotSendOverride {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            Self::Set(value) => serializer.serialize_f64(*value),
+            Self::Remove => serializer.serialize_none(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SnapshotSendOverride {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        match Option::<f64>::deserialize(deserializer)? {
+            Some(value) => Ok(Self::Set(value)),
+            None => Ok(Self::Remove),
+        }
+    }
+}
+
+/// Bus override inside a mixer snapshot (`gain`, optional tri-state `filter`, and `sends` overrides).
+///
+/// Per Section 10.2 of `docs/SCENEGRID-COMPATIBILITY.md`, Draft-07 `schema.json` requires numeric
+/// `gain` on every `MixerSnapshot.buses.*` entry even when overriding only `filter` or `sends`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotBusConfig {
     #[serde(default)]
     pub gain: Option<f64>,
+    #[serde(default, skip_serializing_if = "SnapshotFilterOverride::is_inherit")]
+    pub filter: SnapshotFilterOverride,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sends: BTreeMap<String, SnapshotSendOverride>,
 }
 
 impl SnapshotBusConfig {
-    /// Creates a snapshot bus gain entry.
+    /// Creates a snapshot bus override with explicit gain, inherited filter, and no send overrides.
     pub fn new(gain: f64) -> Self {
-        Self { gain: Some(gain) }
+        Self {
+            gain: Some(gain),
+            filter: SnapshotFilterOverride::Inherit,
+            sends: BTreeMap::new(),
+        }
     }
 }
 
-/// Milestone 1 mixer snapshot containing bus-gain overrides only.
+/// Mixer snapshot containing per-bus `gain`, `filter`, and `sends` overrides.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotConfig {
     #[serde(default)]
