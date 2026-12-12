@@ -148,6 +148,19 @@ pub fn paths_refer_to_same_dir(selected: &str, configured: &str) -> bool {
     false
 }
 
+/// Returns `true` when two paths refer to the same filesystem entry.
+pub fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    if let Ok(a_canon) = std::fs::canonicalize(a)
+        && let Ok(b_canon) = std::fs::canonicalize(b)
+    {
+        return a_canon == b_canon;
+    }
+    false
+}
+
 /// Resolves the initial directory for the export-output folder chooser.
 ///
 /// Uses `current_dir_input` when it is an existing directory (or has an existing
@@ -404,7 +417,7 @@ mod imp {
     }
 
     pub fn pick_open_studio_project(initial_path: &str) -> OpenFileDialogResult {
-        let trimmed = initial_path.trim().trim_matches('"');
+        let trimmed = super::strip_matching_quotes(initial_path);
         let hint = if trimmed.is_empty() {
             None
         } else {
@@ -2235,5 +2248,29 @@ mod tests {
             imp::win32_open_dialog_outcome(0, 0x3002, &empty_buf),
             OpenFileDialogResult::Error(msg) if msg.contains("0x00003002")
         );
+    }
+
+    #[test]
+    fn paths_refer_to_same_file_handles_identical_canonical_different_and_missing_paths() {
+        let root = temp_dir("same-file");
+        let sub = root.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let file_a = root.join("alpha.studio.json");
+        let file_b = root.join("beta.studio.json");
+        fs::write(&file_a, "{}").unwrap();
+        fs::write(&file_b, "{}").unwrap();
+
+        let dot_dot_a = sub.join("../alpha.studio.json");
+        let missing_a = root.join("missing.studio.json");
+        let missing_b = root.join("other_missing.studio.json");
+
+        assert!(paths_refer_to_same_file(&file_a, &file_a));
+        assert!(paths_refer_to_same_file(&file_a, &dot_dot_a));
+        assert!(!paths_refer_to_same_file(&file_a, &file_b));
+        assert!(paths_refer_to_same_file(&missing_a, &missing_a));
+        assert!(!paths_refer_to_same_file(&missing_a, &missing_b));
+        assert!(!paths_refer_to_same_file(&file_a, &missing_a));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

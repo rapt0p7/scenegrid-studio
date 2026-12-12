@@ -310,8 +310,7 @@ impl DesktopController {
             self.set_status_info("Unsaved changes pending: choose Save, Discard, or Cancel.");
             return false;
         }
-        self.project_path_input = candidate;
-        self.open_project();
+        self.open_project_path(&candidate);
         !self.status_is_error
     }
 
@@ -355,15 +354,28 @@ impl DesktopController {
     }
 
     pub fn prepare_browse_open_project(&self) -> String {
-        self.project_path_input.clone()
+        let cleaned = sanitize_path_input(&self.project_path_input);
+        if cleaned.is_empty() {
+            self.project_file_path()
+                .map_or_default(|p| p.to_string_lossy().into_owned())
+        } else {
+            cleaned
+        }
     }
 
     pub fn prepare_open_project(&self) -> OpenProjectDialogAction {
         let cleaned = sanitize_path_input(&self.project_path_input);
-        if cleaned.is_empty() || Path::new(&cleaned).is_dir() {
-            OpenProjectDialogAction::PromptDialog {
-                initial_path: cleaned,
-            }
+        let same_as_current = self.project_file_path().is_some_and(|cur| {
+            !cleaned.is_empty() && dialogs::paths_refer_to_same_file(cur, Path::new(&cleaned))
+        });
+        if cleaned.is_empty() || Path::new(&cleaned).is_dir() || same_as_current {
+            let initial_path = if cleaned.is_empty() {
+                self.project_file_path()
+                    .map_or_default(|p| p.to_string_lossy().into_owned())
+            } else {
+                cleaned
+            };
+            OpenProjectDialogAction::PromptDialog { initial_path }
         } else {
             OpenProjectDialogAction::OpenDirectly(cleaned)
         }
@@ -515,9 +527,9 @@ impl DesktopController {
 
     pub fn prepare_save_project_as(&self) -> SaveProjectDialogAction {
         let cleaned = sanitize_path_input(&self.project_path_input);
-        let same_as_current = self
-            .project_file_path()
-            .is_some_and(|cur| !cleaned.is_empty() && cur == Path::new(&cleaned));
+        let same_as_current = self.project_file_path().is_some_and(|cur| {
+            !cleaned.is_empty() && dialogs::paths_refer_to_same_file(cur, Path::new(&cleaned))
+        });
         if cleaned.is_empty() || Path::new(&cleaned).is_dir() || same_as_current {
             let initial_path = if cleaned.is_empty() {
                 self.project_file_path()
@@ -639,8 +651,7 @@ impl DesktopController {
                 false
             }
             PendingProjectAction::OpenProject(path) => {
-                self.project_path_input = path;
-                self.open_project();
+                self.open_project_path(&path);
                 false
             }
             PendingProjectAction::CloseWindow => {
@@ -669,25 +680,32 @@ impl DesktopController {
         self.sync_forms_from_snapshot();
     }
 
-    pub fn open_project(&mut self) {
-        let raw_path = sanitize_path_input(&self.project_path_input);
-        self.project_path_input = raw_path.clone();
-        if raw_path.is_empty() {
+    fn open_project_path(&mut self, raw_path: &str) {
+        let cleaned = sanitize_path_input(raw_path);
+        if cleaned.is_empty() {
             self.set_error_banner("Enter a .studio.json file path before clicking Open.");
             return;
         }
-        match self.core.open_project_file(&raw_path) {
+        match self.core.open_project_file(&cleaned) {
             Ok(_) => {
+                self.project_path_input = cleaned.clone();
                 self.export_preview_title =
                     "Opened project (run Plan Export to preview).".to_string();
                 self.export_preview_lines.clear();
                 self.has_unsaved_changes = false;
                 self.pending_unsaved_action = None;
-                self.refresh_snapshot(format!("Opened project '{raw_path}'."), false);
+                self.refresh_snapshot(format!("Opened project '{cleaned}'."), false);
                 self.sync_forms_from_snapshot();
             }
             Err(err) => self.handle_operation_error(err),
         }
+    }
+
+    #[cfg(test)]
+    pub fn open_project(&mut self) {
+        let raw_path = sanitize_path_input(&self.project_path_input);
+        self.project_path_input = raw_path.clone();
+        self.open_project_path(&raw_path);
     }
 
     fn restore_project_path_input_from_active(&mut self) {
@@ -4776,5 +4794,485 @@ mod tests {
                 && d.entity_id == "sfx"
                 && d.field_path == "buses.sfx.filter.reverbDecay"
         }));
+    }
+
+    fn write_named_fixture_project(dest: &Path, project_name: &str) {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studio-core/tests/fixtures/minimal-valid/project.studio.json");
+        let raw = fs::read_to_string(src).unwrap();
+        let updated = raw.replace("\"minimal-valid\"", &format!("\"{project_name}\""));
+        assert_ne!(updated, raw);
+        fs::write(dest, updated).unwrap();
+    }
+
+    #[test]
+    fn desktop_controller_open_project_button_reopens_dialog_repeatedly_across_all_exit_paths() {
+        let root = temp_dir("open-btn-repeat");
+        let sub_dir = root.join("sub");
+        fs::create_dir_all(&sub_dir).unwrap();
+        let proj_a = root.join("alpha.studio.json");
+        let proj_b = root.join("beta.studio.json");
+        let corrupt = root.join("corrupt.studio.json");
+        write_named_fixture_project(&proj_a, "Alpha Project");
+        write_named_fixture_project(&proj_b, "Beta Project");
+        fs::write(&corrupt, "{ not valid json").unwrap();
+
+        // 1. Selected -> Selected -> Selected re-opens the dialog every time via Open .studio.json.
+        let mut ctrl = DesktopController::new();
+        let dialogs = MockDialogs::new();
+
+        *dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_a.to_string_lossy().into_owned());
+        ctrl.open_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), 1);
+        assert_eq!(
+            dialogs.last_open_project_initial_path.borrow().as_deref(),
+            Some("")
+        );
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.project_file_path(), Some(proj_a.as_path()));
+        assert_eq!(ctrl.project_path_input, proj_a.to_string_lossy());
+        assert_eq!(ctrl.snapshot.summary.project_name, "Alpha Project");
+
+        *dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_b.to_string_lossy().into_owned());
+        ctrl.open_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), 2);
+        assert_eq!(
+            dialogs.last_open_project_initial_path.borrow().as_deref(),
+            Some(proj_a.to_string_lossy().as_ref())
+        );
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.project_file_path(), Some(proj_b.as_path()));
+        assert_eq!(ctrl.project_path_input, proj_b.to_string_lossy());
+        assert_eq!(ctrl.snapshot.summary.project_name, "Beta Project");
+
+        *dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_a.to_string_lossy().into_owned());
+        ctrl.open_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), 3);
+        assert_eq!(
+            dialogs.last_open_project_initial_path.borrow().as_deref(),
+            Some(proj_b.to_string_lossy().as_ref())
+        );
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.project_file_path(), Some(proj_a.as_path()));
+        assert_eq!(ctrl.snapshot.summary.project_name, "Alpha Project");
+
+        // Canonical/relative equivalent input matching the active file still prompts the dialog.
+        ctrl.project_path_input = sub_dir
+            .join("../alpha.studio.json")
+            .to_string_lossy()
+            .into_owned();
+        *dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_b.to_string_lossy().into_owned());
+        ctrl.open_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), 4);
+        assert_eq!(ctrl.project_file_path(), Some(proj_b.as_path()));
+
+        // 2. Cancelled -> Selected -> Cancelled -> Selected prompts cleanly every time.
+        let mut cancel_ctrl = DesktopController::new();
+        let cancel_dialogs = MockDialogs::new();
+
+        *cancel_dialogs.open_project_result.borrow_mut() = OpenFileDialogResult::Cancelled;
+        cancel_ctrl.open_project_with_dialogs(&cancel_dialogs);
+        assert_eq!(cancel_dialogs.open_calls.get(), 1);
+        assert!(!cancel_ctrl.status_is_error);
+        assert!(cancel_ctrl.project_file_path().is_none());
+
+        *cancel_dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_a.to_string_lossy().into_owned());
+        cancel_ctrl.open_project_with_dialogs(&cancel_dialogs);
+        assert_eq!(cancel_dialogs.open_calls.get(), 2);
+        assert_eq!(cancel_ctrl.project_file_path(), Some(proj_a.as_path()));
+
+        *cancel_dialogs.open_project_result.borrow_mut() = OpenFileDialogResult::Cancelled;
+        cancel_ctrl.open_project_with_dialogs(&cancel_dialogs);
+        assert_eq!(cancel_dialogs.open_calls.get(), 3);
+        assert!(!cancel_ctrl.status_is_error);
+        assert_eq!(cancel_ctrl.project_file_path(), Some(proj_a.as_path()));
+        assert_eq!(cancel_ctrl.project_path_input, proj_a.to_string_lossy());
+
+        *cancel_dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_b.to_string_lossy().into_owned());
+        cancel_ctrl.open_project_with_dialogs(&cancel_dialogs);
+        assert_eq!(cancel_dialogs.open_calls.get(), 4);
+        assert_eq!(cancel_ctrl.project_file_path(), Some(proj_b.as_path()));
+
+        // 3. Dialog Error -> Selected -> Dialog Error -> Selected preserves state and keeps prompting.
+        let mut err_ctrl = DesktopController::new();
+        let err_dialogs = MockDialogs::new();
+
+        *err_dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Error("simulated dialog error 1".to_string());
+        err_ctrl.open_project_with_dialogs(&err_dialogs);
+        assert_eq!(err_dialogs.open_calls.get(), 1);
+        assert!(err_ctrl.status_is_error);
+        assert!(err_ctrl.project_file_path().is_none());
+        assert!(err_ctrl.project_path_input.is_empty());
+
+        *err_dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_a.to_string_lossy().into_owned());
+        err_ctrl.open_project_with_dialogs(&err_dialogs);
+        assert_eq!(err_dialogs.open_calls.get(), 2);
+        assert!(!err_ctrl.status_is_error);
+        assert_eq!(err_ctrl.project_file_path(), Some(proj_a.as_path()));
+
+        *err_dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Error("simulated dialog error 2".to_string());
+        err_ctrl.open_project_with_dialogs(&err_dialogs);
+        assert_eq!(err_dialogs.open_calls.get(), 3);
+        assert!(err_ctrl.status_is_error);
+        assert_eq!(err_ctrl.project_file_path(), Some(proj_a.as_path()));
+        assert_eq!(err_ctrl.project_path_input, proj_a.to_string_lossy());
+
+        *err_dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_b.to_string_lossy().into_owned());
+        err_ctrl.open_project_with_dialogs(&err_dialogs);
+        assert_eq!(err_dialogs.open_calls.get(), 4);
+        assert!(!err_ctrl.status_is_error);
+        assert_eq!(err_ctrl.project_file_path(), Some(proj_b.as_path()));
+
+        // 4. Selecting a corrupt file (both from fresh state and with an active project) does not
+        // poison `project_path_input`, so the next Open click still prompts the dialog.
+        let mut corrupt_ctrl = DesktopController::new();
+        let corrupt_dialogs = MockDialogs::new();
+
+        *corrupt_dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(corrupt.to_string_lossy().into_owned());
+        corrupt_ctrl.open_project_with_dialogs(&corrupt_dialogs);
+        assert_eq!(corrupt_dialogs.open_calls.get(), 1);
+        assert!(corrupt_ctrl.status_is_error);
+        assert!(corrupt_ctrl.project_file_path().is_none());
+        assert!(corrupt_ctrl.project_path_input.is_empty());
+
+        *corrupt_dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_a.to_string_lossy().into_owned());
+        corrupt_ctrl.open_project_with_dialogs(&corrupt_dialogs);
+        assert_eq!(corrupt_dialogs.open_calls.get(), 2);
+        assert!(!corrupt_ctrl.status_is_error);
+        assert_eq!(corrupt_ctrl.project_file_path(), Some(proj_a.as_path()));
+
+        *corrupt_dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(corrupt.to_string_lossy().into_owned());
+        corrupt_ctrl.open_project_with_dialogs(&corrupt_dialogs);
+        assert_eq!(corrupt_dialogs.open_calls.get(), 3);
+        assert!(corrupt_ctrl.status_is_error);
+        assert_eq!(corrupt_ctrl.project_file_path(), Some(proj_a.as_path()));
+        assert_eq!(corrupt_ctrl.project_path_input, proj_a.to_string_lossy());
+
+        *corrupt_dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_b.to_string_lossy().into_owned());
+        corrupt_ctrl.open_project_with_dialogs(&corrupt_dialogs);
+        assert_eq!(corrupt_dialogs.open_calls.get(), 4);
+        assert!(!corrupt_ctrl.status_is_error);
+        assert_eq!(corrupt_ctrl.project_file_path(), Some(proj_b.as_path()));
+
+        // 5. After Save As on a new project, Open .studio.json immediately prompts the dialog.
+        let saved_new = root.join("saved_new.studio.json");
+        let mut saver = DesktopController::new();
+        let save_open_dialogs = MockDialogs::new();
+        *save_open_dialogs.save_project_result.borrow_mut() =
+            SaveFileDialogResult::Selected(saved_new.to_string_lossy().into_owned());
+        saver.save_project_as_with_dialogs(&save_open_dialogs);
+        assert!(!saver.status_is_error);
+        assert_eq!(saver.project_file_path(), Some(saved_new.as_path()));
+        assert_eq!(saver.project_path_input, saved_new.to_string_lossy());
+
+        *save_open_dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_a.to_string_lossy().into_owned());
+        saver.open_project_with_dialogs(&save_open_dialogs);
+        assert_eq!(save_open_dialogs.open_calls.get(), 1);
+        assert_eq!(saver.project_file_path(), Some(proj_a.as_path()));
+
+        // 6. Clearing project_path_input while proj_a is active initializes dialog from proj_a.
+        saver.project_path_input.clear();
+        *save_open_dialogs.open_project_result.borrow_mut() = OpenFileDialogResult::Cancelled;
+        saver.open_project_with_dialogs(&save_open_dialogs);
+        assert_eq!(save_open_dialogs.open_calls.get(), 2);
+        assert_eq!(
+            save_open_dialogs
+                .last_open_project_initial_path
+                .borrow()
+                .as_deref(),
+            Some(proj_a.to_string_lossy().as_ref())
+        );
+
+        saver.browse_open_project(&save_open_dialogs);
+        assert_eq!(save_open_dialogs.open_calls.get(), 3);
+        assert_eq!(
+            save_open_dialogs
+                .last_open_project_initial_path
+                .borrow()
+                .as_deref(),
+            Some(proj_a.to_string_lossy().as_ref())
+        );
+
+        // 7. Typing a different explicit file path opens directly without prompting the dialog.
+        saver.project_path_input = proj_b.to_string_lossy().into_owned();
+        let calls_before_direct = save_open_dialogs.open_calls.get();
+        saver.open_project_with_dialogs(&save_open_dialogs);
+        assert_eq!(save_open_dialogs.open_calls.get(), calls_before_direct);
+        assert!(!saver.status_is_error);
+        assert_eq!(saver.project_file_path(), Some(proj_b.as_path()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_open_project_button_repeated_dirty_unsaved_prompt_flows() {
+        let root = temp_dir("open-btn-dirty");
+        let proj_a = root.join("alpha.studio.json");
+        let proj_b = root.join("beta.studio.json");
+        let saved_new = root.join("fresh_saved.studio.json");
+        let corrupt = root.join("corrupt.studio.json");
+        write_named_fixture_project(&proj_a, "Alpha Project");
+        write_named_fixture_project(&proj_b, "Beta Project");
+        fs::write(&corrupt, "{ invalid").unwrap();
+
+        let dialogs = MockDialogs::new();
+
+        // 1. Dirty saved project -> Open #1 (Cancel prompt) -> Open #2 (Discard) -> Open #3 succeeds.
+        let mut ctrl = DesktopController::new();
+        *dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_a.to_string_lossy().into_owned());
+        ctrl.open_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), 1);
+
+        ctrl.project_name_input = "Alpha Dirty Edits".to_string();
+        ctrl.apply_metadata();
+        assert!(ctrl.has_unsaved_changes);
+
+        *dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_b.to_string_lossy().into_owned());
+        ctrl.open_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), 2);
+        std::assert_matches!(
+            ctrl.pending_unsaved_action,
+            Some(PendingProjectAction::OpenProject(ref p)) if p == &proj_b.to_string_lossy()
+        );
+
+        ctrl.confirm_unsaved_cancel();
+        assert!(ctrl.pending_unsaved_action.is_none());
+        assert!(ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.project_file_path(), Some(proj_a.as_path()));
+
+        ctrl.open_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), 3);
+        assert!(!ctrl.confirm_unsaved_discard());
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.project_file_path(), Some(proj_b.as_path()));
+
+        *dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_a.to_string_lossy().into_owned());
+        ctrl.open_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), 4);
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.project_file_path(), Some(proj_a.as_path()));
+
+        // 2. Dirty saved project -> Open #1 (Save prompt) -> Open #2 succeeds and edits persisted.
+        ctrl.project_name_input = "Alpha Persisted Edits".to_string();
+        ctrl.apply_metadata();
+        assert!(ctrl.has_unsaved_changes);
+
+        *dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_b.to_string_lossy().into_owned());
+        ctrl.open_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), 5);
+        assert!(!ctrl.confirm_unsaved_save());
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.project_file_path(), Some(proj_b.as_path()));
+        assert!(
+            fs::read_to_string(&proj_a)
+                .unwrap()
+                .contains("Alpha Persisted Edits")
+        );
+
+        *dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_a.to_string_lossy().into_owned());
+        ctrl.open_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), 6);
+        assert_eq!(ctrl.project_file_path(), Some(proj_a.as_path()));
+        assert_eq!(ctrl.snapshot.summary.project_name, "Alpha Persisted Edits");
+
+        // 3. Dirty unsaved fresh project -> Open #1 -> Save via Save dialog -> Open #2 succeeds.
+        let mut unsaved = DesktopController::new();
+        unsaved.project_name_input = "Fresh Unsaved".to_string();
+        unsaved.apply_metadata();
+        assert!(unsaved.has_unsaved_changes);
+
+        *dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_a.to_string_lossy().into_owned());
+        unsaved.open_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), 7);
+        std::assert_matches!(
+            unsaved.pending_unsaved_action,
+            Some(PendingProjectAction::OpenProject(_))
+        );
+
+        *dialogs.save_project_result.borrow_mut() =
+            SaveFileDialogResult::Selected(saved_new.to_string_lossy().into_owned());
+        assert!(!unsaved.confirm_unsaved_save_with_dialogs(&dialogs));
+        assert!(!unsaved.status_is_error);
+        assert!(!unsaved.has_unsaved_changes);
+        assert!(saved_new.is_file());
+        assert_eq!(unsaved.project_file_path(), Some(proj_a.as_path()));
+
+        *dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_b.to_string_lossy().into_owned());
+        unsaved.open_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), 8);
+        assert_eq!(unsaved.project_file_path(), Some(proj_b.as_path()));
+
+        // 4. Dirty project -> Open #1 (corrupt file) -> Discard -> open fails cleanly, input stays
+        // on proj_b, and Open #2 prompts dialog and opens proj_a cleanly.
+        unsaved.project_name_input = "Will Discard To Corrupt".to_string();
+        unsaved.apply_metadata();
+        assert!(unsaved.has_unsaved_changes);
+
+        *dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(corrupt.to_string_lossy().into_owned());
+        unsaved.open_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), 9);
+        assert!(!unsaved.confirm_unsaved_discard());
+        assert!(unsaved.status_is_error);
+        assert!(unsaved.pending_unsaved_action.is_none());
+        assert_eq!(unsaved.project_file_path(), Some(proj_b.as_path()));
+        assert_eq!(unsaved.project_path_input, proj_b.to_string_lossy());
+
+        *dialogs.open_project_result.borrow_mut() =
+            OpenFileDialogResult::Selected(proj_a.to_string_lossy().into_owned());
+        unsaved.open_project_with_dialogs(&dialogs);
+        assert_eq!(dialogs.open_calls.get(), 10);
+        assert!(!unsaved.status_is_error);
+        assert_eq!(unsaved.project_file_path(), Some(proj_a.as_path()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_sibling_dialogs_support_repeated_invocations() {
+        let root = temp_dir("sibling-repeat");
+        let proj_dir = root.join("proj");
+        let raw_dir = proj_dir.join("raw");
+        let alt_raw_dir = root.join("alt_raw");
+        let out_dir_a = root.join("out_a");
+        let out_dir_b = root.join("out_b");
+        fs::create_dir_all(&raw_dir).unwrap();
+        fs::create_dir_all(&alt_raw_dir).unwrap();
+        fs::create_dir_all(&out_dir_a).unwrap();
+        fs::create_dir_all(&out_dir_b).unwrap();
+
+        let wav_a = raw_dir.join("ping.wav");
+        let wav_b = raw_dir.join("pong.wav");
+        fs::write(&wav_a, make_test_wav(1, 48_000, 16, 128)).unwrap();
+        fs::write(&wav_b, make_test_wav(1, 48_000, 16, 128)).unwrap();
+
+        let proj_a = proj_dir.join("a.studio.json");
+        let proj_b = proj_dir.join("b.studio.json");
+
+        let mut ctrl = DesktopController::new();
+        let dialogs = MockDialogs::new();
+
+        // Save As repeated across Selected -> Cancelled -> Error -> Selected.
+        *dialogs.save_project_result.borrow_mut() =
+            SaveFileDialogResult::Selected(proj_a.to_string_lossy().into_owned());
+        ctrl.save_project_as_with_dialogs(&dialogs);
+        assert_eq!(dialogs.save_calls.get(), 1);
+        assert!(!ctrl.status_is_error);
+
+        *dialogs.save_project_result.borrow_mut() = SaveFileDialogResult::Cancelled;
+        ctrl.save_project_as_with_dialogs(&dialogs);
+        assert_eq!(dialogs.save_calls.get(), 2);
+        assert!(!ctrl.status_is_error);
+
+        *dialogs.save_project_result.borrow_mut() =
+            SaveFileDialogResult::Error("save dialog error".to_string());
+        ctrl.save_project_as_with_dialogs(&dialogs);
+        assert_eq!(dialogs.save_calls.get(), 3);
+        assert!(ctrl.status_is_error);
+
+        *dialogs.save_project_result.borrow_mut() =
+            SaveFileDialogResult::Selected(proj_b.to_string_lossy().into_owned());
+        ctrl.save_project_as_with_dialogs(&dialogs);
+        assert_eq!(dialogs.save_calls.get(), 4);
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.project_file_path(), Some(proj_b.as_path()));
+
+        // Open WAV (Sound & Asset) repeated across Selected -> Cancelled -> Error -> Selected.
+        *dialogs.open_wav_result.borrow_mut() =
+            OpenFileDialogResult::Selected(wav_a.to_string_lossy().into_owned());
+        ctrl.browse_wav_for_sound(&dialogs);
+        assert_eq!(dialogs.open_wav_calls.get(), 1);
+        assert_eq!(ctrl.sound_form.source_path, "raw/ping.wav");
+
+        *dialogs.open_wav_result.borrow_mut() = OpenFileDialogResult::Cancelled;
+        ctrl.browse_wav_for_sound(&dialogs);
+        assert_eq!(dialogs.open_wav_calls.get(), 2);
+        assert_eq!(ctrl.sound_form.source_path, "raw/ping.wav");
+
+        *dialogs.open_wav_result.borrow_mut() =
+            OpenFileDialogResult::Error("wav dialog error".to_string());
+        ctrl.browse_wav_for_asset(&dialogs);
+        assert_eq!(dialogs.open_wav_calls.get(), 3);
+        assert!(ctrl.status_is_error);
+
+        *dialogs.open_wav_result.borrow_mut() =
+            OpenFileDialogResult::Selected(wav_b.to_string_lossy().into_owned());
+        ctrl.browse_wav_for_asset(&dialogs);
+        assert_eq!(dialogs.open_wav_calls.get(), 4);
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.asset_form.source_path, "raw/pong.wav");
+
+        // Folder pickers (source WAV dir & export output dir) repeated across Selected -> Cancelled -> Error -> Selected.
+        *dialogs.source_wav_folder_result.borrow_mut() =
+            FolderDialogResult::Selected(raw_dir.to_string_lossy().into_owned());
+        ctrl.browse_source_wav_dir(&dialogs);
+        assert_eq!(dialogs.source_wav_folder_calls.get(), 1);
+        assert!(!ctrl.status_is_error);
+
+        *dialogs.source_wav_folder_result.borrow_mut() = FolderDialogResult::Cancelled;
+        ctrl.browse_source_wav_dir(&dialogs);
+        assert_eq!(dialogs.source_wav_folder_calls.get(), 2);
+
+        *dialogs.source_wav_folder_result.borrow_mut() =
+            FolderDialogResult::Error("source folder dialog error".to_string());
+        ctrl.browse_source_wav_dir(&dialogs);
+        assert_eq!(dialogs.source_wav_folder_calls.get(), 3);
+        assert!(ctrl.status_is_error);
+
+        *dialogs.source_wav_folder_result.borrow_mut() =
+            FolderDialogResult::Selected(alt_raw_dir.to_string_lossy().into_owned());
+        ctrl.browse_source_wav_dir(&dialogs);
+        assert_eq!(dialogs.source_wav_folder_calls.get(), 4);
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.source_wav_dir_input, alt_raw_dir.to_string_lossy());
+
+        *dialogs.folder_result.borrow_mut() =
+            FolderDialogResult::Selected(out_dir_a.to_string_lossy().into_owned());
+        ctrl.browse_export_output_dir(&dialogs);
+        assert_eq!(dialogs.folder_calls.get(), 1);
+        assert!(!ctrl.status_is_error);
+
+        *dialogs.folder_result.borrow_mut() = FolderDialogResult::Cancelled;
+        ctrl.browse_export_output_dir(&dialogs);
+        assert_eq!(dialogs.folder_calls.get(), 2);
+
+        *dialogs.folder_result.borrow_mut() =
+            FolderDialogResult::Error("export folder dialog error".to_string());
+        ctrl.browse_export_output_dir(&dialogs);
+        assert_eq!(dialogs.folder_calls.get(), 3);
+        assert!(ctrl.status_is_error);
+
+        *dialogs.folder_result.borrow_mut() =
+            FolderDialogResult::Selected(out_dir_b.to_string_lossy().into_owned());
+        ctrl.browse_export_output_dir(&dialogs);
+        assert_eq!(dialogs.folder_calls.get(), 4);
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.export_output_dir_input, out_dir_b.to_string_lossy());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
