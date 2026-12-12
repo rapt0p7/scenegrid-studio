@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::model::{
-    BusFilterConfig, DEFAULT_RAM_QUOTA_MB, EventAction, LARGE_ASSET_WARNING_MB, ManifestPriority,
-    SnapshotConfig, SnapshotFilterOverride, SnapshotSendOverride, SoundKind, StudioProject,
+    BusFilterConfig, DEFAULT_RAM_QUOTA_MB, DuckingTarget, EventAction, LARGE_ASSET_WARNING_MB,
+    ManifestPriority, SnapshotConfig, SnapshotFilterOverride, SnapshotSendOverride,
+    SoundDuckingConfig, SoundKind, SpatialSetting, StudioProject,
 };
 use super::pcm;
 
@@ -14,6 +15,12 @@ use super::pcm;
 /// `docs/SCENEGRID-COMPATIBILITY.md` (`MixerStateResolver.resolveSends()` clamps
 /// resolved send values to `[0, 4]`).
 const MAX_SNAPSHOT_SEND_MULTIPLIER: f64 = 4.0;
+const SPATIAL_MIN_REF_DISTANCE: f64 = 0.1;
+const SPATIAL_MAX_REF_DISTANCE: f64 = 10_000.0;
+const SPATIAL_DEFAULT_REF_DISTANCE: f64 = 1.0;
+const SPATIAL_MAX_DISTANCE: f64 = 100_000.0;
+const SPATIAL_MIN_ROLLOFF_FACTOR: f64 = 0.0;
+const SPATIAL_MAX_ROLLOFF_FACTOR: f64 = 10.0;
 
 /// Severity level for a preflight validation finding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +59,13 @@ pub enum DiagnosticCode {
     CyclicBusSend,
     DeferredFeatureUnsupported,
     InvalidSoundOption,
+    DuckingTargetSidechainDisabled,
+    InvalidDuckingConfig,
+    DuckingMultiTargetIntensityQuirk,
+    GhostDuckingRisk,
+    SelfSoundTail,
+    InvalidSpatialConfig,
+    ShadowedHasPanner,
     InvalidAssetStem,
     MissingAssetSpec,
     MismatchedAssetStem,
@@ -186,6 +200,7 @@ pub fn validate_project(project: &StudioProject) -> ValidationReport {
     validate_sounds(project, &mut report);
     validate_banks(project, &mut report);
     validate_snapshots(project, &mut report);
+    validate_ghost_ducking(project, &mut report);
     validate_events(project, &mut report);
     validate_ram_quota(project, &mut report);
     validate_alias_looping(project, &mut report);
@@ -658,6 +673,201 @@ fn validate_sounds(project: &StudioProject, report: &mut ValidationReport) {
                 format!("Sound '{sound_id}' voice.priority must be finite."),
             );
         }
+
+        if let Some(ref ducking) = sound.ducking {
+            validate_sound_ducking(project, sound_id, ducking, report);
+        }
+
+        if let Some(ref tail_id) = sound.tail {
+            let tail_path = format!("sounds.{sound_id}.tail");
+            if tail_id.is_empty() {
+                report.push_error(
+                    DiagnosticCode::EmptyIdentifier,
+                    EntityType::Sound,
+                    sound_id,
+                    tail_path,
+                    format!("Sound '{sound_id}' tail SoundId must not be empty."),
+                );
+            } else if tail_id == sound_id {
+                report.push_error(
+                    DiagnosticCode::SelfSoundTail,
+                    EntityType::Sound,
+                    sound_id,
+                    tail_path,
+                    format!("Sound '{sound_id}' cannot reference itself as its own tail."),
+                );
+            } else if !project.sounds.contains_key(tail_id) {
+                report.push_error(
+                    DiagnosticCode::UnknownSoundReference,
+                    EntityType::Sound,
+                    sound_id,
+                    tail_path,
+                    format!("Sound '{sound_id}' references unknown tail sound '{tail_id}'."),
+                );
+            }
+        }
+
+        validate_sound_spatial_and_panner(sound_id, sound, report);
+    }
+}
+
+fn validate_sound_ducking(
+    project: &StudioProject,
+    sound_id: &str,
+    ducking: &SoundDuckingConfig,
+    report: &mut ValidationReport,
+) {
+    if let Some(ref target) = ducking.target {
+        let is_multiple = matches!(target, DuckingTarget::Multiple(_));
+        for (idx, target_bus) in target.as_slice().iter().enumerate() {
+            let field_path = if is_multiple {
+                format!("sounds.{sound_id}.ducking.target[{idx}]")
+            } else {
+                format!("sounds.{sound_id}.ducking.target")
+            };
+
+            if let Some(bus_cfg) = project.buses.get(target_bus) {
+                if !bus_cfg.sidechain.is_some_and(|sc| sc.enabled) {
+                    report.push_error(
+                        DiagnosticCode::DuckingTargetSidechainDisabled,
+                        EntityType::Sound,
+                        sound_id,
+                        field_path,
+                        format!(
+                            "Sound '{sound_id}' targets bus '{target_bus}' for ducking, but sidechain is not enabled on '{target_bus}' bus."
+                        ),
+                    );
+                }
+            } else {
+                report.push_error(
+                    DiagnosticCode::UnknownBusReference,
+                    EntityType::Sound,
+                    sound_id,
+                    field_path,
+                    format!("Sound '{sound_id}' has invalid ducking target '{target_bus}'."),
+                );
+            }
+        }
+    }
+
+    if let Some(intensity) = ducking.intensity {
+        let intensity_path = format!("sounds.{sound_id}.ducking.intensity");
+        if !intensity.is_finite() || intensity < 0.0 {
+            report.push_error(
+                DiagnosticCode::InvalidDuckingConfig,
+                EntityType::Sound,
+                sound_id,
+                intensity_path,
+                format!(
+                    "Sound '{sound_id}' ducking.intensity must be a finite number >= 0.0, got {intensity}."
+                ),
+            );
+        } else if ducking
+            .target
+            .as_ref()
+            .is_some_and(|t| t.as_slice().len() > 1)
+            && (intensity - 1.0).abs() > f64::EPSILON
+        {
+            report.push_warning(
+                DiagnosticCode::DuckingMultiTargetIntensityQuirk,
+                EntityType::Sound,
+                sound_id,
+                intensity_path,
+                format!(
+                    "Sound '{sound_id}' sets ducking.intensity ({intensity}) with multiple target buses; SceneGrid Console 7dfbcb35 DuckingManager applies numeric intensity only to target[0] and defaults subsequent targets to 1.0."
+                ),
+            );
+        }
+    }
+}
+
+fn validate_sound_spatial_and_panner(
+    sound_id: &str,
+    sound: &super::model::SoundConfig,
+    report: &mut ValidationReport,
+) {
+    if let Some(SpatialSetting::Config(ref cfg)) = sound.spatial {
+        let ref_valid = if let Some(ref_dist) = cfg.ref_distance {
+            if !ref_dist.is_finite()
+                || !(SPATIAL_MIN_REF_DISTANCE..=SPATIAL_MAX_REF_DISTANCE).contains(&ref_dist)
+            {
+                report.push_error(
+                    DiagnosticCode::InvalidSpatialConfig,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("sounds.{sound_id}.spatial.refDistance"),
+                    format!(
+                        "Sound '{sound_id}' spatial.refDistance must be a finite number in {SPATIAL_MIN_REF_DISTANCE}..={SPATIAL_MAX_REF_DISTANCE}, got {ref_dist}."
+                    ),
+                );
+                None
+            } else {
+                Some(ref_dist)
+            }
+        } else {
+            Some(SPATIAL_DEFAULT_REF_DISTANCE)
+        };
+
+        if let Some(max_dist) = cfg.max_distance {
+            let max_path = format!("sounds.{sound_id}.spatial.maxDistance");
+            if !max_dist.is_finite()
+                || !(SPATIAL_MIN_REF_DISTANCE..=SPATIAL_MAX_DISTANCE).contains(&max_dist)
+            {
+                report.push_error(
+                    DiagnosticCode::InvalidSpatialConfig,
+                    EntityType::Sound,
+                    sound_id,
+                    max_path,
+                    format!(
+                        "Sound '{sound_id}' spatial.maxDistance must be a finite number in {SPATIAL_MIN_REF_DISTANCE}..={SPATIAL_MAX_DISTANCE}, got {max_dist}."
+                    ),
+                );
+            } else if let Some(effective_ref) = ref_valid
+                && max_dist < effective_ref
+            {
+                report.push_error(
+                    DiagnosticCode::InvalidSpatialConfig,
+                    EntityType::Sound,
+                    sound_id,
+                    max_path,
+                    format!(
+                        "Sound '{sound_id}' spatial.maxDistance ({max_dist}) must be >= effective refDistance ({effective_ref})."
+                    ),
+                );
+            }
+        }
+
+        if let Some(rolloff) = cfg.rolloff_factor
+            && (!rolloff.is_finite()
+                || !(SPATIAL_MIN_ROLLOFF_FACTOR..=SPATIAL_MAX_ROLLOFF_FACTOR).contains(&rolloff))
+        {
+            report.push_error(
+                DiagnosticCode::InvalidSpatialConfig,
+                EntityType::Sound,
+                sound_id,
+                format!("sounds.{sound_id}.spatial.rolloffFactor"),
+                format!(
+                    "Sound '{sound_id}' spatial.rolloffFactor must be a finite number in {SPATIAL_MIN_ROLLOFF_FACTOR}..={SPATIAL_MAX_ROLLOFF_FACTOR}, got {rolloff}."
+                ),
+            );
+        }
+    }
+
+    if sound
+        .spatial
+        .as_ref()
+        .is_some_and(SpatialSetting::is_enabled)
+        && sound.has_panner == Some(true)
+    {
+        report.push_warning(
+            DiagnosticCode::ShadowedHasPanner,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.hasPanner"),
+            format!(
+                "Sound '{sound_id}' enables both 3D spatialization ('spatial') and 2D panner ('hasPanner: true'); Console creates a 3D PannerNode and ignores hasPanner."
+            ),
+        );
     }
 }
 
@@ -1028,6 +1238,53 @@ fn detect_snapshot_send_cycles(
                 &mut path,
                 report,
             );
+        }
+    }
+}
+
+/// Mirrors Console `GhostDuckingRule` (Section 10.2): warns when a sound with `ducking`
+/// routes to a bus whose resolved `logicalGain == 0.0` in any snapshot.
+fn validate_ghost_ducking(project: &StudioProject, report: &mut ValidationReport) {
+    if project.snapshots.is_empty() || project.sounds.is_empty() || project.buses.is_empty() {
+        return;
+    }
+
+    for (sound_id, sound) in &project.sounds {
+        if sound.kind != SoundKind::Leaf {
+            continue;
+        }
+        let Some(ref ducking) = sound.ducking else {
+            continue;
+        };
+        let Some(parent_bus) = project.buses.get(&sound.bus_id) else {
+            continue;
+        };
+
+        let targets_str = ducking
+            .target
+            .as_ref()
+            .map_or_default(|t| t.as_slice().join(", "));
+
+        for (snapshot_id, snapshot) in &project.snapshots {
+            let logical_gain = snapshot
+                .buses
+                .get(&sound.bus_id)
+                .and_then(|b| b.gain)
+                .or(parent_bus.gain)
+                .unwrap_or(1.0);
+
+            if logical_gain == 0.0 {
+                report.push_warning(
+                    DiagnosticCode::GhostDuckingRisk,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("sounds.{sound_id}.ducking"),
+                    format!(
+                        "Ghost Ducking Risk: Sound '{sound_id}' on bus '{}' triggers ducking on [{targets_str}]. However, bus '{}' has a logical gain of 0 in snapshot '{snapshot_id}'. This will cause silent ducking.",
+                        sound.bus_id, sound.bus_id
+                    ),
+                );
+            }
         }
     }
 }

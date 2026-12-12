@@ -1222,6 +1222,21 @@ impl DesktopController {
             _ => None,
         };
 
+        let sound_id_trimmed = self.sound_form.id.trim();
+        let (ducking, tail, spatial, has_panner) = self
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == sound_id_trimmed)
+            .map_or((None, None, None, None), |existing| {
+                (
+                    existing.ducking.clone(),
+                    existing.tail.clone(),
+                    existing.spatial.clone(),
+                    existing.has_panner,
+                )
+            });
+
         let input = LeafSoundUpsertInput {
             id: self.sound_form.id.clone(),
             bus_id: self.sound_form.bus_id.clone(),
@@ -1236,6 +1251,10 @@ impl DesktopController {
             voice_priority,
             voice_virtualization,
             chunk_is_looping: self.sound_form.chunk_loop,
+            ducking,
+            tail,
+            spatial,
+            has_panner,
         };
 
         match self.core.upsert_leaf_sound_from_input(input) {
@@ -6549,5 +6568,128 @@ mod tests {
                 .iter()
                 .any(|d| d.code == "cyclic_bus_send" && d.entity_id == "underwater")
         );
+    }
+
+    #[test]
+    fn desktop_controller_save_sound_preserves_m3_leaf_sound_fields() {
+        let mut ctrl = DesktopController::new();
+        let mut core = StudioCore::new();
+        core.create_project("preserve-m3-sound");
+
+        let mut music = studio_core::scenegrid::model::BusConfig::new(0.8);
+        music.sidechain = Some(BusSidechainConfig { enabled: true });
+        core.add_bus("music", music).unwrap();
+        core.add_bus("sfx", studio_core::scenegrid::model::BusConfig::new(1.0))
+            .unwrap();
+        core.add_wav_asset(studio_core::scenegrid::model::WavAssetSpec::new(
+            "impact", 1.0, 1, 48_000,
+        ))
+        .unwrap();
+        core.add_wav_asset(studio_core::scenegrid::model::WavAssetSpec::new(
+            "impact_tail",
+            1.0,
+            1,
+            48_000,
+        ))
+        .unwrap();
+        core.add_sound(
+            "impact_tail",
+            studio_core::scenegrid::model::SoundConfig::leaf("sfx", "impact_tail"),
+        )
+        .unwrap();
+
+        let expected_ducking = studio_core::operations::SoundDuckingConfig {
+            target: Some(studio_core::operations::DuckingTarget::Single(
+                "music".to_string(),
+            )),
+            intensity: Some(0.55),
+        };
+        let expected_spatial = studio_core::operations::SpatialSetting::Config(
+            studio_core::operations::SpatialConfig {
+                distance_model: Some(studio_core::operations::SpatialDistanceModel::Exponential),
+                panning_model: Some(studio_core::operations::SpatialPanningModel::Hrtf),
+                ref_distance: Some(1.5),
+                max_distance: Some(75.0),
+                rolloff_factor: Some(1.25),
+            },
+        );
+
+        let mut impact = studio_core::scenegrid::model::SoundConfig::leaf("sfx", "impact");
+        impact.ducking = Some(expected_ducking.clone());
+        impact.tail = Some("impact_tail".to_string());
+        impact.spatial = Some(expected_spatial.clone());
+        impact.has_panner = Some(true);
+        core.add_sound("impact", impact).unwrap();
+        core.add_bank(
+            "core",
+            studio_core::scenegrid::model::BankConfig::new(vec![
+                "impact".to_string(),
+                "impact_tail".to_string(),
+            ]),
+        )
+        .unwrap();
+
+        let tmp_dir = temp_dir("preserve-m3-sound");
+        let proj_path = tmp_dir.join("project.studio.json");
+        core.save_project_file(&proj_path).unwrap();
+
+        ctrl.open_project_path(&proj_path.to_string_lossy());
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Edit basic M1/M2 sound fields through DesktopController::save_sound.
+        ctrl.select_sound("impact");
+        ctrl.sound_form.is_loop = true;
+        ctrl.sound_form.pitch_var = "0.08".to_string();
+        ctrl.sound_form.priority_index = 1;
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        let edited = ctrl
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == "impact")
+            .unwrap();
+        assert!(edited.is_loop);
+        assert_eq!(edited.pitch_var, Some(0.08));
+        assert_eq!(edited.manifest_priority, "high");
+        assert_eq!(edited.ducking, Some(expected_ducking.clone()));
+        assert_eq!(edited.tail.as_deref(), Some("impact_tail"));
+        assert_eq!(edited.spatial, Some(expected_spatial.clone()));
+        assert_eq!(edited.has_panner, Some(true));
+
+        // Verify persistence after re-saving and re-opening.
+        ctrl.save_project();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        let mut reopened = StudioCore::new();
+        reopened.open_project_file(&proj_path).unwrap();
+        let persisted = &reopened.project().unwrap().sounds["impact"];
+        assert_eq!(persisted.ducking, Some(expected_ducking));
+        assert_eq!(persisted.tail.as_deref(), Some("impact_tail"));
+        assert_eq!(persisted.spatial, Some(expected_spatial));
+        assert_eq!(persisted.has_panner, Some(true));
+
+        // Brand-new sound created via DesktopController starts with None for M3 fields.
+        ctrl.sound_form = SoundFormState {
+            id: "fresh_sfx".to_string(),
+            bus_id: "sfx".to_string(),
+            stem: "impact".to_string(),
+            bank_id: "core".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        let fresh = ctrl
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == "fresh_sfx")
+            .unwrap();
+        assert_eq!(fresh.ducking, None);
+        assert_eq!(fresh.tail, None);
+        assert_eq!(fresh.spatial, None);
+        assert_eq!(fresh.has_panner, None);
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

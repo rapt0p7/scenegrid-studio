@@ -131,6 +131,10 @@ fn full_user_workflow_and_save_open_relative_wav_export_round_trip() {
         voice_priority: Some(8.0),
         voice_virtualization: Some("kill".to_string()),
         chunk_is_looping: true,
+        ducking: None,
+        tail: None,
+        spatial: None,
+        has_panner: None,
     })
     .unwrap();
 
@@ -251,6 +255,10 @@ fn service_negative_preflight_surfaces_structured_diagnostics() {
         voice_priority: None,
         voice_virtualization: None,
         chunk_is_looping: false,
+        ducking: None,
+        tail: None,
+        spatial: None,
+        has_panner: None,
     })
     .unwrap();
 
@@ -549,6 +557,10 @@ fn runtime_export_settings_update_validate_round_trip_and_export_modes() {
         voice_priority: None,
         voice_virtualization: None,
         chunk_is_looping: false,
+        ducking: None,
+        tail: None,
+        spatial: None,
+        has_panner: None,
     })
     .unwrap();
 
@@ -832,6 +844,10 @@ fn source_wav_dir_update_validation_round_trip_and_relative_path_preservation() 
         voice_priority: None,
         voice_virtualization: None,
         chunk_is_looping: false,
+        ducking: None,
+        tail: None,
+        spatial: None,
+        has_panner: None,
     })
     .unwrap();
     core.save_active_project().unwrap();

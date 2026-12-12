@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::scenegrid::SceneGridBoundaryInfo;
 pub use crate::scenegrid::model::{
-    BiquadFilterType, BusFilterConfig, BusSidechainConfig, ExportPackagingMode,
-    SnapshotFilterOverride, SnapshotSendOverride,
+    BiquadFilterType, BusFilterConfig, BusSidechainConfig, DuckingTarget, ExportPackagingMode,
+    SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig, SpatialConfig,
+    SpatialDistanceModel, SpatialPanningModel, SpatialSetting,
 };
 use crate::scenegrid::validation::{Diagnostic, EntityType, ValidationReport};
 
@@ -139,6 +140,14 @@ pub struct LeafSoundUpsertInput {
     pub voice_priority: Option<f64>,
     pub voice_virtualization: Option<String>,
     pub chunk_is_looping: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ducking: Option<SoundDuckingConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial: Option<SpatialSetting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_panner: Option<bool>,
 }
 
 /// Milestone 1 bank upsert input.
@@ -232,6 +241,14 @@ pub struct SoundView {
     pub voice_priority: Option<f64>,
     pub voice_virtualization: String,
     pub chunk_is_looping: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ducking: Option<SoundDuckingConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial: Option<SpatialSetting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_panner: Option<bool>,
 }
 
 /// Read-only view of one bank.

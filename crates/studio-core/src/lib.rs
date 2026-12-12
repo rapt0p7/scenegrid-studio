@@ -24,10 +24,10 @@ use scenegrid::export::{
     WavPackageExportResult,
 };
 use scenegrid::model::{
-    BankConfig, BusConfig, CliAliasMetadata, EventAction, EventConfig, ExportPackagingMode,
-    ExportSettings, ManifestPriority, SnapshotBusConfig, SnapshotConfig, SnapshotSendOverride,
-    SoundConfig, SoundKind, StopOptions, StudioProject, VariationConfig, VoiceConfig,
-    VoiceVirtualization, WavAssetSpec,
+    BankConfig, BusConfig, CliAliasMetadata, DuckingTarget, EventAction, EventConfig,
+    ExportPackagingMode, ExportSettings, ManifestPriority, SnapshotBusConfig, SnapshotConfig,
+    SnapshotSendOverride, SoundConfig, SoundDuckingConfig, SoundKind, StopOptions, StudioProject,
+    VariationConfig, VoiceConfig, VoiceVirtualization, WavAssetSpec,
 };
 use scenegrid::pcm;
 use scenegrid::validation::{self, DiagnosticCode, EntityType, ValidationReport};
@@ -840,6 +840,23 @@ impl StudioCore {
         } else {
             None
         };
+        sound.ducking = input.ducking.map(|duck| SoundDuckingConfig {
+            target: duck.target.map(|t| match t {
+                DuckingTarget::Single(s) => DuckingTarget::Single(s.trim().to_string()),
+                DuckingTarget::Multiple(list) => DuckingTarget::Multiple(
+                    list.into_iter().map(|s| s.trim().to_string()).collect(),
+                ),
+            }),
+            intensity: duck.intensity,
+        });
+        sound.tail = input
+            .tail
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        sound.spatial = input.spatial;
+        sound.has_panner = input.has_panner;
 
         let project = self.project_mut()?;
         project.sounds.insert(id.clone(), sound);
@@ -1273,6 +1290,10 @@ impl StudioCore {
                         .as_ref()
                         .and_then(|meta| meta.chunk_is_looping)
                         .unwrap_or(false),
+                    ducking: sound.ducking.clone(),
+                    tail: sound.tail.clone(),
+                    spatial: sound.spatial.clone(),
+                    has_panner: sound.has_panner,
                 }
             })
             .collect();

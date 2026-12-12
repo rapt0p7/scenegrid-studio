@@ -394,6 +394,122 @@ pub struct CliAliasMetadata {
     pub force_structured: bool,
 }
 
+/// Ducking target bus reference (`IDuckingConfig.target`: `BusId | BusId[]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DuckingTarget {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+impl DuckingTarget {
+    /// Returns the target bus IDs as a slice (`&[String]`).
+    pub fn as_slice(&self) -> &[String] {
+        match self {
+            Self::Single(bus) => std::slice::from_ref(bus),
+            Self::Multiple(buses) => buses.as_slice(),
+        }
+    }
+}
+
+/// Optional leaf sound sidechain ducking trigger (`IDuckingConfig`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SoundDuckingConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<DuckingTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intensity: Option<f64>,
+}
+
+/// Web Audio 3D panner distance attenuation model (`ISpatialConfig.distanceModel`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpatialDistanceModel {
+    Linear,
+    Inverse,
+    Exponential,
+}
+
+impl SpatialDistanceModel {
+    /// Returns the lowercase Web Audio / SceneGrid Console distance model string.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Inverse => "inverse",
+            Self::Exponential => "exponential",
+        }
+    }
+
+    /// Parses one of the 3 verified Web Audio distance model strings.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "linear" => Some(Self::Linear),
+            "inverse" => Some(Self::Inverse),
+            "exponential" => Some(Self::Exponential),
+            _ => None,
+        }
+    }
+}
+
+/// Web Audio 3D panner panning algorithm (`ISpatialConfig.panningModel`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpatialPanningModel {
+    #[serde(rename = "HRTF")]
+    Hrtf,
+    #[serde(rename = "equalpower")]
+    Equalpower,
+}
+
+impl SpatialPanningModel {
+    /// Returns the exact SceneGrid Console panning model string (`"HRTF"` or `"equalpower"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hrtf => "HRTF",
+            Self::Equalpower => "equalpower",
+        }
+    }
+
+    /// Parses `"HRTF"` or `"equalpower"`.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "HRTF" => Some(Self::Hrtf),
+            "equalpower" => Some(Self::Equalpower),
+            _ => None,
+        }
+    }
+}
+
+/// Structured 3D spatialization configuration (`ISpatialConfig`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SpatialConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distance_model: Option<SpatialDistanceModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panning_model: Option<SpatialPanningModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ref_distance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_distance: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolloff_factor: Option<f64>,
+}
+
+/// Optional leaf sound 3D spatialization setting (`ISoundConfig.spatial`: `boolean | ISpatialConfig`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SpatialSetting {
+    Bool(bool),
+    Config(SpatialConfig),
+}
+
+impl SpatialSetting {
+    /// Returns `true` when 3D spatialization is enabled (`Bool(true)` or `Config(_)`).
+    /// Matches Console `NodeChain.ts` truthiness (`if (options.spatial)`).
+    pub const fn is_enabled(&self) -> bool {
+        !matches!(self, Self::Bool(false))
+    }
+}
+
 /// Leaf sound definition targeting a single canonical `SoundId` and WAV stem.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SoundConfig {
@@ -415,6 +531,14 @@ pub struct SoundConfig {
     pub voice: Option<VoiceConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli_alias: Option<CliAliasMetadata>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ducking: Option<SoundDuckingConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spatial: Option<SpatialSetting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_panner: Option<bool>,
 }
 
 impl SoundConfig {
@@ -430,6 +554,10 @@ impl SoundConfig {
             variation: None,
             voice: None,
             cli_alias: None,
+            ducking: None,
+            tail: None,
+            spatial: None,
+            has_panner: None,
         }
     }
 }

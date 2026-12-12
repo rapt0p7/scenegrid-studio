@@ -11,9 +11,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use super::model::{
-    BiquadFilterType, BusFilterConfig, DEFAULT_RAM_QUOTA_MB, ExportPackagingMode,
+    BiquadFilterType, BusFilterConfig, DEFAULT_RAM_QUOTA_MB, DuckingTarget, ExportPackagingMode,
     LARGE_ASSET_WARNING_MB, ManifestPriority, SnapshotFilterOverride, SnapshotSendOverride,
-    SoundKind, StudioProject,
+    SoundKind, SpatialDistanceModel, SpatialPanningModel, SpatialSetting, StudioProject,
 };
 use super::pcm;
 use super::validation::{
@@ -195,6 +195,37 @@ struct VoiceDto {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct SoundDuckingDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<DuckingTarget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    intensity: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpatialConfigDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    distance_model: Option<SpatialDistanceModel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    panning_model: Option<SpatialPanningModel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ref_distance: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_distance: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rolloff_factor: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum SpatialSettingDto {
+    Bool(bool),
+    Config(SpatialConfigDto),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct LeafSoundDto {
     bus_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -203,6 +234,14 @@ struct LeafSoundDto {
     variation: Option<VariationDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     voice: Option<VoiceDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ducking: Option<SoundDuckingDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spatial: Option<SpatialSettingDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    has_panner: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1533,6 +1572,21 @@ fn normalize_project_config(
                 priority: v.priority,
                 virtualization: v.virtualization,
             });
+            let ducking = sound.ducking.as_ref().map(|d| SoundDuckingDto {
+                target: d.target.clone(),
+                intensity: d.intensity,
+            });
+            let spatial = sound.spatial.as_ref().map(|s| match s {
+                SpatialSetting::Bool(flag) => SpatialSettingDto::Bool(*flag),
+                SpatialSetting::Config(cfg) => SpatialSettingDto::Config(SpatialConfigDto {
+                    distance_model: cfg.distance_model,
+                    panning_model: cfg.panning_model,
+                    ref_distance: cfg.ref_distance,
+                    max_distance: cfg.max_distance,
+                    rolloff_factor: cfg.rolloff_factor,
+                }),
+            });
+            let has_panner = sound.has_panner.filter(|enabled| *enabled);
             (
                 sound_id.clone(),
                 LeafSoundDto {
@@ -1540,6 +1594,10 @@ fn normalize_project_config(
                     is_loop: sound.is_loop,
                     variation,
                     voice,
+                    ducking,
+                    tail: sound.tail.clone(),
+                    spatial,
+                    has_panner,
                 },
             )
         })
