@@ -554,29 +554,37 @@ export component MainWindow inherits Window {
                                 text: "CLI Alias isLooping";
                                 checked <=> AppState.sound-form-chunk-loop;
                             }
+                            CheckBox {
+                                text: "Stereo Panner (hasPanner)";
+                                checked <=> AppState.sound-form-has-panner;
+                            }
                         }
 
                         HorizontalLayout {
                             spacing: 8px;
                             FieldLabel { text: "Variation (opt)"; }
                             LineEdit {
-                                width: 85px;
+                                horizontal-stretch: 1;
                                 placeholder-text: "pitchVar";
                                 text <=> AppState.sound-form-pitch-var;
                             }
                             LineEdit {
-                                width: 85px;
+                                horizontal-stretch: 1;
                                 placeholder-text: "volumeVar";
                                 text <=> AppState.sound-form-volume-var;
                             }
                             LineEdit {
-                                width: 95px;
+                                horizontal-stretch: 1;
                                 placeholder-text: "randomOffset";
                                 text <=> AppState.sound-form-random-offset;
                             }
-                            FieldLabel { text: "Voice (opt)"; width: 70px; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Voice (opt)"; }
                             LineEdit {
-                                width: 75px;
+                                width: 85px;
                                 placeholder-text: "priority";
                                 text <=> AppState.sound-form-voice-priority;
                             }
@@ -585,10 +593,154 @@ export component MainWindow inherits Window {
                                 model: ["(none)", "kill", "virtualize"];
                                 current-index <=> AppState.sound-form-voice-virt-index;
                             }
+                            FieldLabel { text: "Tail Sound ID (opt)"; width: 115px; }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                placeholder-text: "SoundId reference (e.g., gunshot_tail)";
+                                text <=> AppState.sound-form-tail;
+                            }
+                        }
+
+                        Rectangle {
+                            background: Theme.surface;
+                            border-color: Theme.surface-border;
+                            border-width: 1px;
+                            border-radius: 6px;
+                            VerticalLayout {
+                                padding: 8px;
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        text: "Ducking";
+                                        color: Theme.text-primary;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                    CheckBox {
+                                        text: "Enable Ducking";
+                                        checked <=> AppState.sound-form-ducking-enabled;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                if AppState.sound-form-ducking-enabled : VerticalLayout {
+                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        FieldLabel { text: "Target Bus(es) (opt, comma-separated)"; width: 225px; }
+                                        LineEdit {
+                                            horizontal-stretch: 1;
+                                            placeholder-text: "blank = none; e.g., music or music, ambience";
+                                            text <=> AppState.sound-form-ducking-targets;
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        FieldLabel { text: "Intensity (opt)"; width: 225px; }
+                                        LineEdit {
+                                            width: 120px;
+                                            placeholder-text: "default 1.0 (>= 0)";
+                                            text <=> AppState.sound-form-ducking-intensity;
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            background: Theme.surface;
+                            border-color: Theme.surface-border;
+                            border-width: 1px;
+                            border-radius: 6px;
+                            VerticalLayout {
+                                padding: 8px;
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text {
+                                        text: "Spatial";
+                                        color: Theme.text-primary;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                    FieldLabel { text: "Spatial Mode"; width: 85px; }
+                                    ComboBox {
+                                        width: 165px;
+                                        model: ["none", "disabled (false)", "enabled (true)", "custom config"];
+                                        current-index <=> AppState.sound-form-spatial-mode-index;
+                                        selected(_) => { AppActions.sound-spatial-mode-changed(self.current-index); }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                if AppState.sound-form-spatial-mode-index == 3 : VerticalLayout {
+                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        FieldLabel { text: "Distance Model"; width: 125px; }
+                                        ComboBox {
+                                            width: 145px;
+                                            model: ["default (unset)", "linear", "inverse", "exponential"];
+                                            current-index <=> AppState.sound-form-spatial-distance-model-index;
+                                        }
+                                        FieldLabel { text: "Panning Model"; width: 100px; }
+                                        ComboBox {
+                                            width: 145px;
+                                            model: ["default (unset)", "HRTF", "equalpower"];
+                                            current-index <=> AppState.sound-form-spatial-panning-model-index;
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        FieldLabel { text: "Ref Distance (opt)"; width: 125px; }
+                                        LineEdit {
+                                            width: 130px;
+                                            placeholder-text: "default 1 (0.1..10000)";
+                                            text <=> AppState.sound-form-spatial-ref-distance;
+                                        }
+                                        FieldLabel { text: "Max Distance (opt)"; width: 125px; }
+                                        LineEdit {
+                                            width: 130px;
+                                            placeholder-text: "default 10000";
+                                            text <=> AppState.sound-form-spatial-max-distance;
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        FieldLabel { text: "Rolloff Factor (opt)"; width: 125px; }
+                                        LineEdit {
+                                            width: 130px;
+                                            placeholder-text: "default 1 (0..10)";
+                                            text <=> AppState.sound-form-spatial-rolloff-factor;
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle { horizontal-stretch: 1; }
+                            Button {
+                                text: "Clear Form";
+                                clicked => { AppActions.reset-sound-form(); }
+                            }
                             Button {
                                 text: "Save Leaf Sound";
                                 clicked => { AppActions.save-sound(); }
                             }
+                        }
+
+                        Text {
+                            text: "Configured Sounds";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            font-weight: 600;
                         }
 
                         for row in AppState.sounds : Rectangle {
@@ -599,13 +751,22 @@ export component MainWindow inherits Window {
                             HorizontalLayout {
                                 padding: 8px;
                                 spacing: 8px;
-                                Text {
-                                    text: "\{row.id} -> bus:\{row.bus-id}, stem:\{row.stem}, bank:\{row.bank-id}, prio:\{row.priority}, src:\{row.source-path}";
-                                    color: Theme.text-primary;
-                                    font-size: 12px;
-                                    wrap: word-wrap;
-                                    vertical-alignment: center;
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 3px;
                                     horizontal-stretch: 1;
+                                    Text {
+                                        text: "\{row.id} -> bus:\{row.bus-id}, stem:\{row.stem}, bank:\{row.bank-id}, prio:\{row.priority}, src:\{row.source-path}";
+                                        color: Theme.text-primary;
+                                        font-size: 12px;
+                                        wrap: word-wrap;
+                                    }
+                                    if row.m3-summary != "" : Text {
+                                        text: row.m3-summary;
+                                        color: Theme.text-secondary;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
                                 }
                                 Button {
                                     text: "Edit";

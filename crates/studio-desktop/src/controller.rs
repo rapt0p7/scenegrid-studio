@@ -15,10 +15,12 @@ use studio_core::StudioCore;
 use studio_core::operations::SnapshotBusGainInput;
 use studio_core::operations::{
     ApplicationStatus, BankUpsertInput, BiquadFilterType, BusFilterConfig, BusSidechainConfig,
-    BusUpsertInput, DiagnosticView, EventActionInput, ExportConfigUpdate, LeafSoundUpsertInput,
-    OperationError, PackagingModeOption, ProjectMetadataUpdate, ProjectSnapshotView,
-    SnapshotBusOverrideInput, SnapshotBusOverrideView, SnapshotFilterOverride,
-    SnapshotSendOverride, SnapshotView, WavAssetUpsertInput, diagnostics_to_views,
+    BusUpsertInput, DiagnosticView, DuckingTarget, EventActionInput, ExportConfigUpdate,
+    LeafSoundUpsertInput, OperationError, PackagingModeOption, ProjectMetadataUpdate,
+    ProjectSnapshotView, SnapshotBusOverrideInput, SnapshotBusOverrideView, SnapshotFilterOverride,
+    SnapshotSendOverride, SnapshotView, SoundDuckingConfig, SoundView, SpatialConfig,
+    SpatialDistanceModel, SpatialPanningModel, SpatialSetting, WavAssetUpsertInput,
+    diagnostics_to_views,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +53,20 @@ const SNAP_FILTER_REVERB_INDEX: i32 = 10;
 const SNAP_SEND_MODE_MULTIPLY: i32 = 0;
 const SNAP_SEND_MODE_REMOVE: i32 = 1;
 const DEFAULT_BIQUAD_FREQUENCY: &str = "1000";
+
+const SOUND_SPATIAL_MODE_NONE: i32 = 0;
+const SOUND_SPATIAL_MODE_FALSE: i32 = 1;
+const SOUND_SPATIAL_MODE_TRUE: i32 = 2;
+const SOUND_SPATIAL_MODE_CUSTOM: i32 = 3;
+
+const SPATIAL_DIST_DEFAULT_INDEX: i32 = 0;
+const SPATIAL_DIST_LINEAR_INDEX: i32 = 1;
+const SPATIAL_DIST_INVERSE_INDEX: i32 = 2;
+const SPATIAL_DIST_EXPONENTIAL_INDEX: i32 = 3;
+
+const SPATIAL_PAN_DEFAULT_INDEX: i32 = 0;
+const SPATIAL_PAN_HRTF_INDEX: i32 = 1;
+const SPATIAL_PAN_EQUALPOWER_INDEX: i32 = 2;
 
 const fn biquad_type_from_index(index: i32) -> Option<BiquadFilterType> {
     match index {
@@ -100,6 +116,114 @@ const fn index_from_snapshot_filter(filter: &SnapshotFilterOverride) -> i32 {
             BusFilterConfig::Reverb { .. } => SNAP_FILTER_REVERB_INDEX,
         },
     }
+}
+
+const fn index_from_spatial_setting(spatial: Option<&SpatialSetting>) -> i32 {
+    match spatial {
+        None => SOUND_SPATIAL_MODE_NONE,
+        Some(SpatialSetting::Bool(false)) => SOUND_SPATIAL_MODE_FALSE,
+        Some(SpatialSetting::Bool(true)) => SOUND_SPATIAL_MODE_TRUE,
+        Some(SpatialSetting::Config(_)) => SOUND_SPATIAL_MODE_CUSTOM,
+    }
+}
+
+const fn index_from_spatial_distance_model(model: Option<SpatialDistanceModel>) -> i32 {
+    match model {
+        None => SPATIAL_DIST_DEFAULT_INDEX,
+        Some(SpatialDistanceModel::Linear) => SPATIAL_DIST_LINEAR_INDEX,
+        Some(SpatialDistanceModel::Inverse) => SPATIAL_DIST_INVERSE_INDEX,
+        Some(SpatialDistanceModel::Exponential) => SPATIAL_DIST_EXPONENTIAL_INDEX,
+    }
+}
+
+fn spatial_distance_model_from_index(index: i32) -> Result<Option<SpatialDistanceModel>, String> {
+    match index {
+        SPATIAL_DIST_DEFAULT_INDEX => Ok(None),
+        SPATIAL_DIST_LINEAR_INDEX => Ok(Some(SpatialDistanceModel::Linear)),
+        SPATIAL_DIST_INVERSE_INDEX => Ok(Some(SpatialDistanceModel::Inverse)),
+        SPATIAL_DIST_EXPONENTIAL_INDEX => Ok(Some(SpatialDistanceModel::Exponential)),
+        other => Err(format!("Invalid spatial distance model index {other}.")),
+    }
+}
+
+const fn index_from_spatial_panning_model(model: Option<SpatialPanningModel>) -> i32 {
+    match model {
+        None => SPATIAL_PAN_DEFAULT_INDEX,
+        Some(SpatialPanningModel::Hrtf) => SPATIAL_PAN_HRTF_INDEX,
+        Some(SpatialPanningModel::Equalpower) => SPATIAL_PAN_EQUALPOWER_INDEX,
+    }
+}
+
+fn spatial_panning_model_from_index(index: i32) -> Result<Option<SpatialPanningModel>, String> {
+    match index {
+        SPATIAL_PAN_DEFAULT_INDEX => Ok(None),
+        SPATIAL_PAN_HRTF_INDEX => Ok(Some(SpatialPanningModel::Hrtf)),
+        SPATIAL_PAN_EQUALPOWER_INDEX => Ok(Some(SpatialPanningModel::Equalpower)),
+        other => Err(format!("Invalid spatial panning model index {other}.")),
+    }
+}
+
+/// Formats active M3 leaf sound fields (`ducking`, `tail`, `spatial`, `hasPanner`) for the Sounds list.
+/// Returns an empty string for plain M1/M2 sounds so the list stays uncluttered.
+pub fn format_sound_m3_summary(sound: &SoundView) -> String {
+    let mut parts = Vec::new();
+
+    if let Some(ref duck) = sound.ducking {
+        let targets = duck
+            .target
+            .as_ref()
+            .map(|t| t.as_slice())
+            .filter(|slice| !slice.is_empty())
+            .map_or_else(|| "(no target)".to_string(), |slice| slice.join(", "));
+        if let Some(intensity) = duck.intensity {
+            parts.push(format!("ducking: {targets} ({intensity})"));
+        } else {
+            parts.push(format!("ducking: {targets}"));
+        }
+    }
+
+    if let Some(ref tail) = sound.tail
+        && !tail.is_empty()
+    {
+        parts.push(format!("tail: {tail}"));
+    }
+
+    if let Some(ref spatial) = sound.spatial {
+        let spatial_str = match spatial {
+            SpatialSetting::Bool(false) => "spatial: false".to_string(),
+            SpatialSetting::Bool(true) => "spatial: true".to_string(),
+            SpatialSetting::Config(cfg) => {
+                let mut details = Vec::new();
+                if let Some(panning) = cfg.panning_model {
+                    details.push(panning.as_str().to_string());
+                }
+                if let Some(distance) = cfg.distance_model {
+                    details.push(distance.as_str().to_string());
+                }
+                if let Some(r) = cfg.ref_distance {
+                    details.push(format!("ref={r}"));
+                }
+                if let Some(m) = cfg.max_distance {
+                    details.push(format!("max={m}"));
+                }
+                if let Some(ro) = cfg.rolloff_factor {
+                    details.push(format!("rolloff={ro}"));
+                }
+                if details.is_empty() {
+                    "spatial: 3D (defaults)".to_string()
+                } else {
+                    format!("spatial: 3D ({})", details.join(", "))
+                }
+            }
+        };
+        parts.push(spatial_str);
+    }
+
+    if sound.has_panner == Some(true) {
+        parts.push("panner: stereo".to_string());
+    }
+
+    parts.join("  |  ")
 }
 
 /// Formats a concrete `BusFilterConfig` for bus and snapshot summaries.
@@ -264,6 +388,25 @@ pub struct SoundFormState {
     pub random_offset: String,
     pub voice_priority: String,
     pub voice_virt_index: i32,
+    pub tail: String,
+    pub has_panner: bool,
+    pub ducking_enabled: bool,
+    pub ducking_targets: String,
+    pub ducking_intensity: String,
+    pub spatial_mode_index: i32,
+    pub spatial_distance_model_index: i32,
+    pub spatial_panning_model_index: i32,
+    pub spatial_ref_distance: String,
+    pub spatial_max_distance: String,
+    pub spatial_rolloff_factor: String,
+}
+
+fn default_sound_form() -> SoundFormState {
+    SoundFormState {
+        bus_id: "master".to_string(),
+        bank_id: "core".to_string(),
+        ..SoundFormState::default()
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -379,11 +522,7 @@ impl DesktopController {
             global_voice_limit_input: format_opt_display(snapshot.summary.global_voice_limit),
             seed_input: format_opt_display(snapshot.summary.seed),
             bus_form: default_bus_form(),
-            sound_form: SoundFormState {
-                bus_id: "master".to_string(),
-                bank_id: "core".to_string(),
-                ..SoundFormState::default()
-            },
+            sound_form: default_sound_form(),
             bank_form: BankFormState {
                 id: "core".to_string(),
                 sounds: String::new(),
@@ -837,6 +976,7 @@ impl DesktopController {
         self.export_preview_title = "No dry-run export planned yet.".to_string();
         self.export_preview_lines.clear();
         self.reset_bus_form();
+        self.reset_sound_form();
         self.reset_snapshot_form();
         self.event_form = EventFormState::default();
         self.has_unsaved_changes = false;
@@ -1183,6 +1323,72 @@ impl DesktopController {
         }
     }
 
+    pub fn reset_sound_form(&mut self) {
+        self.sound_form = default_sound_form();
+    }
+
+    pub fn set_sound_spatial_mode_index(&mut self, index: i32) {
+        self.sound_form.spatial_mode_index =
+            if (SOUND_SPATIAL_MODE_NONE..=SOUND_SPATIAL_MODE_CUSTOM).contains(&index) {
+                index
+            } else {
+                SOUND_SPATIAL_MODE_NONE
+            };
+    }
+
+    fn clear_sound_spatial_custom_fields(&mut self) {
+        self.sound_form.spatial_distance_model_index = SPATIAL_DIST_DEFAULT_INDEX;
+        self.sound_form.spatial_panning_model_index = SPATIAL_PAN_DEFAULT_INDEX;
+        self.sound_form.spatial_ref_distance.clear();
+        self.sound_form.spatial_max_distance.clear();
+        self.sound_form.spatial_rolloff_factor.clear();
+    }
+
+    fn parse_sound_ducking_from_form(&self) -> Result<Option<SoundDuckingConfig>, String> {
+        if !self.sound_form.ducking_enabled {
+            return Ok(None);
+        }
+        let target = parse_ducking_targets(&self.sound_form.ducking_targets)?;
+        let intensity =
+            parse_optional_f64(&self.sound_form.ducking_intensity, "Ducking intensity")?;
+        Ok(Some(SoundDuckingConfig { target, intensity }))
+    }
+
+    fn parse_sound_spatial_from_form(&self) -> Result<Option<SpatialSetting>, String> {
+        match self.sound_form.spatial_mode_index {
+            SOUND_SPATIAL_MODE_NONE => Ok(None),
+            SOUND_SPATIAL_MODE_FALSE => Ok(Some(SpatialSetting::Bool(false))),
+            SOUND_SPATIAL_MODE_TRUE => Ok(Some(SpatialSetting::Bool(true))),
+            SOUND_SPATIAL_MODE_CUSTOM => {
+                let distance_model = spatial_distance_model_from_index(
+                    self.sound_form.spatial_distance_model_index,
+                )?;
+                let panning_model =
+                    spatial_panning_model_from_index(self.sound_form.spatial_panning_model_index)?;
+                let ref_distance = parse_optional_f64(
+                    &self.sound_form.spatial_ref_distance,
+                    "Spatial Ref Distance",
+                )?;
+                let max_distance = parse_optional_f64(
+                    &self.sound_form.spatial_max_distance,
+                    "Spatial Max Distance",
+                )?;
+                let rolloff_factor = parse_optional_f64(
+                    &self.sound_form.spatial_rolloff_factor,
+                    "Spatial Rolloff Factor",
+                )?;
+                Ok(Some(SpatialSetting::Config(SpatialConfig {
+                    distance_model,
+                    panning_model,
+                    ref_distance,
+                    max_distance,
+                    rolloff_factor,
+                })))
+            }
+            other => Err(format!("Invalid spatial mode index {other}.")),
+        }
+    }
+
     pub fn save_sound(&mut self) {
         let pitch_var = match parse_optional_f64(&self.sound_form.pitch_var, "Variation pitchVar") {
             Ok(v) => v,
@@ -1222,20 +1428,22 @@ impl DesktopController {
             _ => None,
         };
 
-        let sound_id_trimmed = self.sound_form.id.trim();
-        let (ducking, tail, spatial, has_panner) = self
-            .snapshot
-            .sounds
-            .iter()
-            .find(|s| s.id == sound_id_trimmed)
-            .map_or((None, None, None, None), |existing| {
-                (
-                    existing.ducking.clone(),
-                    existing.tail.clone(),
-                    existing.spatial.clone(),
-                    existing.has_panner,
-                )
-            });
+        let ducking = match self.parse_sound_ducking_from_form() {
+            Ok(d) => d,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let spatial = match self.parse_sound_spatial_from_form() {
+            Ok(s) => s,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let tail = optional_trimmed(&self.sound_form.tail);
+        let has_panner = self.sound_form.has_panner.then_some(true);
 
         let input = LeafSoundUpsertInput {
             id: self.sound_form.id.clone(),
@@ -1264,12 +1472,12 @@ impl DesktopController {
     }
 
     pub fn select_sound(&mut self, id: &str) {
-        if let Some(s) = self.snapshot.sounds.iter().find(|s| s.id == id) {
-            self.sound_form.id = s.id.clone();
-            self.sound_form.bus_id = s.bus_id.clone();
-            self.sound_form.source_path = s.source_path.clone();
-            self.sound_form.stem = s.asset_stem.clone();
-            self.sound_form.bank_id = s.bank_id.clone();
+        if let Some(s) = self.snapshot.sounds.iter().find(|s| s.id == id).cloned() {
+            self.sound_form.id = s.id;
+            self.sound_form.bus_id = s.bus_id;
+            self.sound_form.source_path = s.source_path;
+            self.sound_form.stem = s.asset_stem;
+            self.sound_form.bank_id = s.bank_id;
             self.sound_form.priority_index = i32::from(s.manifest_priority == "high");
             self.sound_form.is_loop = s.is_loop;
             self.sound_form.chunk_loop = s.chunk_is_looping;
@@ -1282,12 +1490,47 @@ impl DesktopController {
                 "virtualize" => 2,
                 _ => 0,
             };
+            self.sound_form.tail = s.tail.unwrap_or_default();
+            self.sound_form.has_panner = s.has_panner == Some(true);
+
+            if let Some(duck) = s.ducking {
+                self.sound_form.ducking_enabled = true;
+                self.sound_form.ducking_targets =
+                    duck.target.map_or_default(|t| t.as_slice().join(", "));
+                self.sound_form.ducking_intensity = format_opt_f64(duck.intensity);
+            } else {
+                self.sound_form.ducking_enabled = false;
+                self.sound_form.ducking_targets.clear();
+                self.sound_form.ducking_intensity.clear();
+            }
+
+            self.sound_form.spatial_mode_index = index_from_spatial_setting(s.spatial.as_ref());
+            if let Some(SpatialSetting::Config(cfg)) = s.spatial {
+                self.sound_form.spatial_distance_model_index =
+                    index_from_spatial_distance_model(cfg.distance_model);
+                self.sound_form.spatial_panning_model_index =
+                    index_from_spatial_panning_model(cfg.panning_model);
+                self.sound_form.spatial_ref_distance = format_opt_f64(cfg.ref_distance);
+                self.sound_form.spatial_max_distance = format_opt_f64(cfg.max_distance);
+                self.sound_form.spatial_rolloff_factor = format_opt_f64(cfg.rolloff_factor);
+            } else {
+                self.clear_sound_spatial_custom_fields();
+            }
         }
     }
 
     pub fn remove_sound(&mut self, id: &str) {
         match self.core.remove_sound(id) {
-            Ok(_) => self.finish_mutation(format!("Removed sound '{id}'.")),
+            Ok(_) => {
+                self.finish_mutation(format!("Removed sound '{id}'."));
+                if self.sound_form.id.trim() == id.trim() {
+                    if let Some(first_sound) = self.snapshot.sounds.first().map(|s| s.id.clone()) {
+                        self.select_sound(&first_sound);
+                    } else {
+                        self.reset_sound_form();
+                    }
+                }
+            }
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -2356,6 +2599,8 @@ impl DesktopController {
         }
         if let Some(first_sound) = self.snapshot.sounds.first().map(|s| s.id.clone()) {
             self.select_sound(&first_sound);
+        } else {
+            self.reset_sound_form();
         }
         if let Some(first_bank) = self.snapshot.banks.first().map(|b| b.id.clone()) {
             self.select_bank(&first_bank);
@@ -2439,6 +2684,29 @@ fn optional_trimmed(raw: &str) -> Option<String> {
         None
     } else {
         Some(trimmed.to_string())
+    }
+}
+
+fn parse_ducking_targets(raw: &str) -> Result<Option<DuckingTarget>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let mut buses = Vec::new();
+    for segment in trimmed.split(',') {
+        let token = segment.trim();
+        if token.is_empty() {
+            return Err(
+                "Ducking Target Bus(es) contains an empty entry; use comma-separated bus IDs (e.g., 'music' or 'music, ambience')."
+                    .to_string(),
+            );
+        }
+        buses.push(token.to_string());
+    }
+    if buses.len() == 1 {
+        Ok(Some(DuckingTarget::Single(buses.remove(0))))
+    } else {
+        Ok(Some(DuckingTarget::Multiple(buses)))
     }
 }
 
@@ -6691,5 +6959,590 @@ mod tests {
         assert_eq!(fresh.has_panner, None);
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn desktop_controller_sound_m3_selection_summaries_and_reset() {
+        let root = temp_dir("sound-m3-select");
+        let wav_path = root.join("raw/tone.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 4_800)).unwrap();
+
+        let mut core = StudioCore::new();
+        core.create_project("sound-m3-select");
+        let mut music = studio_core::scenegrid::model::BusConfig::new(0.8);
+        music.sidechain = Some(BusSidechainConfig { enabled: true });
+        core.add_bus("music", music).unwrap();
+        let mut ambience = studio_core::scenegrid::model::BusConfig::new(0.7);
+        ambience.sidechain = Some(BusSidechainConfig { enabled: true });
+        core.add_bus("ambience", ambience).unwrap();
+        core.add_bus("sfx", studio_core::scenegrid::model::BusConfig::new(1.0))
+            .unwrap();
+        core.add_wav_asset(studio_core::scenegrid::model::WavAssetSpec::with_source(
+            "tone",
+            "raw/tone.wav",
+            0.1,
+            1,
+            48_000,
+        ))
+        .unwrap();
+
+        // 1. Plain M1/M2 sound -> empty M3 summary.
+        core.add_sound(
+            "plain",
+            studio_core::scenegrid::model::SoundConfig::leaf("sfx", "tone"),
+        )
+        .unwrap();
+
+        // 2. Ducking enabled with omitted target & intensity + spatial: false.
+        let mut duck_empty = studio_core::scenegrid::model::SoundConfig::leaf("sfx", "tone");
+        duck_empty.ducking = Some(SoundDuckingConfig {
+            target: None,
+            intensity: None,
+        });
+        duck_empty.spatial = Some(SpatialSetting::Bool(false));
+        core.add_sound("duck_empty", duck_empty).unwrap();
+
+        // 3. Single ducking target + intensity + tail + spatial: true + hasPanner: true.
+        let mut single_duck = studio_core::scenegrid::model::SoundConfig::leaf("sfx", "tone");
+        single_duck.ducking = Some(SoundDuckingConfig {
+            target: Some(DuckingTarget::Single("music".to_string())),
+            intensity: Some(0.5),
+        });
+        single_duck.tail = Some("plain".to_string());
+        single_duck.spatial = Some(SpatialSetting::Bool(true));
+        single_duck.has_panner = Some(true);
+        core.add_sound("single_duck", single_duck).unwrap();
+
+        // 4. Multi ducking target + intensity + custom spatial (all 5 fields).
+        let mut custom_spatial = studio_core::scenegrid::model::SoundConfig::leaf("sfx", "tone");
+        custom_spatial.ducking = Some(SoundDuckingConfig {
+            target: Some(DuckingTarget::Multiple(vec![
+                "music".to_string(),
+                "ambience".to_string(),
+            ])),
+            intensity: Some(0.4),
+        });
+        custom_spatial.spatial = Some(SpatialSetting::Config(SpatialConfig {
+            distance_model: Some(SpatialDistanceModel::Exponential),
+            panning_model: Some(SpatialPanningModel::Hrtf),
+            ref_distance: Some(2.0),
+            max_distance: Some(150.0),
+            rolloff_factor: Some(1.5),
+        }));
+        core.add_sound("custom_spatial", custom_spatial).unwrap();
+
+        // 5. Custom spatial with empty defaults.
+        let mut custom_defaults = studio_core::scenegrid::model::SoundConfig::leaf("sfx", "tone");
+        custom_defaults.spatial = Some(SpatialSetting::Config(SpatialConfig::default()));
+        core.add_sound("custom_defaults", custom_defaults).unwrap();
+
+        core.add_bank(
+            "core",
+            studio_core::scenegrid::model::BankConfig::new(vec![
+                "plain".to_string(),
+                "duck_empty".to_string(),
+                "single_duck".to_string(),
+                "custom_spatial".to_string(),
+                "custom_defaults".to_string(),
+            ]),
+        )
+        .unwrap();
+
+        let proj_path = root.join("project.studio.json");
+        core.save_project_file(&proj_path).unwrap();
+
+        let mut ctrl = DesktopController::new();
+        assert!(ctrl.request_open_project(Some(proj_path.to_string_lossy().into_owned())));
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        let summary_of = |ctrl: &DesktopController, id: &str| {
+            let view = ctrl.snapshot.sounds.iter().find(|s| s.id == id).unwrap();
+            format_sound_m3_summary(view)
+        };
+        assert_eq!(summary_of(&ctrl, "plain"), "");
+        assert_eq!(
+            summary_of(&ctrl, "duck_empty"),
+            "ducking: (no target)  |  spatial: false"
+        );
+        assert_eq!(
+            summary_of(&ctrl, "single_duck"),
+            "ducking: music (0.5)  |  tail: plain  |  spatial: true  |  panner: stereo"
+        );
+        assert_eq!(
+            summary_of(&ctrl, "custom_spatial"),
+            "ducking: music, ambience (0.4)  |  spatial: 3D (HRTF, exponential, ref=2, max=150, rolloff=1.5)"
+        );
+        assert_eq!(
+            summary_of(&ctrl, "custom_defaults"),
+            "spatial: 3D (defaults)"
+        );
+
+        // Selecting plain resets all M3 form fields.
+        ctrl.select_sound("plain");
+        assert!(ctrl.sound_form.tail.is_empty());
+        assert!(!ctrl.sound_form.has_panner);
+        assert!(!ctrl.sound_form.ducking_enabled);
+        assert!(ctrl.sound_form.ducking_targets.is_empty());
+        assert!(ctrl.sound_form.ducking_intensity.is_empty());
+        assert_eq!(ctrl.sound_form.spatial_mode_index, 0);
+        assert_eq!(ctrl.sound_form.spatial_distance_model_index, 0);
+        assert_eq!(ctrl.sound_form.spatial_panning_model_index, 0);
+        assert!(ctrl.sound_form.spatial_ref_distance.is_empty());
+        assert!(ctrl.sound_form.spatial_max_distance.is_empty());
+        assert!(ctrl.sound_form.spatial_rolloff_factor.is_empty());
+
+        // Selecting duck_empty distinguishes enabled ducking with empty inputs & spatial: false.
+        ctrl.select_sound("duck_empty");
+        assert!(ctrl.sound_form.ducking_enabled);
+        assert!(ctrl.sound_form.ducking_targets.is_empty());
+        assert!(ctrl.sound_form.ducking_intensity.is_empty());
+        assert_eq!(ctrl.sound_form.spatial_mode_index, 1);
+
+        // Selecting single_duck populates single target, intensity, tail, spatial: true, hasPanner.
+        ctrl.select_sound("single_duck");
+        assert_eq!(ctrl.sound_form.tail, "plain");
+        assert!(ctrl.sound_form.has_panner);
+        assert!(ctrl.sound_form.ducking_enabled);
+        assert_eq!(ctrl.sound_form.ducking_targets, "music");
+        assert_eq!(ctrl.sound_form.ducking_intensity, "0.5");
+        assert_eq!(ctrl.sound_form.spatial_mode_index, 2);
+
+        // Selecting custom_spatial populates multi targets + all 5 custom spatial fields.
+        ctrl.select_sound("custom_spatial");
+        assert!(!ctrl.sound_form.has_panner);
+        assert!(ctrl.sound_form.ducking_enabled);
+        assert_eq!(ctrl.sound_form.ducking_targets, "music, ambience");
+        assert_eq!(ctrl.sound_form.ducking_intensity, "0.4");
+        assert_eq!(ctrl.sound_form.spatial_mode_index, 3);
+        assert_eq!(ctrl.sound_form.spatial_distance_model_index, 3);
+        assert_eq!(ctrl.sound_form.spatial_panning_model_index, 1);
+        assert_eq!(ctrl.sound_form.spatial_ref_distance, "2");
+        assert_eq!(ctrl.sound_form.spatial_max_distance, "150");
+        assert_eq!(ctrl.sound_form.spatial_rolloff_factor, "1.5");
+
+        // Changing spatial mode clamps invalid values without marking dirty.
+        ctrl.has_unsaved_changes = false;
+        ctrl.set_sound_spatial_mode_index(99);
+        assert_eq!(ctrl.sound_form.spatial_mode_index, 0);
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Reset form clears all M3 draft fields back to defaults.
+        ctrl.select_sound("custom_spatial");
+        ctrl.reset_sound_form();
+        assert!(ctrl.sound_form.id.is_empty());
+        assert_eq!(ctrl.sound_form.bus_id, "master");
+        assert_eq!(ctrl.sound_form.bank_id, "core");
+        assert!(ctrl.sound_form.tail.is_empty());
+        assert!(!ctrl.sound_form.has_panner);
+        assert!(!ctrl.sound_form.ducking_enabled);
+        assert!(ctrl.sound_form.ducking_targets.is_empty());
+        assert!(ctrl.sound_form.ducking_intensity.is_empty());
+        assert_eq!(ctrl.sound_form.spatial_mode_index, 0);
+        assert!(ctrl.sound_form.spatial_ref_distance.is_empty());
+
+        // Removing currently selected sound selects remaining or resets cleanly.
+        for id in [
+            "custom_spatial",
+            "custom_defaults",
+            "duck_empty",
+            "single_duck",
+            "plain",
+        ] {
+            ctrl.select_sound(id);
+            ctrl.remove_sound(id);
+            assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        }
+        assert!(ctrl.snapshot.sounds.is_empty());
+        assert!(ctrl.sound_form.id.is_empty());
+        assert!(!ctrl.sound_form.ducking_enabled);
+        assert_eq!(ctrl.sound_form.spatial_mode_index, 0);
+
+        // new_project resets sound form cleanly.
+        ctrl.sound_form.tail = "ghost".to_string();
+        ctrl.sound_form.ducking_enabled = true;
+        ctrl.sound_form.spatial_mode_index = 3;
+        ctrl.has_unsaved_changes = false;
+        ctrl.new_project();
+        assert!(ctrl.sound_form.tail.is_empty());
+        assert!(!ctrl.sound_form.ducking_enabled);
+        assert_eq!(ctrl.sound_form.spatial_mode_index, 0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_sound_m3_authoring_round_trips_and_exports() {
+        let root = temp_dir("sound-m3-authoring");
+        let wav_hit = root.join("raw/hit.wav");
+        let wav_tail = root.join("raw/hit_tail.wav");
+        fs::create_dir_all(wav_hit.parent().unwrap()).unwrap();
+        fs::write(&wav_hit, make_test_wav(1, 48_000, 16, 4_800)).unwrap();
+        fs::write(&wav_tail, make_test_wav(1, 48_000, 16, 4_800)).unwrap();
+
+        let proj_path = root.join("sound_m3.studio.json");
+        let out_combined = root.join("out_combined");
+        let out_split = root.join("out_split");
+        let out_ts = root.join("out_ts");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.status_is_error);
+
+        // Setup buses: master, music (sidechain enabled), ambience (sidechain enabled), sfx.
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        for bus_id in ["music", "ambience"] {
+            ctrl.bus_form = BusFormState {
+                id: bus_id.to_string(),
+                gain: "0.8".to_string(),
+                send_target: "master".to_string(),
+                send_gain: "1.0".to_string(),
+                sidechain_enabled: true,
+                ..BusFormState::default()
+            };
+            ctrl.save_bus();
+        }
+        ctrl.bus_form = BusFormState {
+            id: "sfx".to_string(),
+            gain: "0.9".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        // Save tail sound with hasPanner = true and spatial = false.
+        ctrl.sound_form = SoundFormState {
+            id: "hit_tail".to_string(),
+            bus_id: "sfx".to_string(),
+            source_path: "raw/hit_tail.wav".to_string(),
+            bank_id: "core".to_string(),
+            has_panner: true,
+            spatial_mode_index: 1, // disabled (false)
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Save main sound with single ducking target, tail, custom spatial (all 5 fields).
+        ctrl.sound_form = SoundFormState {
+            id: "hit".to_string(),
+            bus_id: "sfx".to_string(),
+            source_path: "raw/hit.wav".to_string(),
+            bank_id: "core".to_string(),
+            tail: "hit_tail".to_string(),
+            has_panner: false,
+            ducking_enabled: true,
+            ducking_targets: "music".to_string(),
+            ducking_intensity: "0.35".to_string(),
+            spatial_mode_index: 3,           // custom config
+            spatial_distance_model_index: 2, // inverse
+            spatial_panning_model_index: 2,  // equalpower
+            spatial_ref_distance: "1.5".to_string(),
+            spatial_max_distance: "90".to_string(),
+            spatial_rolloff_factor: "1.2".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert!(ctrl.has_unsaved_changes);
+
+        let hit_view = ctrl
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == "hit")
+            .unwrap()
+            .clone();
+        assert_eq!(hit_view.tail.as_deref(), Some("hit_tail"));
+        assert_eq!(hit_view.has_panner, None);
+        assert_eq!(
+            hit_view.ducking,
+            Some(SoundDuckingConfig {
+                target: Some(DuckingTarget::Single("music".to_string())),
+                intensity: Some(0.35),
+            })
+        );
+        assert_eq!(
+            hit_view.spatial,
+            Some(SpatialSetting::Config(SpatialConfig {
+                distance_model: Some(SpatialDistanceModel::Inverse),
+                panning_model: Some(SpatialPanningModel::Equalpower),
+                ref_distance: Some(1.5),
+                max_distance: Some(90.0),
+                rolloff_factor: Some(1.2),
+            }))
+        );
+
+        // Disable M3 fields back to None and verify clean clearing.
+        ctrl.select_sound("hit");
+        ctrl.sound_form.tail.clear();
+        ctrl.sound_form.ducking_enabled = false;
+        ctrl.sound_form.spatial_mode_index = 0; // none
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        let cleared = ctrl.snapshot.sounds.iter().find(|s| s.id == "hit").unwrap();
+        assert_eq!(cleared.ducking, None);
+        assert_eq!(cleared.tail, None);
+        assert_eq!(cleared.spatial, None);
+        assert_eq!(cleared.has_panner, None);
+
+        // Re-apply multi-target ducking + custom spatial + tail for round-trip & export.
+        ctrl.select_sound("hit");
+        ctrl.sound_form.tail = "hit_tail".to_string();
+        ctrl.sound_form.ducking_enabled = true;
+        ctrl.sound_form.ducking_targets = "music, ambience".to_string();
+        ctrl.sound_form.ducking_intensity = "1".to_string();
+        ctrl.sound_form.spatial_mode_index = 3;
+        ctrl.sound_form.spatial_distance_model_index = 1; // linear
+        ctrl.sound_form.spatial_panning_model_index = 1; // HRTF
+        ctrl.sound_form.spatial_ref_distance = "2.5".to_string();
+        ctrl.sound_form.spatial_max_distance = "120".to_string();
+        ctrl.sound_form.spatial_rolloff_factor = "0.8".to_string();
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.save_project();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        let mut reopened = DesktopController::new();
+        assert!(reopened.request_open_project(Some(proj_path.to_string_lossy().into_owned())));
+        assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+        reopened.select_sound("hit");
+        assert_eq!(reopened.sound_form.tail, "hit_tail");
+        assert!(reopened.sound_form.ducking_enabled);
+        assert_eq!(reopened.sound_form.ducking_targets, "music, ambience");
+        assert_eq!(reopened.sound_form.ducking_intensity, "1");
+        assert_eq!(reopened.sound_form.spatial_mode_index, 3);
+        assert_eq!(reopened.sound_form.spatial_distance_model_index, 1);
+        assert_eq!(reopened.sound_form.spatial_panning_model_index, 1);
+        assert_eq!(reopened.sound_form.spatial_ref_distance, "2.5");
+        assert_eq!(reopened.sound_form.spatial_max_distance, "120");
+        assert_eq!(reopened.sound_form.spatial_rolloff_factor, "0.8");
+
+        reopened.select_sound("hit_tail");
+        assert!(reopened.sound_form.has_panner);
+        assert_eq!(reopened.sound_form.spatial_mode_index, 1);
+
+        // Export across all 3 packaging modes and verify M3 fields in payloads.
+        for (mode_idx, out_dir, target_file) in [
+            (0, &out_combined, "scenegrid.config.json"),
+            (1, &out_split, "sound-map.json"),
+            (2, &out_ts, "SoundMap.ts"),
+        ] {
+            reopened.packaging_mode_index = mode_idx;
+            reopened.export_output_dir_input = out_dir.to_string_lossy().into_owned();
+            reopened.export_package();
+            assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+            let exported = fs::read_to_string(out_dir.join(target_file)).unwrap();
+            assert!(exported.contains("\"ducking\""));
+            assert!(exported.contains("\"music\""));
+            assert!(exported.contains("\"ambience\""));
+            assert!(exported.contains("\"tail\": \"hit_tail\""));
+            assert!(exported.contains("\"distanceModel\": \"linear\""));
+            assert!(exported.contains("\"panningModel\": \"HRTF\""));
+            assert!(exported.contains("\"refDistance\": 2.5"));
+            assert!(exported.contains("\"maxDistance\": 120"));
+            assert!(exported.contains("\"rolloffFactor\": 0.8"));
+            assert!(exported.contains("\"spatial\": false"));
+            assert!(exported.contains("\"hasPanner\": true"));
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_rejects_malformed_sound_m3_inputs_and_surfaces_live_diagnostics() {
+        let root = temp_dir("sound-m3-diags");
+        let wav_path = root.join("raw/tone.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 4_800)).unwrap();
+
+        let proj_path = root.join("sound_m3_diags.studio.json");
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        ctrl.bus_form = BusFormState {
+            id: "music".to_string(),
+            gain: "0.8".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "1.0".to_string(),
+            sidechain_enabled: true,
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        ctrl.bus_form = BusFormState {
+            id: "ambience".to_string(),
+            gain: "0.8".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "1.0".to_string(),
+            sidechain_enabled: true,
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        ctrl.bus_form = BusFormState {
+            id: "sfx".to_string(),
+            gain: "1.0".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        ctrl.sound_form = SoundFormState {
+            id: "tone".to_string(),
+            bus_id: "sfx".to_string(),
+            source_path: "raw/tone.wav".to_string(),
+            bank_id: "core".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error);
+        ctrl.has_unsaved_changes = false;
+
+        let before_sounds = ctrl.snapshot.sounds.clone();
+
+        // Malformed numeric inputs and malformed comma-separated targets must error with zero mutation.
+        let malformed_cases = [
+            ("music", "bad_int", 0, 0, 0, "", "", ""),
+            ("music", "NaN", 0, 0, 0, "", "", ""),
+            ("music", "inf", 0, 0, 0, "", "", ""),
+            (",", "", 0, 0, 0, "", "", ""),
+            ("music,", "", 0, 0, 0, "", "", ""),
+            (",music", "", 0, 0, 0, "", "", ""),
+            ("music, , ambience", "", 0, 0, 0, "", "", ""),
+            ("", "", 3, 0, 0, "bad_ref", "", ""),
+            ("", "", 3, 0, 0, "1.0", "bad_max", ""),
+            ("", "", 3, 0, 0, "1.0", "100", "inf"),
+            ("", "", 3, 99, 0, "", "", ""),
+            ("", "", 3, 0, 99, "", "", ""),
+            ("", "", 99, 0, 0, "", "", ""),
+        ];
+
+        for (targets, intensity, mode, dist, pan, ref_d, max_d, rolloff) in malformed_cases {
+            ctrl.select_sound("tone");
+            ctrl.sound_form.ducking_enabled = true;
+            ctrl.sound_form.ducking_targets = targets.to_string();
+            ctrl.sound_form.ducking_intensity = intensity.to_string();
+            ctrl.sound_form.spatial_mode_index = mode;
+            ctrl.sound_form.spatial_distance_model_index = dist;
+            ctrl.sound_form.spatial_panning_model_index = pan;
+            ctrl.sound_form.spatial_ref_distance = ref_d.to_string();
+            ctrl.sound_form.spatial_max_distance = max_d.to_string();
+            ctrl.sound_form.spatial_rolloff_factor = rolloff.to_string();
+            ctrl.save_sound();
+            assert!(ctrl.status_is_error);
+            assert!(!ctrl.has_unsaved_changes);
+            assert_eq!(ctrl.snapshot.sounds, before_sounds);
+        }
+
+        // Hidden invalid inputs must be ignored when ducking is unchecked and spatial is not custom.
+        ctrl.select_sound("tone");
+        ctrl.sound_form.ducking_enabled = false;
+        ctrl.sound_form.ducking_targets = "music,".to_string();
+        ctrl.sound_form.ducking_intensity = "bad".to_string();
+        ctrl.sound_form.spatial_mode_index = 2; // enabled (true)
+        ctrl.sound_form.spatial_ref_distance = "bad".to_string();
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Live diagnostic errors: ducking_target_sidechain_disabled + invalid_ducking_config + self_sound_tail + invalid_spatial_config
+        ctrl.select_sound("tone");
+        ctrl.sound_form.tail = "tone".to_string();
+        ctrl.sound_form.ducking_enabled = true;
+        ctrl.sound_form.ducking_targets = "master".to_string(); // master has sidechain disabled
+        ctrl.sound_form.ducking_intensity = "-0.2".to_string();
+        ctrl.sound_form.spatial_mode_index = 3;
+        ctrl.sound_form.spatial_ref_distance = "50".to_string();
+        ctrl.sound_form.spatial_max_distance = "10".to_string(); // < ref_distance
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error);
+        for expected_code in [
+            "ducking_target_sidechain_disabled",
+            "invalid_ducking_config",
+            "self_sound_tail",
+            "invalid_spatial_config",
+        ] {
+            assert!(
+                ctrl.diagnostics
+                    .iter()
+                    .any(|d| d.code == expected_code && d.entity_id == "tone"),
+                "missing diagnostic {expected_code}: {:?}",
+                ctrl.diagnostics
+            );
+        }
+
+        // Unknown tail sound surfaces unknown_sound_reference.
+        ctrl.sound_form.tail = "missing_tail".to_string();
+        ctrl.save_sound();
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.code == "unknown_sound_reference" && d.entity_id == "tone")
+        );
+
+        // Live diagnostic warnings: ghost_ducking_risk, ducking_multi_target_intensity_quirk, shadowed_has_panner.
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "mute_sfx".to_string(),
+            bus_id: "sfx".to_string(),
+            gain: "0".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_override();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.select_sound("tone");
+        ctrl.sound_form.tail.clear();
+        ctrl.sound_form.has_panner = true;
+        ctrl.sound_form.ducking_enabled = true;
+        ctrl.sound_form.ducking_targets = "music, ambience".to_string();
+        ctrl.sound_form.ducking_intensity = "0.5".to_string();
+        ctrl.sound_form.spatial_mode_index = 2; // enabled (true) -> shadows hasPanner
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error);
+
+        for expected_warning in [
+            "ghost_ducking_risk",
+            "ducking_multi_target_intensity_quirk",
+            "shadowed_has_panner",
+        ] {
+            assert!(
+                ctrl.diagnostics.iter().any(|d| {
+                    d.severity == "warning" && d.code == expected_warning && d.entity_id == "tone"
+                }),
+                "missing warning {expected_warning}: {:?}",
+                ctrl.diagnostics
+            );
+        }
+
+        // Spatial disabled (false) + hasPanner = true must NOT emit shadowed_has_panner.
+        ctrl.sound_form.spatial_mode_index = 1; // disabled (false)
+        ctrl.save_sound();
+        assert!(
+            !ctrl
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "shadowed_has_panner")
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

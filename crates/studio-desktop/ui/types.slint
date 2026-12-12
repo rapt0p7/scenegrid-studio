@@ -16,6 +16,7 @@ export struct SoundRow {
     priority: string,
     is-loop: bool,
     source-path: string,
+    m3-summary: string,
 }
 
 export struct BankRow {
@@ -157,6 +158,17 @@ export global AppState {
     in-out property <string> sound-form-random-offset: "";
     in-out property <string> sound-form-voice-priority: "";
     in-out property <int> sound-form-voice-virt-index: 0;
+    in-out property <string> sound-form-tail: "";
+    in-out property <bool> sound-form-has-panner: false;
+    in-out property <bool> sound-form-ducking-enabled: false;
+    in-out property <string> sound-form-ducking-targets: "";
+    in-out property <string> sound-form-ducking-intensity: "";
+    in-out property <int> sound-form-spatial-mode-index: 0;
+    in-out property <int> sound-form-spatial-distance-model-index: 0;
+    in-out property <int> sound-form-spatial-panning-model-index: 0;
+    in-out property <string> sound-form-spatial-ref-distance: "";
+    in-out property <string> sound-form-spatial-max-distance: "";
+    in-out property <string> sound-form-spatial-rolloff-factor: "";
 
     // Bank editor form
     in-out property <string> bank-form-id: "core";
@@ -223,6 +235,8 @@ export global AppActions {
     callback bus-filter-type-changed(int);
 
     callback save-sound();
+    callback reset-sound-form();
+    callback sound-spatial-mode-changed(int);
     callback browse-wav-for-sound();
     callback remove-sound(string);
     callback select-sound(string);

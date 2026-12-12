@@ -121,6 +121,7 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             priority: s.manifest_priority.clone().into(),
             is_loop: s.is_loop,
             source_path: s.source_path.clone().into(),
+            m3_summary: controller::format_sound_m3_summary(s).into(),
         })
         .collect();
     state.set_sound_count(sound_rows.len() as i32);
@@ -309,6 +310,19 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_sound_form_random_offset(ctrl.sound_form.random_offset.clone().into());
     state.set_sound_form_voice_priority(ctrl.sound_form.voice_priority.clone().into());
     state.set_sound_form_voice_virt_index(ctrl.sound_form.voice_virt_index);
+    state.set_sound_form_tail(ctrl.sound_form.tail.clone().into());
+    state.set_sound_form_has_panner(ctrl.sound_form.has_panner);
+    state.set_sound_form_ducking_enabled(ctrl.sound_form.ducking_enabled);
+    state.set_sound_form_ducking_targets(ctrl.sound_form.ducking_targets.clone().into());
+    state.set_sound_form_ducking_intensity(ctrl.sound_form.ducking_intensity.clone().into());
+    state.set_sound_form_spatial_mode_index(ctrl.sound_form.spatial_mode_index);
+    state.set_sound_form_spatial_distance_model_index(ctrl.sound_form.spatial_distance_model_index);
+    state.set_sound_form_spatial_panning_model_index(ctrl.sound_form.spatial_panning_model_index);
+    state.set_sound_form_spatial_ref_distance(ctrl.sound_form.spatial_ref_distance.clone().into());
+    state.set_sound_form_spatial_max_distance(ctrl.sound_form.spatial_max_distance.clone().into());
+    state.set_sound_form_spatial_rolloff_factor(
+        ctrl.sound_form.spatial_rolloff_factor.clone().into(),
+    );
 
     state.set_bank_form_id(ctrl.bank_form.id.clone().into());
     state.set_bank_form_sounds(ctrl.bank_form.sounds.clone().into());
@@ -383,6 +397,19 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.sound_form.random_offset = state.get_sound_form_random_offset().into();
     ctrl.sound_form.voice_priority = state.get_sound_form_voice_priority().into();
     ctrl.sound_form.voice_virt_index = state.get_sound_form_voice_virt_index();
+    ctrl.sound_form.tail = state.get_sound_form_tail().into();
+    ctrl.sound_form.has_panner = state.get_sound_form_has_panner();
+    ctrl.sound_form.ducking_enabled = state.get_sound_form_ducking_enabled();
+    ctrl.sound_form.ducking_targets = state.get_sound_form_ducking_targets().into();
+    ctrl.sound_form.ducking_intensity = state.get_sound_form_ducking_intensity().into();
+    ctrl.sound_form.spatial_mode_index = state.get_sound_form_spatial_mode_index();
+    ctrl.sound_form.spatial_distance_model_index =
+        state.get_sound_form_spatial_distance_model_index();
+    ctrl.sound_form.spatial_panning_model_index =
+        state.get_sound_form_spatial_panning_model_index();
+    ctrl.sound_form.spatial_ref_distance = state.get_sound_form_spatial_ref_distance().into();
+    ctrl.sound_form.spatial_max_distance = state.get_sound_form_spatial_max_distance().into();
+    ctrl.sound_form.spatial_rolloff_factor = state.get_sound_form_spatial_rolloff_factor().into();
 
     ctrl.bank_form.id = state.get_bank_form_id().into();
     ctrl.bank_form.sounds = state.get_bank_form_sounds().into();
@@ -824,6 +851,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         ctrl,
         on_save_sound,
         |c: &mut DesktopController| c.save_sound()
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_reset_sound_form,
+        |c: &mut DesktopController| c.reset_sound_form()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_sound_spatial_mode_changed,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.set_sound_spatial_mode_index(idx);
+        }
     );
     {
         let ui_weak = ui.as_weak();
