@@ -1101,23 +1101,59 @@ export component MainWindow inherits Window {
 
                     // TAB 4: EVENTS
                     if AppState.active-tab == 4 : SectionCard {
-                        title: "Event Editor (Ordered Play / Stop Actions)";
+                        title: "Event Editor (Ordered Actions & Action Metadata)";
+
+                        if AppState.event-form-deferred-notice != "" : Rectangle {
+                            background: Theme.warn-soft;
+                            border-color: Theme.warn;
+                            border-width: 1px;
+                            border-radius: 6px;
+                            HorizontalLayout {
+                                padding: 8px;
+                                Text {
+                                    text: AppState.event-form-deferred-notice;
+                                    color: Theme.warn;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
 
                         HorizontalLayout {
                             spacing: 8px;
                             FieldLabel { text: "Event ID"; }
                             LineEdit {
-                                width: 140px;
+                                horizontal-stretch: 1;
                                 placeholder-text: "play_ping";
                                 text <=> AppState.event-form-id;
                             }
-                            FieldLabel { text: "Action"; width: 55px; }
+                            FieldLabel { text: "Action Type"; width: 80px; }
                             ComboBox {
-                                width: 90px;
-                                model: ["play", "stop"];
+                                width: 195px;
+                                model: [
+                                    "play",
+                                    "stop",
+                                    "pause",
+                                    "resume",
+                                    "set_mixer_state",
+                                    "add_mixer_modifier",
+                                    "remove_mixer_modifier",
+                                    "trigger_event",
+                                    "load_bank",
+                                    "unload_bank",
+                                    "cancel_pending",
+                                ];
                                 current-index <=> AppState.event-form-action-index;
+                                selected(_) => { AppActions.event-action-type-changed(self.current-index); }
                             }
-                            FieldLabel { text: "Target Sound"; width: 85px; }
+                        }
+
+                        if AppState.event-form-action-index == 0
+                            || AppState.event-form-action-index == 2
+                            || AppState.event-form-action-index == 3 : HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Target Sound ID"; }
                             LineEdit {
                                 horizontal-stretch: 1;
                                 placeholder-text: "ping";
@@ -1125,17 +1161,174 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        HorizontalLayout {
-                            spacing: 10px;
-                            CheckBox {
-                                text: "Stop allowTail";
-                                checked <=> AppState.event-form-allow-tail;
+                        if AppState.event-form-action-index == 1 : VerticalLayout {
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                FieldLabel { text: "Target Sound ID"; }
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    placeholder-text: "ping";
+                                    text <=> AppState.event-form-target;
+                                }
                             }
-                            FieldLabel { text: "Fade-out ms (opt)"; width: 110px; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                FieldLabel { text: "Stop Options"; }
+                                CheckBox {
+                                    text: "Allow Tail";
+                                    checked <=> AppState.event-form-allow-tail;
+                                }
+                                FieldLabel { text: "Fade Out (ms, opt)"; width: 120px; }
+                                LineEdit {
+                                    width: 110px;
+                                    placeholder-text: "250";
+                                    text <=> AppState.event-form-fade-out;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+
+                        if AppState.event-form-action-index == 4 : HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Snapshot Name"; }
                             LineEdit {
-                                width: 100px;
-                                placeholder-text: "250";
-                                text <=> AppState.event-form-fade-out;
+                                horizontal-stretch: 1;
+                                placeholder-text: "underwater";
+                                text <=> AppState.event-form-snapshot-name;
+                            }
+                        }
+
+                        if AppState.event-form-action-index == 5 : VerticalLayout {
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                FieldLabel { text: "Snapshot Name"; }
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    placeholder-text: "underwater";
+                                    text <=> AppState.event-form-snapshot-name;
+                                }
+                                FieldLabel { text: "Modifier ID"; width: 75px; }
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    placeholder-text: "water_layer";
+                                    text <=> AppState.event-form-modifier-id;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                FieldLabel { text: "Priority (opt)"; }
+                                LineEdit {
+                                    width: 160px;
+                                    placeholder-text: "default 100";
+                                    text <=> AppState.event-form-priority;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+
+                        if AppState.event-form-action-index == 6 : HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Modifier ID"; }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                placeholder-text: "water_layer";
+                                text <=> AppState.event-form-modifier-id;
+                            }
+                        }
+
+                        if AppState.event-form-action-index == 7 : HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Target Event ID"; }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                placeholder-text: "other_event";
+                                text <=> AppState.event-form-target;
+                            }
+                        }
+
+                        if AppState.event-form-action-index == 8 || AppState.event-form-action-index == 9 : HorizontalLayout {
+                            spacing: 8px;
+                            FieldLabel { text: "Target Bank ID"; }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                placeholder-text: "core";
+                                text <=> AppState.event-form-target;
+                            }
+                        }
+
+                        if AppState.event-form-action-index == 10 : VerticalLayout {
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                FieldLabel { text: "Target Tags"; }
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    placeholder-text: "comma-separated (e.g., intro, dialogue)";
+                                    text <=> AppState.event-form-target-tags;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                FieldLabel { text: "Stop Active Voices"; }
+                                ComboBox {
+                                    width: 160px;
+                                    model: ["default (unset)", "true", "false"];
+                                    current-index <=> AppState.event-form-stop-active-voices-index;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+
+                        Rectangle {
+                            background: Theme.surface;
+                            border-color: Theme.surface-border;
+                            border-width: 1px;
+                            border-radius: 6px;
+                            VerticalLayout {
+                                padding: 8px;
+                                spacing: 6px;
+                                Text {
+                                    text: "Action Metadata (optional)";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    FieldLabel { text: "Delay (ms, opt)"; }
+                                    LineEdit {
+                                        width: 110px;
+                                        placeholder-text: "0";
+                                        text <=> AppState.event-form-delay;
+                                    }
+                                    FieldLabel { text: "Probability (0..1, opt)"; width: 135px; }
+                                    LineEdit {
+                                        width: 110px;
+                                        placeholder-text: "1.0";
+                                        text <=> AppState.event-form-probability;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    FieldLabel { text: "Tags (opt)"; }
+                                    LineEdit {
+                                        horizontal-stretch: 1;
+                                        placeholder-text: "comma-separated (e.g., ui, combat)";
+                                        text <=> AppState.event-form-tags;
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle { horizontal-stretch: 1; }
+                            Button {
+                                text: "Clear Form";
+                                clicked => { AppActions.reset-event-form(); }
                             }
                             Button {
                                 text: AppState.event-form-selected-action-index >= 0
@@ -1164,7 +1357,7 @@ export component MainWindow inherits Window {
                                     font-weight: 700;
                                 }
                                 if AppState.active-event-actions.length == 0 : Text {
-                                    text: "This event has no actions. Use Add Action above to append a play or stop action.";
+                                    text: "This event has no actions. Use Add Action above to append an action.";
                                     color: Theme.text-secondary;
                                     font-size: 11px;
                                     wrap: word-wrap;

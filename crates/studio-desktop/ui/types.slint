@@ -195,10 +195,19 @@ export global AppState {
     in property <string> active-event-id: "";
     in property <[EventActionRow]> active-event-actions: [];
     in property <int> event-form-selected-action-index: -1;
+    in property <string> event-form-deferred-notice: "";
     in-out property <int> event-form-action-index: 0;
     in-out property <string> event-form-target: "";
     in-out property <bool> event-form-allow-tail: false;
     in-out property <string> event-form-fade-out: "";
+    in-out property <string> event-form-snapshot-name: "";
+    in-out property <string> event-form-modifier-id: "";
+    in-out property <string> event-form-priority: "";
+    in-out property <string> event-form-target-tags: "";
+    in-out property <int> event-form-stop-active-voices-index: 0;
+    in-out property <string> event-form-delay: "";
+    in-out property <string> event-form-probability: "";
+    in-out property <string> event-form-tags: "";
 
     // Asset reference form
     in-out property <string> asset-form-stem: "";
@@ -257,6 +266,8 @@ export global AppActions {
 
     callback save-event-action();
     callback add-event-action();
+    callback reset-event-form();
+    callback event-action-type-changed(int);
     callback select-event-action(int);
     callback remove-event-action(int);
     callback move-event-action-up(int);

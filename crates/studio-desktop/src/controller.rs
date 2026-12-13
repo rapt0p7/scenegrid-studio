@@ -68,6 +68,22 @@ const SPATIAL_PAN_DEFAULT_INDEX: i32 = 0;
 const SPATIAL_PAN_HRTF_INDEX: i32 = 1;
 const SPATIAL_PAN_EQUALPOWER_INDEX: i32 = 2;
 
+const EVENT_ACTION_PLAY_INDEX: i32 = 0;
+const EVENT_ACTION_STOP_INDEX: i32 = 1;
+const EVENT_ACTION_PAUSE_INDEX: i32 = 2;
+const EVENT_ACTION_RESUME_INDEX: i32 = 3;
+const EVENT_ACTION_SET_MIXER_STATE_INDEX: i32 = 4;
+const EVENT_ACTION_ADD_MIXER_MODIFIER_INDEX: i32 = 5;
+const EVENT_ACTION_REMOVE_MIXER_MODIFIER_INDEX: i32 = 6;
+const EVENT_ACTION_TRIGGER_EVENT_INDEX: i32 = 7;
+const EVENT_ACTION_LOAD_BANK_INDEX: i32 = 8;
+const EVENT_ACTION_UNLOAD_BANK_INDEX: i32 = 9;
+const EVENT_ACTION_CANCEL_PENDING_INDEX: i32 = 10;
+
+const CANCEL_STOP_ACTIVE_UNSET_INDEX: i32 = 0;
+const CANCEL_STOP_ACTIVE_TRUE_INDEX: i32 = 1;
+const CANCEL_STOP_ACTIVE_FALSE_INDEX: i32 = 2;
+
 const fn biquad_type_from_index(index: i32) -> Option<BiquadFilterType> {
     match index {
         1 => Some(BiquadFilterType::Lowpass),
@@ -225,8 +241,61 @@ pub fn format_event_action_summary(action: &EventActionView) -> String {
     }
 }
 
-fn is_basic_event_action_type(action_type: &str) -> bool {
-    matches!(action_type, "play" | "stop")
+fn event_action_type_from_index(index: i32) -> Result<&'static str, String> {
+    match index {
+        EVENT_ACTION_PLAY_INDEX => Ok("play"),
+        EVENT_ACTION_STOP_INDEX => Ok("stop"),
+        EVENT_ACTION_PAUSE_INDEX => Ok("pause"),
+        EVENT_ACTION_RESUME_INDEX => Ok("resume"),
+        EVENT_ACTION_SET_MIXER_STATE_INDEX => Ok("set_mixer_state"),
+        EVENT_ACTION_ADD_MIXER_MODIFIER_INDEX => Ok("add_mixer_modifier"),
+        EVENT_ACTION_REMOVE_MIXER_MODIFIER_INDEX => Ok("remove_mixer_modifier"),
+        EVENT_ACTION_TRIGGER_EVENT_INDEX => Ok("trigger_event"),
+        EVENT_ACTION_LOAD_BANK_INDEX => Ok("load_bank"),
+        EVENT_ACTION_UNLOAD_BANK_INDEX => Ok("unload_bank"),
+        EVENT_ACTION_CANCEL_PENDING_INDEX => Ok("cancel_pending"),
+        other => Err(format!("Invalid event action type index {other}.")),
+    }
+}
+
+fn index_from_event_action_type(action_type: &str) -> Option<i32> {
+    match action_type {
+        "play" => Some(EVENT_ACTION_PLAY_INDEX),
+        "stop" => Some(EVENT_ACTION_STOP_INDEX),
+        "pause" => Some(EVENT_ACTION_PAUSE_INDEX),
+        "resume" => Some(EVENT_ACTION_RESUME_INDEX),
+        "set_mixer_state" => Some(EVENT_ACTION_SET_MIXER_STATE_INDEX),
+        "add_mixer_modifier" => Some(EVENT_ACTION_ADD_MIXER_MODIFIER_INDEX),
+        "remove_mixer_modifier" => Some(EVENT_ACTION_REMOVE_MIXER_MODIFIER_INDEX),
+        "trigger_event" => Some(EVENT_ACTION_TRIGGER_EVENT_INDEX),
+        "load_bank" => Some(EVENT_ACTION_LOAD_BANK_INDEX),
+        "unload_bank" => Some(EVENT_ACTION_UNLOAD_BANK_INDEX),
+        "cancel_pending" => Some(EVENT_ACTION_CANCEL_PENDING_INDEX),
+        _ => None,
+    }
+}
+
+fn is_supported_event_action_type(action_type: &str) -> bool {
+    index_from_event_action_type(action_type).is_some()
+}
+
+const fn index_from_stop_active_voices(value: Option<bool>) -> i32 {
+    match value {
+        None => CANCEL_STOP_ACTIVE_UNSET_INDEX,
+        Some(true) => CANCEL_STOP_ACTIVE_TRUE_INDEX,
+        Some(false) => CANCEL_STOP_ACTIVE_FALSE_INDEX,
+    }
+}
+
+fn stop_active_voices_from_index(index: i32) -> Result<Option<bool>, String> {
+    match index {
+        CANCEL_STOP_ACTIVE_UNSET_INDEX => Ok(None),
+        CANCEL_STOP_ACTIVE_TRUE_INDEX => Ok(Some(true)),
+        CANCEL_STOP_ACTIVE_FALSE_INDEX => Ok(Some(false)),
+        other => Err(format!(
+            "Invalid cancel_pending stopActiveVoices index {other}."
+        )),
+    }
 }
 
 fn event_action_display_target(action: &EventActionView) -> String {
@@ -528,6 +597,14 @@ pub struct EventFormState {
     pub target: String,
     pub allow_tail: bool,
     pub fade_out: String,
+    pub snapshot_name: String,
+    pub modifier_id: String,
+    pub priority: String,
+    pub target_tags: String,
+    pub stop_active_voices_index: i32,
+    pub delay: String,
+    pub probability: String,
+    pub tags: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -608,10 +685,7 @@ impl DesktopController {
                 sounds: String::new(),
             },
             snapshot_form: default_snapshot_form(),
-            event_form: EventFormState {
-                fade_out: String::new(),
-                ..EventFormState::default()
-            },
+            event_form: EventFormState::default(),
             asset_form: AssetFormState::default(),
             status_banner: "New Milestone 1 project initialized.".to_string(),
             status_is_error: false,
@@ -1058,7 +1132,7 @@ impl DesktopController {
         self.reset_bus_form();
         self.reset_sound_form();
         self.reset_snapshot_form();
-        self.event_form = EventFormState::default();
+        self.reset_event_form();
         self.has_unsaved_changes = false;
         self.pending_unsaved_action = None;
         self.refresh_snapshot("Created new Milestone 1 project.", false);
@@ -2070,6 +2144,73 @@ impl DesktopController {
         }
     }
 
+    pub fn reset_event_form(&mut self) {
+        self.event_form = EventFormState::default();
+    }
+
+    fn clear_event_action_draft(&mut self) {
+        self.event_form.selected_action_index = None;
+        self.event_form.action_index = EVENT_ACTION_PLAY_INDEX;
+        self.event_form.target.clear();
+        self.event_form.allow_tail = false;
+        self.event_form.fade_out.clear();
+        self.event_form.snapshot_name.clear();
+        self.event_form.modifier_id.clear();
+        self.event_form.priority.clear();
+        self.event_form.target_tags.clear();
+        self.event_form.stop_active_voices_index = CANCEL_STOP_ACTIVE_UNSET_INDEX;
+        self.event_form.delay.clear();
+        self.event_form.probability.clear();
+        self.event_form.tags.clear();
+    }
+
+    pub fn set_event_action_type_index(&mut self, index: i32) {
+        self.event_form.action_index =
+            if (EVENT_ACTION_PLAY_INDEX..=EVENT_ACTION_CANCEL_PENDING_INDEX).contains(&index) {
+                index
+            } else {
+                EVENT_ACTION_PLAY_INDEX
+            };
+    }
+
+    fn selected_event_action_view(&self) -> Option<&EventActionView> {
+        let active_id = self.active_event_id()?;
+        let idx = self.event_form.selected_action_index?;
+        if !self.event_form.selected_event_id.is_empty()
+            && self.event_form.selected_event_id != active_id
+        {
+            return None;
+        }
+        self.snapshot
+            .events
+            .iter()
+            .find(|evt| evt.id == active_id)
+            .and_then(|evt| evt.actions.get(idx))
+    }
+
+    pub fn selected_deferred_event_action_notice(&self) -> String {
+        let Some(action) = self.selected_event_action_view() else {
+            return String::new();
+        };
+        if is_supported_event_action_type(&action.action_type) {
+            return String::new();
+        }
+        let milestone = if action.action_type == "set_rtpc" {
+            "M5 (RTPC)"
+        } else {
+            "M6 (Music)"
+        };
+        let target_note = if action.target.is_empty() {
+            String::new()
+        } else {
+            format!(" targeting '{}'", action.target)
+        };
+        format!(
+            "Read-only deferred {milestone} action '{}'{} — cannot be overwritten here; existing action is preserved unchanged unless removed or reordered.",
+            action.action_type, target_note
+        )
+    }
+
     pub fn active_event_id(&self) -> Option<&str> {
         let trimmed = self.event_form.id.trim();
         if !trimmed.is_empty() && self.snapshot.events.iter().any(|evt| evt.id == trimmed) {
@@ -2083,46 +2224,110 @@ impl DesktopController {
     }
 
     fn parse_event_action_input(&self) -> Result<EventActionInput, String> {
-        let (action_type, allow_tail, fade_out) = if self.event_form.action_index == 1 {
-            (
-                "stop".to_string(),
-                self.event_form.allow_tail,
-                parse_optional_f64(&self.event_form.fade_out, "Fade-out ms")?,
-            )
-        } else {
-            ("play".to_string(), false, None)
+        let action_type = event_action_type_from_index(self.event_form.action_index)?;
+        let delay = parse_optional_f64(&self.event_form.delay, "Action delay (ms)")?;
+        let probability = parse_optional_f64(&self.event_form.probability, "Action probability")?;
+        let tags =
+            parse_comma_separated_list(&self.event_form.tags, "Action tags", "'ui' or 'ui, sfx'")?;
+
+        let mut input = EventActionInput {
+            event_id: self.event_form.id.clone(),
+            action_type: action_type.to_string(),
+            delay,
+            probability,
+            tags,
+            ..EventActionInput::default()
         };
 
-        Ok(EventActionInput {
-            event_id: self.event_form.id.clone(),
-            action_type,
-            target: self.event_form.target.clone(),
-            allow_tail,
-            fade_out,
-            ..EventActionInput::default()
-        })
+        match action_type {
+            "play" | "pause" | "resume" | "trigger_event" | "load_bank" | "unload_bank" => {
+                input.target = self.event_form.target.clone();
+            }
+            "stop" => {
+                input.target = self.event_form.target.clone();
+                input.allow_tail = self.event_form.allow_tail;
+                input.fade_out = parse_optional_f64(&self.event_form.fade_out, "Fade-out ms")?;
+            }
+            "set_mixer_state" => {
+                input.snapshot_name = Some(self.event_form.snapshot_name.clone());
+            }
+            "add_mixer_modifier" => {
+                input.snapshot_name = Some(self.event_form.snapshot_name.clone());
+                input.modifier_id = Some(self.event_form.modifier_id.clone());
+                input.priority =
+                    parse_optional_f64(&self.event_form.priority, "Modifier priority")?;
+            }
+            "remove_mixer_modifier" => {
+                input.modifier_id = Some(self.event_form.modifier_id.clone());
+            }
+            "cancel_pending" => {
+                input.target_tags = parse_comma_separated_list(
+                    &self.event_form.target_tags,
+                    "Target tags",
+                    "'intro' or 'intro, dialogue'",
+                )?;
+                input.stop_active_voices =
+                    stop_active_voices_from_index(self.event_form.stop_active_voices_index)?;
+            }
+            _ => unreachable!("event_action_type_from_index only returns the 11 supported types"),
+        }
+
+        Ok(input)
     }
 
     fn load_event_action_into_form(&mut self, event_id: &str, idx: usize) -> bool {
-        let Some(evt) = self.snapshot.events.iter().find(|e| e.id == event_id) else {
+        let Some(act) = self
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == event_id)
+            .and_then(|e| e.actions.get(idx))
+            .cloned()
+        else {
             return false;
         };
-        let Some(act) = evt.actions.get(idx) else {
-            return false;
-        };
-        self.event_form.id = evt.id.clone();
-        self.event_form.selected_event_id = evt.id.clone();
+
+        self.event_form.id = event_id.to_string();
+        self.event_form.selected_event_id = event_id.to_string();
+        self.clear_event_action_draft();
         self.event_form.selected_action_index = Some(idx);
-        if is_basic_event_action_type(&act.action_type) {
-            self.event_form.action_index = i32::from(act.action_type == "stop");
-            self.event_form.target = act.target.clone();
-            self.event_form.allow_tail = act.allow_tail.unwrap_or(false);
-            self.event_form.fade_out = format_opt_f64(act.fade_out);
+
+        self.event_form.delay = format_opt_f64(act.delay);
+        self.event_form.probability = format_opt_f64(act.probability);
+        self.event_form.tags = act.tags.join(", ");
+
+        if let Some(action_idx) = index_from_event_action_type(&act.action_type) {
+            self.event_form.action_index = action_idx;
+            match act.action_type.as_str() {
+                "play" | "pause" | "resume" | "trigger_event" | "load_bank" | "unload_bank" => {
+                    self.event_form.target = act.target;
+                }
+                "stop" => {
+                    self.event_form.target = act.target;
+                    self.event_form.allow_tail = act.allow_tail.unwrap_or(false);
+                    self.event_form.fade_out = format_opt_f64(act.fade_out);
+                }
+                "set_mixer_state" => {
+                    self.event_form.snapshot_name = act.snapshot_name.unwrap_or_default();
+                }
+                "add_mixer_modifier" => {
+                    self.event_form.snapshot_name = act.snapshot_name.unwrap_or_default();
+                    self.event_form.modifier_id = act.modifier_id.unwrap_or_default();
+                    self.event_form.priority = format_opt_f64(act.priority);
+                }
+                "remove_mixer_modifier" => {
+                    self.event_form.modifier_id = act.modifier_id.unwrap_or_default();
+                }
+                "cancel_pending" => {
+                    self.event_form.target_tags = act.target_tags.join(", ");
+                    self.event_form.stop_active_voices_index =
+                        index_from_stop_active_voices(act.stop_active_voices);
+                }
+                _ => {}
+            }
         } else {
-            self.event_form.action_index = 0;
-            self.event_form.target = event_action_display_target(act);
-            self.event_form.allow_tail = false;
-            self.event_form.fade_out.clear();
+            self.event_form.action_index = EVENT_ACTION_PLAY_INDEX;
+            self.event_form.target = event_action_display_target(&act);
         }
         true
     }
@@ -2133,38 +2338,29 @@ impl DesktopController {
         if let Some(idx) = self.event_form.selected_action_index
             && self.event_form.selected_event_id == trimmed_id
         {
-            let preserved_meta = if let Some(existing) = self
+            if let Some(existing) = self
                 .snapshot
                 .events
                 .iter()
                 .find(|e| e.id == trimmed_id)
                 .and_then(|e| e.actions.get(idx))
+                && !is_supported_event_action_type(&existing.action_type)
             {
-                if !is_basic_event_action_type(&existing.action_type) {
-                    self.set_error_banner(format!(
-                        "Action #{} in event '{trimmed_id}' is '{}', which cannot be edited in the M1/M2 play/stop form yet; existing action was preserved unchanged.",
-                        idx + 1,
-                        existing.action_type
-                    ));
-                    return;
-                }
-                Some((existing.delay, existing.probability, existing.tags.clone()))
-            } else {
-                None
-            };
+                self.set_error_banner(format!(
+                    "Action #{} in event '{trimmed_id}' is deferred '{}', which is read-only; existing action was preserved unchanged.",
+                    idx + 1,
+                    existing.action_type
+                ));
+                return;
+            }
 
-            let mut input = match self.parse_event_action_input() {
+            let input = match self.parse_event_action_input() {
                 Ok(v) => v,
                 Err(msg) => {
                     self.set_error_banner(msg);
                     return;
                 }
             };
-            if let Some((delay, probability, tags)) = preserved_meta {
-                input.delay = delay;
-                input.probability = probability;
-                input.tags = tags;
-            }
 
             match self.core.update_event_action_at(idx, input) {
                 Ok(()) => {
@@ -2179,35 +2375,26 @@ impl DesktopController {
             return;
         }
 
-        let preserved_meta = if let Some(evt) =
-            self.snapshot.events.iter().find(|e| e.id == trimmed_id)
+        if let Some(evt) = self.snapshot.events.iter().find(|e| e.id == trimmed_id)
             && evt.actions.len() == 1
         {
             let existing = &evt.actions[0];
-            if !is_basic_event_action_type(&existing.action_type) {
+            if !is_supported_event_action_type(&existing.action_type) {
                 self.set_error_banner(format!(
-                    "Event '{trimmed_id}' contains a '{}' action, which cannot be overwritten from the M1/M2 play/stop form yet; existing action was preserved unchanged.",
+                    "Event '{trimmed_id}' contains deferred '{}' action, which is read-only and cannot be overwritten; existing action was preserved unchanged.",
                     existing.action_type
                 ));
                 return;
             }
-            Some((existing.delay, existing.probability, existing.tags.clone()))
-        } else {
-            None
-        };
+        }
 
-        let mut input = match self.parse_event_action_input() {
+        let input = match self.parse_event_action_input() {
             Ok(v) => v,
             Err(msg) => {
                 self.set_error_banner(msg);
                 return;
             }
         };
-        if let Some((delay, probability, tags)) = preserved_meta {
-            input.delay = delay;
-            input.probability = probability;
-            input.tags = tags;
-        }
 
         match self.core.upsert_event_action(input) {
             Ok(()) => {
@@ -2248,16 +2435,13 @@ impl DesktopController {
     pub fn select_event(&mut self, id: &str) {
         if let Some(evt) = self.snapshot.events.iter().find(|e| e.id == id) {
             let evt_id = evt.id.clone();
+            let has_actions = !evt.actions.is_empty();
             self.event_form.id = evt_id.clone();
             self.event_form.selected_event_id = evt_id.clone();
-            if !evt.actions.is_empty() {
+            if has_actions {
                 let _ = self.load_event_action_into_form(&evt_id, 0);
             } else {
-                self.event_form.selected_action_index = None;
-                self.event_form.action_index = 0;
-                self.event_form.target.clear();
-                self.event_form.allow_tail = false;
-                self.event_form.fade_out.clear();
+                self.clear_event_action_draft();
             }
         }
     }
@@ -2280,16 +2464,15 @@ impl DesktopController {
                 .iter()
                 .find(|e| e.id == event_id)
                 .and_then(|e| e.actions.get(idx))
-                .map(|a| a.action_type.as_str())
-                .unwrap_or("");
-            if is_basic_event_action_type(action_type) {
+                .map_or_default(|a| a.action_type.as_str());
+            if is_supported_event_action_type(action_type) {
                 self.set_status_info(format!(
-                    "Selected action #{} in event '{event_id}' for editing.",
+                    "Selected action #{} ({action_type}) in event '{event_id}' for editing.",
                     idx + 1
                 ));
             } else {
                 self.set_status_info(format!(
-                    "Selected {action_type} action #{} in event '{event_id}' (read-only in M1/M2 form; full M3 event controls arrive in M3.5b).",
+                    "Selected deferred {action_type} action #{} in event '{event_id}' (read-only).",
                     idx + 1
                 ));
             }
@@ -2330,7 +2513,7 @@ impl DesktopController {
                     let next_idx = idx.min(remaining_len - 1);
                     let _ = self.load_event_action_into_form(&event_id, next_idx);
                 } else {
-                    self.event_form.selected_action_index = None;
+                    self.clear_event_action_draft();
                 }
             }
             Err(err) => self.handle_operation_error(err),
@@ -2382,11 +2565,17 @@ impl DesktopController {
     pub fn remove_event(&mut self, id: &str) {
         match self.core.remove_event(id) {
             Ok(_) => {
-                if self.event_form.selected_event_id == id.trim() {
-                    self.event_form.selected_event_id.clear();
-                    self.event_form.selected_action_index = None;
-                }
+                let removed_id = id.trim();
+                let should_reselect = self.event_form.selected_event_id == removed_id
+                    || self.event_form.id.trim() == removed_id;
                 self.finish_mutation(format!("Removed event '{id}'."));
+                if should_reselect {
+                    if let Some(first_evt) = self.snapshot.events.first().map(|e| e.id.clone()) {
+                        self.select_event(&first_evt);
+                    } else {
+                        self.reset_event_form();
+                    }
+                }
             }
             Err(err) => self.handle_operation_error(err),
         }
@@ -2771,6 +2960,8 @@ impl DesktopController {
         }
         if let Some(first_evt) = self.snapshot.events.first().map(|e| e.id.clone()) {
             self.select_event(&first_evt);
+        } else {
+            self.reset_event_form();
         }
         if let Some(first_asset) = self.snapshot.assets.first().map(|a| a.stem.clone()) {
             self.select_asset(&first_asset);
@@ -2846,23 +3037,37 @@ fn optional_trimmed(raw: &str) -> Option<String> {
     }
 }
 
-fn parse_ducking_targets(raw: &str) -> Result<Option<DuckingTarget>, String> {
+fn parse_comma_separated_list(
+    raw: &str,
+    label: &str,
+    example: &str,
+) -> Result<Vec<String>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
-    let mut buses = Vec::new();
+    let mut items = Vec::new();
     for segment in trimmed.split(',') {
         let token = segment.trim();
         if token.is_empty() {
-            return Err(
-                "Ducking Target Bus(es) contains an empty entry; use comma-separated bus IDs (e.g., 'music' or 'music, ambience')."
-                    .to_string(),
-            );
+            return Err(format!(
+                "{label} contains an empty entry; use comma-separated values (e.g., {example})."
+            ));
         }
-        buses.push(token.to_string());
+        items.push(token.to_string());
     }
-    if buses.len() == 1 {
+    Ok(items)
+}
+
+fn parse_ducking_targets(raw: &str) -> Result<Option<DuckingTarget>, String> {
+    let mut buses = parse_comma_separated_list(
+        raw,
+        "Ducking Target Bus(es)",
+        "'music' or 'music, ambience'",
+    )?;
+    if buses.is_empty() {
+        Ok(None)
+    } else if buses.len() == 1 {
         Ok(Some(DuckingTarget::Single(buses.remove(0))))
     } else {
         Ok(Some(DuckingTarget::Multiple(buses)))
@@ -7706,7 +7911,193 @@ mod tests {
     }
 
     #[test]
-    fn desktop_controller_preserves_metadata_and_guards_m3_event_actions() {
+    fn desktop_controller_preserves_metadata_and_guards_deferred_m5_m6_event_actions() {
+        let root = temp_dir("deferred-event-guard");
+        let proj_path = root.join("deferred_events.studio.json");
+        let project_json = r#"{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "project_name": "deferred-event-guard"
+  },
+  "export_settings": {
+    "packaging_mode": "combined_json",
+    "asset_base_url": "assets",
+    "emit_bank_id": false,
+    "emit_cli_handoff": false
+  },
+  "buses": {
+    "master": { "gain": 1.0 }
+  },
+  "sounds": {
+    "click": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "click",
+      "manifest_priority": "low"
+    }
+  },
+  "banks": {
+    "core": { "sounds": ["click"] }
+  },
+  "snapshots": {
+    "quiet": { "buses": { "master": { "gain": 0.5 } } }
+  },
+  "events": {
+    "mixed_evt": {
+      "actions": [
+        {
+          "type": "play",
+          "target": "click",
+          "delay": 50.0,
+          "probability": 0.75,
+          "tags": ["ui", "sfx"]
+        },
+        {
+          "type": "set_rtpc",
+          "param": "health",
+          "value": 80,
+          "delay": 15.0
+        },
+        {
+          "type": "start_loop",
+          "target": "bgm_loop",
+          "startRegion": "intro"
+        },
+        {
+          "type": "stop_loop",
+          "target": "bgm_loop"
+        },
+        {
+          "type": "music_transition",
+          "target": "bgm_loop",
+          "targetRegion": "combat"
+        },
+        {
+          "type": "play_stinger",
+          "target": "sting"
+        }
+      ]
+    },
+    "single_deferred": {
+      "actions": [
+        {
+          "type": "start_loop",
+          "target": "bgm_loop",
+          "startRegion": "intro"
+        }
+      ]
+    }
+  },
+  "assets": {
+    "click": {
+      "stem": "click",
+      "duration_sec": 0.5,
+      "channels": 1,
+      "sample_rate": 48000
+    }
+  }
+}"#;
+        fs::write(&proj_path, project_json).unwrap();
+
+        let mut ctrl = DesktopController::new();
+        assert!(ctrl.request_open_project(Some(proj_path.to_string_lossy().into_owned())));
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Summary formatting for metadata + deferred actions succeeds cleanly.
+        let mixed_view = ctrl
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == "mixed_evt")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            format_event_action_summary(&mixed_view.actions[0]),
+            "play(click) [delay=50ms, p=0.75, tags=[ui, sfx]]"
+        );
+        assert_eq!(
+            format_event_action_summary(&mixed_view.actions[1]),
+            "set_rtpc(health) (deferred) [delay=15ms]"
+        );
+        assert_eq!(
+            format_event_action_summary(&mixed_view.actions[2]),
+            "start_loop(bgm_loop) (deferred)"
+        );
+
+        // Selecting deferred M5/M6 actions shows a read-only notice without panicking or dirtying.
+        ctrl.select_event("mixed_evt");
+        for (idx, expected_target, expected_type) in [
+            (1, "health", "set_rtpc"),
+            (2, "bgm_loop", "start_loop"),
+            (3, "bgm_loop", "stop_loop"),
+            (4, "bgm_loop", "music_transition"),
+            (5, "sting", "play_stinger"),
+        ] {
+            ctrl.select_event_action(idx);
+            assert!(!ctrl.status_is_error);
+            assert!(!ctrl.has_unsaved_changes);
+            assert_eq!(ctrl.event_form.target, expected_target);
+            let notice = ctrl.selected_deferred_event_action_notice();
+            assert!(
+                notice.contains(expected_type),
+                "expected deferred notice for {expected_type}, got: {notice}"
+            );
+
+            // Attempting to save over a deferred action refuses cleanly with zero mutation.
+            let before_events = ctrl.snapshot.events.clone();
+            ctrl.save_event_action();
+            assert!(ctrl.status_is_error);
+            assert!(!ctrl.has_unsaved_changes);
+            assert_eq!(ctrl.snapshot.events, before_events);
+        }
+
+        // Attempting unindexed save over a single-action deferred event also refuses with zero mutation.
+        let before_events = ctrl.snapshot.events.clone();
+        ctrl.event_form.id = "single_deferred".to_string();
+        ctrl.event_form.selected_action_index = None;
+        ctrl.event_form.action_index = EVENT_ACTION_PLAY_INDEX;
+        ctrl.event_form.target = "click".to_string();
+        ctrl.save_event_action();
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.snapshot.events, before_events);
+
+        // Editing play/stop action #0 in mixed_evt preserves or updates delay, probability, and tags.
+        ctrl.select_event("mixed_evt");
+        ctrl.select_event_action(0);
+        assert!(ctrl.selected_deferred_event_action_notice().is_empty());
+        ctrl.event_form.action_index = EVENT_ACTION_STOP_INDEX;
+        ctrl.event_form.allow_tail = true;
+        ctrl.event_form.fade_out = "120".to_string();
+        ctrl.save_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert!(ctrl.has_unsaved_changes);
+
+        let updated_evt = ctrl
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == "mixed_evt")
+            .unwrap();
+        assert_eq!(updated_evt.actions.len(), 6);
+        assert_eq!(updated_evt.actions[0].action_type, "stop");
+        assert_eq!(updated_evt.actions[0].allow_tail, Some(true));
+        assert_eq!(updated_evt.actions[0].fade_out, Some(120.0));
+        assert_eq!(updated_evt.actions[0].delay, Some(50.0));
+        assert_eq!(updated_evt.actions[0].probability, Some(0.75));
+        assert_eq!(
+            updated_evt.actions[0].tags,
+            vec!["ui".to_string(), "sfx".to_string()]
+        );
+        assert_eq!(updated_evt.actions[1].action_type, "set_rtpc");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_event_m3_select_populate_and_reset_all_11_actions() {
         let mut ctrl = DesktopController::new();
         ctrl.core
             .add_bus("master", studio_core::scenegrid::model::BusConfig::new(1.0))
@@ -7730,106 +8121,781 @@ mod tests {
             .unwrap();
         ctrl.core
             .add_snapshot(
-                "quiet",
+                "underwater",
                 studio_core::scenegrid::model::SnapshotConfig::default(),
+            )
+            .unwrap();
+        ctrl.core
+            .add_event(
+                "follow_up",
+                studio_core::scenegrid::model::EventConfig::default(),
             )
             .unwrap();
 
         let mut evt = studio_core::scenegrid::model::EventConfig::default();
         evt.actions.push(
             studio_core::operations::EventAction::play("click")
-                .with_delay(50.0)
-                .with_probability(0.75)
-                .with_tags(vec!["ui".to_string(), "sfx".to_string()]),
+                .with_delay(10.0)
+                .with_probability(0.9)
+                .with_tags(vec!["ui".to_string()]),
         );
+        evt.actions.push(studio_core::operations::EventAction::stop(
+            "click",
+            Some(studio_core::operations::StopOptions {
+                allow_tail: Some(true),
+                fade_out: Some(250.0),
+            }),
+        ));
         evt.actions
-            .push(studio_core::operations::EventAction::set_mixer_state("quiet").with_delay(10.0));
+            .push(studio_core::operations::EventAction::pause("click"));
+        evt.actions
+            .push(studio_core::operations::EventAction::resume("click"));
+        evt.actions
+            .push(studio_core::operations::EventAction::set_mixer_state(
+                "underwater",
+            ));
+        evt.actions
+            .push(studio_core::operations::EventAction::add_mixer_modifier(
+                "underwater",
+                "water_mod",
+                Some(200.0),
+            ));
+        evt.actions
+            .push(studio_core::operations::EventAction::add_mixer_modifier(
+                "underwater",
+                "water_default",
+                None,
+            ));
+        evt.actions
+            .push(studio_core::operations::EventAction::remove_mixer_modifier(
+                "water_mod",
+            ));
+        evt.actions
+            .push(studio_core::operations::EventAction::trigger_event(
+                "follow_up",
+            ));
+        evt.actions
+            .push(studio_core::operations::EventAction::load_bank("core"));
+        evt.actions
+            .push(studio_core::operations::EventAction::unload_bank("core"));
         evt.actions
             .push(studio_core::operations::EventAction::cancel_pending(
-                vec!["ui".to_string()],
-                Some(false),
+                vec!["intro".to_string(), "vo".to_string()],
+                None,
             ));
-        ctrl.core.add_event("mixed_evt", evt).unwrap();
+        evt.actions
+            .push(studio_core::operations::EventAction::cancel_pending(
+                vec!["intro".to_string()],
+                Some(true),
+            ));
+        evt.actions.push(
+            studio_core::operations::EventAction::cancel_pending(
+                vec!["intro".to_string()],
+                Some(false),
+            )
+            .with_delay(25.0)
+            .with_probability(0.5)
+            .with_tags(vec!["cancel".to_string(), "cleanup".to_string()]),
+        );
+        ctrl.core.add_event("all_actions", evt).unwrap();
 
-        let mut single_m3 = studio_core::scenegrid::model::EventConfig::default();
-        single_m3
-            .actions
-            .push(studio_core::operations::EventAction::load_bank("core"));
-        ctrl.core.add_event("single_m3", single_m3).unwrap();
-
-        ctrl.refresh_snapshot("Loaded M3 test events.", false);
+        ctrl.refresh_snapshot("Loaded all 11 event action types.", false);
         ctrl.has_unsaved_changes = false;
 
-        // Summary formatting for all M3 + metadata actions succeeds cleanly.
-        let mixed_view = ctrl
+        ctrl.select_event("all_actions");
+        assert!(!ctrl.has_unsaved_changes);
+
+        // #0: play + metadata
+        assert_eq!(ctrl.event_form.action_index, EVENT_ACTION_PLAY_INDEX);
+        assert_eq!(ctrl.event_form.target, "click");
+        assert_eq!(ctrl.event_form.delay, "10");
+        assert_eq!(ctrl.event_form.probability, "0.9");
+        assert_eq!(ctrl.event_form.tags, "ui");
+
+        // #1: stop clears metadata from #0 and populates allowTail/fadeOut
+        ctrl.select_event_action(1);
+        assert_eq!(ctrl.event_form.action_index, EVENT_ACTION_STOP_INDEX);
+        assert_eq!(ctrl.event_form.target, "click");
+        assert!(ctrl.event_form.allow_tail);
+        assert_eq!(ctrl.event_form.fade_out, "250");
+        assert!(ctrl.event_form.delay.is_empty());
+        assert!(ctrl.event_form.probability.is_empty());
+        assert!(ctrl.event_form.tags.is_empty());
+
+        // #2: pause clears stop options
+        ctrl.select_event_action(2);
+        assert_eq!(ctrl.event_form.action_index, EVENT_ACTION_PAUSE_INDEX);
+        assert_eq!(ctrl.event_form.target, "click");
+        assert!(!ctrl.event_form.allow_tail);
+        assert!(ctrl.event_form.fade_out.is_empty());
+
+        // #3: resume
+        ctrl.select_event_action(3);
+        assert_eq!(ctrl.event_form.action_index, EVENT_ACTION_RESUME_INDEX);
+        assert_eq!(ctrl.event_form.target, "click");
+
+        // #4: set_mixer_state populates snapshot_name and clears target
+        ctrl.select_event_action(4);
+        assert_eq!(
+            ctrl.event_form.action_index,
+            EVENT_ACTION_SET_MIXER_STATE_INDEX
+        );
+        assert_eq!(ctrl.event_form.snapshot_name, "underwater");
+        assert!(ctrl.event_form.target.is_empty());
+
+        // #5: add_mixer_modifier with priority
+        ctrl.select_event_action(5);
+        assert_eq!(
+            ctrl.event_form.action_index,
+            EVENT_ACTION_ADD_MIXER_MODIFIER_INDEX
+        );
+        assert_eq!(ctrl.event_form.snapshot_name, "underwater");
+        assert_eq!(ctrl.event_form.modifier_id, "water_mod");
+        assert_eq!(ctrl.event_form.priority, "200");
+
+        // #6: add_mixer_modifier without priority clears priority
+        ctrl.select_event_action(6);
+        assert_eq!(
+            ctrl.event_form.action_index,
+            EVENT_ACTION_ADD_MIXER_MODIFIER_INDEX
+        );
+        assert_eq!(ctrl.event_form.modifier_id, "water_default");
+        assert!(ctrl.event_form.priority.is_empty());
+
+        // #7: remove_mixer_modifier clears snapshot_name
+        ctrl.select_event_action(7);
+        assert_eq!(
+            ctrl.event_form.action_index,
+            EVENT_ACTION_REMOVE_MIXER_MODIFIER_INDEX
+        );
+        assert_eq!(ctrl.event_form.modifier_id, "water_mod");
+        assert!(ctrl.event_form.snapshot_name.is_empty());
+
+        // #8: trigger_event clears modifier_id
+        ctrl.select_event_action(8);
+        assert_eq!(
+            ctrl.event_form.action_index,
+            EVENT_ACTION_TRIGGER_EVENT_INDEX
+        );
+        assert_eq!(ctrl.event_form.target, "follow_up");
+        assert!(ctrl.event_form.modifier_id.is_empty());
+
+        // #9: load_bank
+        ctrl.select_event_action(9);
+        assert_eq!(ctrl.event_form.action_index, EVENT_ACTION_LOAD_BANK_INDEX);
+        assert_eq!(ctrl.event_form.target, "core");
+
+        // #10: unload_bank
+        ctrl.select_event_action(10);
+        assert_eq!(ctrl.event_form.action_index, EVENT_ACTION_UNLOAD_BANK_INDEX);
+        assert_eq!(ctrl.event_form.target, "core");
+
+        // #11: cancel_pending (stopActiveVoices = None)
+        ctrl.select_event_action(11);
+        assert_eq!(
+            ctrl.event_form.action_index,
+            EVENT_ACTION_CANCEL_PENDING_INDEX
+        );
+        assert_eq!(ctrl.event_form.target_tags, "intro, vo");
+        assert_eq!(
+            ctrl.event_form.stop_active_voices_index,
+            CANCEL_STOP_ACTIVE_UNSET_INDEX
+        );
+        assert!(ctrl.event_form.target.is_empty());
+
+        // #12: cancel_pending (stopActiveVoices = Some(true))
+        ctrl.select_event_action(12);
+        assert_eq!(
+            ctrl.event_form.stop_active_voices_index,
+            CANCEL_STOP_ACTIVE_TRUE_INDEX
+        );
+
+        // #13: cancel_pending (stopActiveVoices = Some(false) + metadata)
+        ctrl.select_event_action(13);
+        assert_eq!(
+            ctrl.event_form.stop_active_voices_index,
+            CANCEL_STOP_ACTIVE_FALSE_INDEX
+        );
+        assert_eq!(ctrl.event_form.delay, "25");
+        assert_eq!(ctrl.event_form.probability, "0.5");
+        assert_eq!(ctrl.event_form.tags, "cancel, cleanup");
+
+        // Clamping action type index does not mark dirty.
+        ctrl.set_event_action_type_index(99);
+        assert_eq!(ctrl.event_form.action_index, EVENT_ACTION_PLAY_INDEX);
+        assert!(!ctrl.has_unsaved_changes);
+
+        // reset_event_form clears all draft fields cleanly.
+        ctrl.select_event_action(13);
+        ctrl.reset_event_form();
+        assert!(ctrl.event_form.id.is_empty());
+        assert!(ctrl.event_form.selected_event_id.is_empty());
+        assert_eq!(ctrl.event_form.selected_action_index, None);
+        assert_eq!(ctrl.event_form.action_index, EVENT_ACTION_PLAY_INDEX);
+        assert!(ctrl.event_form.target_tags.is_empty());
+        assert_eq!(
+            ctrl.event_form.stop_active_voices_index,
+            CANCEL_STOP_ACTIVE_UNSET_INDEX
+        );
+        assert!(ctrl.event_form.delay.is_empty());
+        assert!(ctrl.event_form.probability.is_empty());
+        assert!(ctrl.event_form.tags.is_empty());
+
+        // Removing the last action from an event clears action draft fields cleanly.
+        ctrl.select_event("all_actions");
+        while ctrl
             .snapshot
             .events
             .iter()
-            .find(|e| e.id == "mixed_evt")
-            .unwrap()
-            .clone();
-        assert_eq!(
-            format_event_action_summary(&mixed_view.actions[0]),
-            "play(click) [delay=50ms, p=0.75, tags=[ui, sfx]]"
-        );
-        assert_eq!(
-            format_event_action_summary(&mixed_view.actions[1]),
-            "set_mixer_state(quiet) [delay=10ms]"
-        );
-        assert_eq!(
-            format_event_action_summary(&mixed_view.actions[2]),
-            "cancel_pending([ui]) [stopActiveVoices=false]"
-        );
+            .find(|e| e.id == "all_actions")
+            .is_some_and(|e| !e.actions.is_empty())
+        {
+            ctrl.remove_event_action(0);
+            assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        }
+        assert_eq!(ctrl.event_form.selected_action_index, None);
+        assert!(ctrl.event_form.target_tags.is_empty());
+        assert!(ctrl.event_form.delay.is_empty());
 
-        // Selecting M3 actions does not panic and shows read-only status without dirtying.
-        ctrl.select_event("mixed_evt");
-        ctrl.select_event_action(1);
+        // Removing remaining events resets event_form cleanly.
+        ctrl.remove_event("all_actions");
+        ctrl.remove_event("follow_up");
+        assert!(ctrl.snapshot.events.is_empty());
+        assert!(ctrl.event_form.id.is_empty());
+        assert!(ctrl.event_form.selected_event_id.is_empty());
+
+        // new_project clears draft fields cleanly.
+        ctrl.event_form.snapshot_name = "stale".to_string();
+        ctrl.event_form.modifier_id = "stale_mod".to_string();
+        ctrl.event_form.delay = "99".to_string();
+        ctrl.event_form.tags = "a, b".to_string();
+        ctrl.has_unsaved_changes = false;
+        ctrl.new_project();
+        assert!(ctrl.event_form.snapshot_name.is_empty());
+        assert!(ctrl.event_form.modifier_id.is_empty());
+        assert!(ctrl.event_form.delay.is_empty());
+        assert!(ctrl.event_form.tags.is_empty());
+    }
+
+    #[test]
+    fn desktop_controller_event_m3_mixed_authoring_round_trip_and_three_mode_export() {
+        let root = temp_dir("event-m3-authoring");
+        let wav_path = root.join("raw/click.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 4_800)).unwrap();
+
+        let proj_path = root.join("event_m3.studio.json");
+        let out_combined = root.join("out_combined");
+        let out_split = root.join("out_split");
+        let out_ts = root.join("out_ts");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
         assert!(!ctrl.status_is_error);
-        assert!(!ctrl.has_unsaved_changes);
-        assert_eq!(ctrl.event_form.target, "quiet");
 
-        // Attempting to save an M3 action via the M1/M2 form fails cleanly with zero mutation.
-        let before_events = ctrl.snapshot.events.clone();
-        ctrl.save_event_action();
-        assert!(ctrl.status_is_error);
-        assert!(!ctrl.has_unsaved_changes);
-        assert_eq!(ctrl.snapshot.events, before_events);
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.sound_form = SoundFormState {
+            id: "click".to_string(),
+            bus_id: "master".to_string(),
+            source_path: "raw/click.wav".to_string(),
+            bank_id: "core".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "ducked".to_string(),
+            bus_id: "master".to_string(),
+            gain: "0.4".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_override();
+        assert!(!ctrl.status_is_error);
 
-        // Attempting unindexed save over a single-action M3 event also fails cleanly with zero mutation.
-        ctrl.event_form.id = "single_m3".to_string();
-        ctrl.event_form.selected_action_index = None;
+        // Target event for trigger_event.
+        ctrl.event_form = EventFormState {
+            id: "follow_up".to_string(),
+            action_index: EVENT_ACTION_PLAY_INDEX,
+            target: "click".to_string(),
+            ..EventFormState::default()
+        };
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Mixed multi-action event exercising append across M3 actions + metadata.
+        ctrl.reset_event_form();
+        ctrl.event_form.id = "scene_cue".to_string();
+        ctrl.event_form.action_index = EVENT_ACTION_LOAD_BANK_INDEX;
+        ctrl.event_form.target = "core".to_string();
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.event_form.action_index = EVENT_ACTION_ADD_MIXER_MODIFIER_INDEX;
+        ctrl.event_form.snapshot_name = "ducked".to_string();
+        ctrl.event_form.modifier_id = "cue_layer".to_string();
+        ctrl.event_form.priority = "150".to_string();
+        ctrl.event_form.delay = "20".to_string();
+        ctrl.event_form.probability = "0.85".to_string();
+        ctrl.event_form.tags = "cue, mixer".to_string();
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.event_form.action_index = EVENT_ACTION_PAUSE_INDEX;
         ctrl.event_form.target = "click".to_string();
-        ctrl.save_event_action();
-        assert!(ctrl.status_is_error);
-        assert!(!ctrl.has_unsaved_changes);
-        assert_eq!(ctrl.snapshot.events, before_events);
+        ctrl.event_form.delay.clear();
+        ctrl.event_form.probability.clear();
+        ctrl.event_form.tags.clear();
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
 
-        // Editing play/stop action #0 in mixed_evt preserves delay, probability, and tags.
-        ctrl.select_event("mixed_evt");
-        ctrl.select_event_action(0);
-        ctrl.event_form.action_index = 1; // switch play -> stop
-        ctrl.event_form.allow_tail = true;
-        ctrl.event_form.fade_out = "120".to_string();
+        ctrl.event_form.action_index = EVENT_ACTION_CANCEL_PENDING_INDEX;
+        ctrl.event_form.target_tags = "cue, temp".to_string();
+        ctrl.event_form.stop_active_voices_index = CANCEL_STOP_ACTIVE_UNSET_INDEX;
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.event_form.action_index = EVENT_ACTION_TRIGGER_EVENT_INDEX;
+        ctrl.event_form.target = "follow_up".to_string();
+        ctrl.event_form.target_tags.clear();
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Update #2 (pause -> resume) in place.
+        ctrl.select_event_action(2);
+        ctrl.event_form.action_index = EVENT_ACTION_RESUME_INDEX;
+        ctrl.event_form.target = "click".to_string();
+        ctrl.event_form.tags = "resumed".to_string();
         ctrl.save_event_action();
         assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
-        assert!(ctrl.has_unsaved_changes);
 
-        let updated_evt = ctrl
+        // Reorder: move #2 up to #1, move #3 down to #4, remove #4 (was cancel_pending? Wait: track order).
+        // Order before move: [0: load_bank, 1: add_mixer_modifier, 2: resume, 3: cancel_pending, 4: trigger_event]
+        ctrl.move_event_action_up(2);
+        assert!(!ctrl.status_is_error);
+        // Now: [0: load_bank, 1: resume, 2: add_mixer_modifier, 3: cancel_pending, 4: trigger_event]
+        ctrl.move_event_action_down(2);
+        assert!(!ctrl.status_is_error);
+        // Now: [0: load_bank, 1: resume, 2: cancel_pending, 3: add_mixer_modifier, 4: trigger_event]
+        ctrl.remove_event_action(4); // remove trigger_event, then re-add remove_mixer_modifier cleanly
+        assert!(!ctrl.status_is_error);
+
+        ctrl.reset_event_form();
+        ctrl.event_form.id = "scene_cue".to_string();
+        ctrl.event_form.action_index = EVENT_ACTION_REMOVE_MIXER_MODIFIER_INDEX;
+        ctrl.event_form.modifier_id = "cue_layer".to_string();
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.event_form.action_index = EVENT_ACTION_TRIGGER_EVENT_INDEX;
+        ctrl.event_form.target = "follow_up".to_string();
+        ctrl.event_form.modifier_id.clear();
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.save_project();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Reopen in a fresh DesktopController and verify exact round-trip.
+        let mut reopened = DesktopController::new();
+        assert!(reopened.request_open_project(Some(proj_path.to_string_lossy().into_owned())));
+        assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+        reopened.select_event("scene_cue");
+        let actions = &reopened
             .snapshot
             .events
             .iter()
-            .find(|e| e.id == "mixed_evt")
-            .unwrap();
-        assert_eq!(updated_evt.actions.len(), 3);
-        assert_eq!(updated_evt.actions[0].action_type, "stop");
-        assert_eq!(updated_evt.actions[0].allow_tail, Some(true));
-        assert_eq!(updated_evt.actions[0].fade_out, Some(120.0));
-        assert_eq!(updated_evt.actions[0].delay, Some(50.0));
-        assert_eq!(updated_evt.actions[0].probability, Some(0.75));
+            .find(|e| e.id == "scene_cue")
+            .unwrap()
+            .actions;
+        assert_eq!(actions.len(), 6);
+        assert_eq!(actions[0].action_type, "load_bank");
+        assert_eq!(actions[1].action_type, "resume");
+        assert_eq!(actions[1].tags, vec!["resumed".to_string()]);
+        assert_eq!(actions[2].action_type, "cancel_pending");
         assert_eq!(
-            updated_evt.actions[0].tags,
-            vec!["ui".to_string(), "sfx".to_string()]
+            actions[2].target_tags,
+            vec!["cue".to_string(), "temp".to_string()]
         );
-        assert_eq!(updated_evt.actions[1].action_type, "set_mixer_state");
+        assert_eq!(actions[2].stop_active_voices, None);
+        assert_eq!(actions[3].action_type, "add_mixer_modifier");
+        assert_eq!(actions[3].snapshot_name.as_deref(), Some("ducked"));
+        assert_eq!(actions[3].modifier_id.as_deref(), Some("cue_layer"));
+        assert_eq!(actions[3].priority, Some(150.0));
+        assert_eq!(actions[3].delay, Some(20.0));
+        assert_eq!(actions[3].probability, Some(0.85));
+        assert_eq!(
+            actions[3].tags,
+            vec!["cue".to_string(), "mixer".to_string()]
+        );
+        assert_eq!(actions[4].action_type, "remove_mixer_modifier");
+        assert_eq!(actions[5].action_type, "trigger_event");
+
+        // Export across all 3 packaging modes; verify M3 action types, metadata, and omitted stopActiveVoices.
+        for (mode_idx, out_dir, target_file) in [
+            (0, &out_combined, "scenegrid.config.json"),
+            (1, &out_split, "events.json"),
+            (2, &out_ts, "Events.ts"),
+        ] {
+            reopened.packaging_mode_index = mode_idx;
+            reopened.export_output_dir_input = out_dir.to_string_lossy().into_owned();
+            reopened.export_package();
+            assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+            let exported = fs::read_to_string(out_dir.join(target_file)).unwrap();
+            assert!(exported.contains("\"load_bank\""));
+            assert!(exported.contains("\"resume\""));
+            assert!(exported.contains("\"cancel_pending\""));
+            assert!(exported.contains("\"add_mixer_modifier\""));
+            assert!(exported.contains("\"remove_mixer_modifier\""));
+            assert!(exported.contains("\"trigger_event\""));
+            assert!(exported.contains("\"snapshotName\": \"ducked\""));
+            assert!(exported.contains("\"modifierId\": \"cue_layer\""));
+            assert!(exported.contains("\"targetTags\""));
+            assert!(exported.contains("\"delay\": 20.0"));
+            assert!(exported.contains("\"probability\": 0.85"));
+            assert!(!exported.contains("stopActiveVoices"));
+        }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_rejects_malformed_event_m3_inputs_and_surfaces_live_diagnostics() {
+        let root = temp_dir("event-m3-diags");
+        let wav_path = root.join("raw/tone.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 4_800)).unwrap();
+
+        let proj_path = root.join("event_m3_diags.studio.json");
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.sound_form = SoundFormState {
+            id: "tone".to_string(),
+            bus_id: "master".to_string(),
+            source_path: "raw/tone.wav".to_string(),
+            bank_id: "core".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "quiet".to_string(),
+            bus_id: "master".to_string(),
+            gain: "0.5".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_override();
+
+        ctrl.event_form = EventFormState {
+            id: "evt_a".to_string(),
+            action_index: EVENT_ACTION_PLAY_INDEX,
+            target: "tone".to_string(),
+            ..EventFormState::default()
+        };
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error);
+        ctrl.has_unsaved_changes = false;
+
+        let before_events = ctrl.snapshot.events.clone();
+
+        // Malformed numeric inputs, invalid indices, and malformed comma lists fail with zero mutation.
+        let malformed_cases = [
+            (
+                EVENT_ACTION_PLAY_INDEX,
+                "tone",
+                "",
+                "",
+                "bad_delay",
+                "",
+                "",
+                "",
+                0,
+            ),
+            (
+                EVENT_ACTION_PLAY_INDEX,
+                "tone",
+                "",
+                "",
+                "NaN",
+                "",
+                "",
+                "",
+                0,
+            ),
+            (
+                EVENT_ACTION_PLAY_INDEX,
+                "tone",
+                "",
+                "",
+                "",
+                "inf",
+                "",
+                "",
+                0,
+            ),
+            (
+                EVENT_ACTION_STOP_INDEX,
+                "tone",
+                "bad_fade",
+                "",
+                "",
+                "",
+                "",
+                "",
+                0,
+            ),
+            (
+                EVENT_ACTION_ADD_MIXER_MODIFIER_INDEX,
+                "",
+                "",
+                "bad_prio",
+                "",
+                "",
+                "",
+                "",
+                0,
+            ),
+            (EVENT_ACTION_PLAY_INDEX, "tone", "", "", "", "", ",", "", 0),
+            (
+                EVENT_ACTION_PLAY_INDEX,
+                "tone",
+                "",
+                "",
+                "",
+                "",
+                "ui,",
+                "",
+                0,
+            ),
+            (
+                EVENT_ACTION_PLAY_INDEX,
+                "tone",
+                "",
+                "",
+                "",
+                "",
+                ",ui",
+                "",
+                0,
+            ),
+            (
+                EVENT_ACTION_PLAY_INDEX,
+                "tone",
+                "",
+                "",
+                "",
+                "",
+                "ui, , sfx",
+                "",
+                0,
+            ),
+            (
+                EVENT_ACTION_CANCEL_PENDING_INDEX,
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                ",",
+                0,
+            ),
+            (
+                EVENT_ACTION_CANCEL_PENDING_INDEX,
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "a,",
+                0,
+            ),
+            (
+                EVENT_ACTION_CANCEL_PENDING_INDEX,
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                ",a",
+                0,
+            ),
+            (
+                EVENT_ACTION_CANCEL_PENDING_INDEX,
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "a, , b",
+                0,
+            ),
+            (
+                EVENT_ACTION_CANCEL_PENDING_INDEX,
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "a",
+                99,
+            ),
+            (99, "tone", "", "", "", "", "", "", 0),
+        ];
+
+        for (action_idx, target, fade_out, prio, delay, prob, tags, target_tags, stop_active_idx) in
+            malformed_cases
+        {
+            ctrl.select_event("evt_a");
+            ctrl.select_event_action(0);
+            ctrl.event_form.action_index = action_idx;
+            ctrl.event_form.target = target.to_string();
+            ctrl.event_form.fade_out = fade_out.to_string();
+            ctrl.event_form.snapshot_name = "quiet".to_string();
+            ctrl.event_form.modifier_id = "mod_a".to_string();
+            ctrl.event_form.priority = prio.to_string();
+            ctrl.event_form.delay = delay.to_string();
+            ctrl.event_form.probability = prob.to_string();
+            ctrl.event_form.tags = tags.to_string();
+            ctrl.event_form.target_tags = target_tags.to_string();
+            ctrl.event_form.stop_active_voices_index = stop_active_idx;
+            ctrl.save_event_action();
+            assert!(ctrl.status_is_error);
+            assert!(!ctrl.has_unsaved_changes);
+            assert_eq!(ctrl.snapshot.events, before_events);
+        }
+
+        // Hidden invalid inputs from inactive action types do not block saving an active action.
+        ctrl.select_event("evt_a");
+        ctrl.select_event_action(0);
+        ctrl.event_form.action_index = EVENT_ACTION_SET_MIXER_STATE_INDEX;
+        ctrl.event_form.snapshot_name = "quiet".to_string();
+        ctrl.event_form.fade_out = "bad_fade".to_string();
+        ctrl.event_form.priority = "bad_prio".to_string();
+        ctrl.event_form.target_tags = "bad,".to_string();
+        ctrl.event_form.stop_active_voices_index = 99;
+        ctrl.save_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Live preflight diagnostics: unknown_snapshot_reference, unknown_bank_reference,
+        // self_event_trigger, cyclic_event_trigger, invalid_event_action_option, and quirk warning.
+        ctrl.reset_event_form();
+        ctrl.event_form.id = "diag_evt".to_string();
+        ctrl.event_form.action_index = EVENT_ACTION_SET_MIXER_STATE_INDEX;
+        ctrl.event_form.snapshot_name = "missing_snap".to_string();
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error);
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.code == "unknown_snapshot_reference" && d.entity_id == "diag_evt")
+        );
+
+        ctrl.event_form.action_index = EVENT_ACTION_LOAD_BANK_INDEX;
+        ctrl.event_form.target = "missing_bank".to_string();
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error);
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.code == "unknown_bank_reference" && d.entity_id == "diag_evt")
+        );
+
+        ctrl.event_form.action_index = EVENT_ACTION_TRIGGER_EVENT_INDEX;
+        ctrl.event_form.target = "diag_evt".to_string();
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error);
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.code == "self_event_trigger" && d.entity_id == "diag_evt")
+        );
+
+        // Multi-hop cycle: evt_a -> evt_b -> evt_a surfaces cyclic_event_trigger.
+        ctrl.reset_event_form();
+        ctrl.event_form.id = "evt_a".to_string();
+        ctrl.event_form.action_index = EVENT_ACTION_TRIGGER_EVENT_INDEX;
+        ctrl.event_form.target = "evt_b".to_string();
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.reset_event_form();
+        ctrl.event_form.id = "evt_b".to_string();
+        ctrl.event_form.action_index = EVENT_ACTION_TRIGGER_EVENT_INDEX;
+        ctrl.event_form.target = "evt_a".to_string();
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error);
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.code == "cyclic_event_trigger")
+        );
+
+        // Invalid action options rejected cleanly by studio-core with InvalidEventActionOption.
+        ctrl.reset_event_form();
+        ctrl.event_form.id = "opt_err".to_string();
+        ctrl.event_form.action_index = EVENT_ACTION_PLAY_INDEX;
+        ctrl.event_form.target = "tone".to_string();
+        ctrl.event_form.delay = "-5".to_string();
+        ctrl.add_event_action();
+        assert!(ctrl.status_is_error);
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.code == "invalid_event_action_option")
+        );
+
+        ctrl.event_form.delay.clear();
+        ctrl.event_form.probability = "1.5".to_string();
+        ctrl.add_event_action();
+        assert!(ctrl.status_is_error);
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.code == "invalid_event_action_option")
+        );
+
+        // cancel_pending with stopActiveVoices = false emits cancel_pending_stop_active_voices_quirk warning;
+        // stopActiveVoices = true does not emit it.
+        ctrl.reset_event_form();
+        ctrl.event_form.id = "cancel_evt".to_string();
+        ctrl.event_form.action_index = EVENT_ACTION_CANCEL_PENDING_INDEX;
+        ctrl.event_form.target_tags = "ui".to_string();
+        ctrl.event_form.stop_active_voices_index = CANCEL_STOP_ACTIVE_FALSE_INDEX;
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.diagnostics.iter().any(|d| {
+            d.severity == "warning"
+                && d.code == "cancel_pending_stop_active_voices_quirk"
+                && d.entity_id == "cancel_evt"
+        }));
+
+        ctrl.event_form.stop_active_voices_index = CANCEL_STOP_ACTIVE_TRUE_INDEX;
+        ctrl.save_event_action();
+        assert!(!ctrl.status_is_error);
+        assert!(
+            !ctrl
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "cancel_pending_stop_active_voices_quirk")
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -324,10 +324,19 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_snap_form_send_multiplier(ctrl.snapshot_form.send_multiplier.clone().into());
 
     state.set_event_form_id(ctrl.event_form.id.clone().into());
+    state.set_event_form_deferred_notice(ctrl.selected_deferred_event_action_notice().into());
     state.set_event_form_action_index(ctrl.event_form.action_index);
     state.set_event_form_target(ctrl.event_form.target.clone().into());
     state.set_event_form_allow_tail(ctrl.event_form.allow_tail);
     state.set_event_form_fade_out(ctrl.event_form.fade_out.clone().into());
+    state.set_event_form_snapshot_name(ctrl.event_form.snapshot_name.clone().into());
+    state.set_event_form_modifier_id(ctrl.event_form.modifier_id.clone().into());
+    state.set_event_form_priority(ctrl.event_form.priority.clone().into());
+    state.set_event_form_target_tags(ctrl.event_form.target_tags.clone().into());
+    state.set_event_form_stop_active_voices_index(ctrl.event_form.stop_active_voices_index);
+    state.set_event_form_delay(ctrl.event_form.delay.clone().into());
+    state.set_event_form_probability(ctrl.event_form.probability.clone().into());
+    state.set_event_form_tags(ctrl.event_form.tags.clone().into());
 
     state.set_asset_form_stem(ctrl.asset_form.stem.clone().into());
     state.set_asset_form_source_path(ctrl.asset_form.source_path.clone().into());
@@ -415,6 +424,14 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.event_form.target = state.get_event_form_target().into();
     ctrl.event_form.allow_tail = state.get_event_form_allow_tail();
     ctrl.event_form.fade_out = state.get_event_form_fade_out().into();
+    ctrl.event_form.snapshot_name = state.get_event_form_snapshot_name().into();
+    ctrl.event_form.modifier_id = state.get_event_form_modifier_id().into();
+    ctrl.event_form.priority = state.get_event_form_priority().into();
+    ctrl.event_form.target_tags = state.get_event_form_target_tags().into();
+    ctrl.event_form.stop_active_voices_index = state.get_event_form_stop_active_voices_index();
+    ctrl.event_form.delay = state.get_event_form_delay().into();
+    ctrl.event_form.probability = state.get_event_form_probability().into();
+    ctrl.event_form.tags = state.get_event_form_tags().into();
 
     ctrl.asset_form.stem = state.get_asset_form_stem().into();
     ctrl.asset_form.source_path = state.get_asset_form_source_path().into();
@@ -1021,6 +1038,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         ctrl,
         on_add_event_action,
         |c: &mut DesktopController| c.add_event_action()
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_reset_event_form,
+        |c: &mut DesktopController| c.reset_event_form()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_event_action_type_changed,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.set_event_action_type_index(idx);
+        }
     );
     bind_arg_action!(
         actions,
