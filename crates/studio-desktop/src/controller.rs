@@ -15,11 +15,11 @@ use studio_core::StudioCore;
 use studio_core::operations::SnapshotBusGainInput;
 use studio_core::operations::{
     ApplicationStatus, BankUpsertInput, BiquadFilterType, BusFilterConfig, BusSidechainConfig,
-    BusUpsertInput, DiagnosticView, DuckingTarget, EventActionInput, ExportConfigUpdate,
-    LeafSoundUpsertInput, OperationError, PackagingModeOption, ProjectMetadataUpdate,
-    ProjectSnapshotView, SnapshotBusOverrideInput, SnapshotBusOverrideView, SnapshotFilterOverride,
-    SnapshotSendOverride, SnapshotView, SoundDuckingConfig, SoundView, SpatialConfig,
-    SpatialDistanceModel, SpatialPanningModel, SpatialSetting, WavAssetUpsertInput,
+    BusUpsertInput, DiagnosticView, DuckingTarget, EventActionInput, EventActionView,
+    ExportConfigUpdate, LeafSoundUpsertInput, OperationError, PackagingModeOption,
+    ProjectMetadataUpdate, ProjectSnapshotView, SnapshotBusOverrideInput, SnapshotBusOverrideView,
+    SnapshotFilterOverride, SnapshotSendOverride, SnapshotView, SoundDuckingConfig, SoundView,
+    SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting, WavAssetUpsertInput,
     diagnostics_to_views,
 };
 
@@ -160,6 +160,86 @@ fn spatial_panning_model_from_index(index: i32) -> Result<Option<SpatialPanningM
         SPATIAL_PAN_HRTF_INDEX => Ok(Some(SpatialPanningModel::Hrtf)),
         SPATIAL_PAN_EQUALPOWER_INDEX => Ok(Some(SpatialPanningModel::Equalpower)),
         other => Err(format!("Invalid spatial panning model index {other}.")),
+    }
+}
+
+/// Formats any M1, M3, or deferred `EventActionView` (plus action-level metadata) for UI lists.
+pub fn format_event_action_summary(action: &EventActionView) -> String {
+    let mut details = Vec::new();
+    let base = match action.action_type.as_str() {
+        "stop" => {
+            if action.allow_tail == Some(true) {
+                details.push("allowTail=true".to_string());
+            }
+            if let Some(ms) = action.fade_out {
+                details.push(format!("fadeOut={ms}ms"));
+            }
+            format!("stop({})", action.target)
+        }
+        "set_mixer_state" => format!(
+            "set_mixer_state({})",
+            action.snapshot_name.as_deref().unwrap_or("")
+        ),
+        "add_mixer_modifier" => {
+            let snap = action.snapshot_name.as_deref().unwrap_or("");
+            let mod_id = action.modifier_id.as_deref().unwrap_or("");
+            if let Some(prio) = action.priority {
+                details.push(format!("priority={prio}"));
+            }
+            format!("add_mixer_modifier({snap}, id={mod_id})")
+        }
+        "remove_mixer_modifier" => format!(
+            "remove_mixer_modifier({})",
+            action.modifier_id.as_deref().unwrap_or("")
+        ),
+        "cancel_pending" => {
+            if let Some(stop_active) = action.stop_active_voices {
+                details.push(format!("stopActiveVoices={stop_active}"));
+            }
+            format!("cancel_pending([{}])", action.target_tags.join(", "))
+        }
+        "set_rtpc" | "start_loop" | "stop_loop" | "music_transition" | "play_stinger" => {
+            if action.target.is_empty() {
+                format!("{} (deferred)", action.action_type)
+            } else {
+                format!("{}({}) (deferred)", action.action_type, action.target)
+            }
+        }
+        _ => format!("{}({})", action.action_type, action.target),
+    };
+
+    if let Some(delay) = action.delay {
+        details.push(format!("delay={delay}ms"));
+    }
+    if let Some(probability) = action.probability {
+        details.push(format!("p={probability}"));
+    }
+    if !action.tags.is_empty() {
+        details.push(format!("tags=[{}]", action.tags.join(", ")));
+    }
+
+    if details.is_empty() {
+        base
+    } else {
+        format!("{base} [{}]", details.join(", "))
+    }
+}
+
+fn is_basic_event_action_type(action_type: &str) -> bool {
+    matches!(action_type, "play" | "stop")
+}
+
+fn event_action_display_target(action: &EventActionView) -> String {
+    if !action.target.is_empty() {
+        action.target.clone()
+    } else if let Some(ref snapshot_name) = action.snapshot_name {
+        snapshot_name.clone()
+    } else if let Some(ref modifier_id) = action.modifier_id {
+        modifier_id.clone()
+    } else if !action.target_tags.is_empty() {
+        action.target_tags.join(", ")
+    } else {
+        String::new()
     }
 }
 
@@ -2019,6 +2099,7 @@ impl DesktopController {
             target: self.event_form.target.clone(),
             allow_tail,
             fade_out,
+            ..EventActionInput::default()
         })
     }
 
@@ -2032,26 +2113,59 @@ impl DesktopController {
         self.event_form.id = evt.id.clone();
         self.event_form.selected_event_id = evt.id.clone();
         self.event_form.selected_action_index = Some(idx);
-        self.event_form.action_index = i32::from(act.action_type == "stop");
-        self.event_form.target = act.target.clone();
-        self.event_form.allow_tail = act.allow_tail.unwrap_or(false);
-        self.event_form.fade_out = format_opt_f64(act.fade_out);
+        if is_basic_event_action_type(&act.action_type) {
+            self.event_form.action_index = i32::from(act.action_type == "stop");
+            self.event_form.target = act.target.clone();
+            self.event_form.allow_tail = act.allow_tail.unwrap_or(false);
+            self.event_form.fade_out = format_opt_f64(act.fade_out);
+        } else {
+            self.event_form.action_index = 0;
+            self.event_form.target = event_action_display_target(act);
+            self.event_form.allow_tail = false;
+            self.event_form.fade_out.clear();
+        }
         true
     }
 
     pub fn save_event_action(&mut self) {
-        let input = match self.parse_event_action_input() {
-            Ok(v) => v,
-            Err(msg) => {
-                self.set_error_banner(msg);
-                return;
-            }
-        };
         let trimmed_id = self.event_form.id.trim().to_string();
 
         if let Some(idx) = self.event_form.selected_action_index
             && self.event_form.selected_event_id == trimmed_id
         {
+            let preserved_meta = if let Some(existing) = self
+                .snapshot
+                .events
+                .iter()
+                .find(|e| e.id == trimmed_id)
+                .and_then(|e| e.actions.get(idx))
+            {
+                if !is_basic_event_action_type(&existing.action_type) {
+                    self.set_error_banner(format!(
+                        "Action #{} in event '{trimmed_id}' is '{}', which cannot be edited in the M1/M2 play/stop form yet; existing action was preserved unchanged.",
+                        idx + 1,
+                        existing.action_type
+                    ));
+                    return;
+                }
+                Some((existing.delay, existing.probability, existing.tags.clone()))
+            } else {
+                None
+            };
+
+            let mut input = match self.parse_event_action_input() {
+                Ok(v) => v,
+                Err(msg) => {
+                    self.set_error_banner(msg);
+                    return;
+                }
+            };
+            if let Some((delay, probability, tags)) = preserved_meta {
+                input.delay = delay;
+                input.probability = probability;
+                input.tags = tags;
+            }
+
             match self.core.update_event_action_at(idx, input) {
                 Ok(()) => {
                     self.finish_mutation(format!(
@@ -2063,6 +2177,36 @@ impl DesktopController {
                 Err(err) => self.handle_operation_error(err),
             }
             return;
+        }
+
+        let preserved_meta = if let Some(evt) =
+            self.snapshot.events.iter().find(|e| e.id == trimmed_id)
+            && evt.actions.len() == 1
+        {
+            let existing = &evt.actions[0];
+            if !is_basic_event_action_type(&existing.action_type) {
+                self.set_error_banner(format!(
+                    "Event '{trimmed_id}' contains a '{}' action, which cannot be overwritten from the M1/M2 play/stop form yet; existing action was preserved unchanged.",
+                    existing.action_type
+                ));
+                return;
+            }
+            Some((existing.delay, existing.probability, existing.tags.clone()))
+        } else {
+            None
+        };
+
+        let mut input = match self.parse_event_action_input() {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        if let Some((delay, probability, tags)) = preserved_meta {
+            input.delay = delay;
+            input.probability = probability;
+            input.tags = tags;
         }
 
         match self.core.upsert_event_action(input) {
@@ -2130,10 +2274,25 @@ impl DesktopController {
             return;
         };
         if self.load_event_action_into_form(&event_id, idx) {
-            self.set_status_info(format!(
-                "Selected action #{} in event '{event_id}' for editing.",
-                idx + 1
-            ));
+            let action_type = self
+                .snapshot
+                .events
+                .iter()
+                .find(|e| e.id == event_id)
+                .and_then(|e| e.actions.get(idx))
+                .map(|a| a.action_type.as_str())
+                .unwrap_or("");
+            if is_basic_event_action_type(action_type) {
+                self.set_status_info(format!(
+                    "Selected action #{} in event '{event_id}' for editing.",
+                    idx + 1
+                ));
+            } else {
+                self.set_status_info(format!(
+                    "Selected {action_type} action #{} in event '{event_id}' (read-only in M1/M2 form; full M3 event controls arrive in M3.5b).",
+                    idx + 1
+                ));
+            }
         } else {
             self.set_error_banner(format!(
                 "Action #{} was not found in event '{event_id}'.",
@@ -7544,5 +7703,133 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_preserves_metadata_and_guards_m3_event_actions() {
+        let mut ctrl = DesktopController::new();
+        ctrl.core
+            .add_bus("master", studio_core::scenegrid::model::BusConfig::new(1.0))
+            .unwrap();
+        ctrl.core
+            .add_wav_asset(studio_core::scenegrid::model::WavAssetSpec::new(
+                "click", 0.5, 1, 48_000,
+            ))
+            .unwrap();
+        ctrl.core
+            .add_sound(
+                "click",
+                studio_core::scenegrid::model::SoundConfig::leaf("master", "click"),
+            )
+            .unwrap();
+        ctrl.core
+            .add_bank(
+                "core",
+                studio_core::scenegrid::model::BankConfig::new(vec!["click".to_string()]),
+            )
+            .unwrap();
+        ctrl.core
+            .add_snapshot(
+                "quiet",
+                studio_core::scenegrid::model::SnapshotConfig::default(),
+            )
+            .unwrap();
+
+        let mut evt = studio_core::scenegrid::model::EventConfig::default();
+        evt.actions.push(
+            studio_core::operations::EventAction::play("click")
+                .with_delay(50.0)
+                .with_probability(0.75)
+                .with_tags(vec!["ui".to_string(), "sfx".to_string()]),
+        );
+        evt.actions
+            .push(studio_core::operations::EventAction::set_mixer_state("quiet").with_delay(10.0));
+        evt.actions
+            .push(studio_core::operations::EventAction::cancel_pending(
+                vec!["ui".to_string()],
+                Some(false),
+            ));
+        ctrl.core.add_event("mixed_evt", evt).unwrap();
+
+        let mut single_m3 = studio_core::scenegrid::model::EventConfig::default();
+        single_m3
+            .actions
+            .push(studio_core::operations::EventAction::load_bank("core"));
+        ctrl.core.add_event("single_m3", single_m3).unwrap();
+
+        ctrl.refresh_snapshot("Loaded M3 test events.", false);
+        ctrl.has_unsaved_changes = false;
+
+        // Summary formatting for all M3 + metadata actions succeeds cleanly.
+        let mixed_view = ctrl
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == "mixed_evt")
+            .unwrap()
+            .clone();
+        assert_eq!(
+            format_event_action_summary(&mixed_view.actions[0]),
+            "play(click) [delay=50ms, p=0.75, tags=[ui, sfx]]"
+        );
+        assert_eq!(
+            format_event_action_summary(&mixed_view.actions[1]),
+            "set_mixer_state(quiet) [delay=10ms]"
+        );
+        assert_eq!(
+            format_event_action_summary(&mixed_view.actions[2]),
+            "cancel_pending([ui]) [stopActiveVoices=false]"
+        );
+
+        // Selecting M3 actions does not panic and shows read-only status without dirtying.
+        ctrl.select_event("mixed_evt");
+        ctrl.select_event_action(1);
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.event_form.target, "quiet");
+
+        // Attempting to save an M3 action via the M1/M2 form fails cleanly with zero mutation.
+        let before_events = ctrl.snapshot.events.clone();
+        ctrl.save_event_action();
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.snapshot.events, before_events);
+
+        // Attempting unindexed save over a single-action M3 event also fails cleanly with zero mutation.
+        ctrl.event_form.id = "single_m3".to_string();
+        ctrl.event_form.selected_action_index = None;
+        ctrl.event_form.target = "click".to_string();
+        ctrl.save_event_action();
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.snapshot.events, before_events);
+
+        // Editing play/stop action #0 in mixed_evt preserves delay, probability, and tags.
+        ctrl.select_event("mixed_evt");
+        ctrl.select_event_action(0);
+        ctrl.event_form.action_index = 1; // switch play -> stop
+        ctrl.event_form.allow_tail = true;
+        ctrl.event_form.fade_out = "120".to_string();
+        ctrl.save_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert!(ctrl.has_unsaved_changes);
+
+        let updated_evt = ctrl
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == "mixed_evt")
+            .unwrap();
+        assert_eq!(updated_evt.actions.len(), 3);
+        assert_eq!(updated_evt.actions[0].action_type, "stop");
+        assert_eq!(updated_evt.actions[0].allow_tail, Some(true));
+        assert_eq!(updated_evt.actions[0].fade_out, Some(120.0));
+        assert_eq!(updated_evt.actions[0].delay, Some(50.0));
+        assert_eq!(updated_evt.actions[0].probability, Some(0.75));
+        assert_eq!(
+            updated_evt.actions[0].tags,
+            vec!["ui".to_string(), "sfx".to_string()]
+        );
+        assert_eq!(updated_evt.actions[1].action_type, "set_mixer_state");
     }
 }

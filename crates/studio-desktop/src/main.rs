@@ -13,7 +13,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use slint::{ModelRc, SharedString, VecModel};
 
-use controller::{DesktopController, OpenProjectDialogAction, SaveProjectDialogAction};
+use controller::{
+    DesktopController, OpenProjectDialogAction, SaveProjectDialogAction,
+    format_event_action_summary,
+};
 use dialogs::{DesktopDialogs, OpenFileDialogResult, SaveFileDialogResult};
 
 slint::include_modules!();
@@ -25,25 +28,6 @@ fn format_bus_sidechain_summary(
         "on"
     } else {
         "off"
-    }
-}
-
-fn format_event_action_summary(action: &studio_core::operations::EventActionView) -> String {
-    if action.action_type == "stop" {
-        let mut details = Vec::new();
-        if action.allow_tail == Some(true) {
-            details.push("allowTail=true".to_string());
-        }
-        if let Some(ms) = action.fade_out {
-            details.push(format!("fadeOut={ms}ms"));
-        }
-        if details.is_empty() {
-            format!("stop({})", action.target)
-        } else {
-            format!("stop({}) [{}]", action.target, details.join(", "))
-        }
-    } else {
-        format!("{}({})", action.action_type, action.target)
     }
 }
 

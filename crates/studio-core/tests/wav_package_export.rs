@@ -403,9 +403,7 @@ fn dry_run_plan_writes_zero_files_and_atomic_export_handles_all_three_modes() {
     core.add_event(
         "play_click",
         EventConfig {
-            actions: vec![EventAction::Play {
-                target: "click".to_string(),
-            }],
+            actions: vec![EventAction::play("click")],
         },
     )
     .unwrap();

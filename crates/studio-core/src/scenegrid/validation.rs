@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::model::{
-    BusFilterConfig, DEFAULT_RAM_QUOTA_MB, DuckingTarget, EventAction, LARGE_ASSET_WARNING_MB,
+    BusFilterConfig, DEFAULT_RAM_QUOTA_MB, DuckingTarget, EventActionKind, LARGE_ASSET_WARNING_MB,
     ManifestPriority, SnapshotConfig, SnapshotFilterOverride, SnapshotSendOverride,
     SoundDuckingConfig, SoundKind, SpatialSetting, StudioProject,
 };
@@ -75,6 +75,8 @@ pub enum DiagnosticCode {
     BankIdMismatch,
     UnknownBankReference,
     UnknownSoundReference,
+    UnknownSnapshotReference,
+    UnknownEventReference,
     DuplicateSoundInBank,
     SoundMissingFromBanks,
     SoundInMultipleBanks,
@@ -83,6 +85,9 @@ pub enum DiagnosticCode {
     InvalidSnapshotBusFilter,
     InvalidSnapshotSendGain,
     InvalidEventActionOption,
+    SelfEventTrigger,
+    CyclicEventTrigger,
+    CancelPendingStopActiveVoicesQuirk,
     UnsupportedMultiActionEventEdit,
     InvalidExportSetting,
     LargeAssetWarning,
@@ -1289,6 +1294,89 @@ fn validate_ghost_ducking(project: &StudioProject, report: &mut ValidationReport
     }
 }
 
+fn validate_sound_target(
+    project: &StudioProject,
+    event_id: &str,
+    idx: usize,
+    target: &str,
+    target_field: &str,
+    report: &mut ValidationReport,
+) {
+    if target.trim().is_empty() {
+        report.push_error(
+            DiagnosticCode::EmptyIdentifier,
+            EntityType::Event,
+            event_id,
+            target_field,
+            format!("Event '{event_id}' action[{idx}] sound target must not be empty."),
+        );
+    } else if !project.sounds.contains_key(target) {
+        report.push_error(
+            DiagnosticCode::UnknownSoundReference,
+            EntityType::Event,
+            event_id,
+            target_field,
+            format!("Event '{event_id}' action[{idx}] targets unknown sound '{target}'."),
+        );
+    }
+}
+
+fn validate_snapshot_target(
+    project: &StudioProject,
+    event_id: &str,
+    idx: usize,
+    snapshot_name: &str,
+    field_path: &str,
+    report: &mut ValidationReport,
+) {
+    if snapshot_name.trim().is_empty() {
+        report.push_error(
+            DiagnosticCode::EmptyIdentifier,
+            EntityType::Event,
+            event_id,
+            field_path,
+            format!("Event '{event_id}' action[{idx}] snapshotName must not be empty."),
+        );
+    } else if !project.snapshots.contains_key(snapshot_name) {
+        report.push_error(
+            DiagnosticCode::UnknownSnapshotReference,
+            EntityType::Event,
+            event_id,
+            field_path,
+            format!(
+                "Event '{event_id}' action[{idx}] references unknown snapshot '{snapshot_name}'."
+            ),
+        );
+    }
+}
+
+fn validate_bank_target(
+    project: &StudioProject,
+    event_id: &str,
+    idx: usize,
+    target: &str,
+    field_path: &str,
+    report: &mut ValidationReport,
+) {
+    if target.trim().is_empty() {
+        report.push_error(
+            DiagnosticCode::EmptyIdentifier,
+            EntityType::Event,
+            event_id,
+            field_path,
+            format!("Event '{event_id}' action[{idx}] bank target must not be empty."),
+        );
+    } else if !project.banks.contains_key(target) {
+        report.push_error(
+            DiagnosticCode::UnknownBankReference,
+            EntityType::Event,
+            event_id,
+            field_path,
+            format!("Event '{event_id}' action[{idx}] targets unknown bank '{target}'."),
+        );
+    }
+}
+
 fn validate_events(project: &StudioProject, report: &mut ValidationReport) {
     for (event_id, event) in &project.events {
         if event_id.is_empty() {
@@ -1302,33 +1390,75 @@ fn validate_events(project: &StudioProject, report: &mut ValidationReport) {
         }
 
         for (idx, action) in event.actions.iter().enumerate() {
-            let target_field = format!("events.{event_id}.actions[{idx}].target");
-            match action {
-                EventAction::Play { target } => {
-                    if !project.sounds.contains_key(target) {
-                        report.push_error(
-                            DiagnosticCode::UnknownSoundReference,
-                            EntityType::Event,
-                            event_id,
-                            target_field,
-                            format!(
-                                "Event '{event_id}' action[{idx}] targets unknown sound '{target}'."
-                            ),
-                        );
-                    }
+            if action.kind.is_deferred() {
+                let milestone_label = match action.kind {
+                    EventActionKind::SetRtpc { .. } => "M5 (RTPC)",
+                    _ => "M6 (Music)",
+                };
+                report.push_error(
+                    DiagnosticCode::DeferredFeatureUnsupported,
+                    EntityType::Event,
+                    event_id,
+                    format!("events.{event_id}.actions[{idx}].type"),
+                    format!(
+                        "Event '{event_id}' action[{idx}] uses deferred {milestone_label} action type '{}'.",
+                        action.kind.action_type()
+                    ),
+                );
+                continue;
+            }
+
+            if let Some(delay) = action.delay
+                && (!delay.is_finite() || delay < 0.0)
+            {
+                report.push_error(
+                    DiagnosticCode::InvalidEventActionOption,
+                    EntityType::Event,
+                    event_id,
+                    format!("events.{event_id}.actions[{idx}].delay"),
+                    format!(
+                        "Event '{event_id}' action[{idx}] delay must be finite and >= 0.0, got {delay}."
+                    ),
+                );
+            }
+
+            if let Some(probability) = action.probability
+                && (!probability.is_finite() || !(0.0..=1.0).contains(&probability))
+            {
+                report.push_error(
+                    DiagnosticCode::InvalidEventActionOption,
+                    EntityType::Event,
+                    event_id,
+                    format!("events.{event_id}.actions[{idx}].probability"),
+                    format!(
+                        "Event '{event_id}' action[{idx}] probability must be finite and in 0.0..=1.0, got {probability}."
+                    ),
+                );
+            }
+
+            for (t_idx, tag) in action.tags.iter().enumerate() {
+                if tag.trim().is_empty() {
+                    report.push_error(
+                        DiagnosticCode::InvalidEventActionOption,
+                        EntityType::Event,
+                        event_id,
+                        format!("events.{event_id}.actions[{idx}].tags[{t_idx}]"),
+                        format!(
+                            "Event '{event_id}' action[{idx}] tags[{t_idx}] must not be empty or whitespace."
+                        ),
+                    );
                 }
-                EventAction::Stop { target, options } => {
-                    if !project.sounds.contains_key(target) {
-                        report.push_error(
-                            DiagnosticCode::UnknownSoundReference,
-                            EntityType::Event,
-                            event_id,
-                            target_field,
-                            format!(
-                                "Event '{event_id}' action[{idx}] targets unknown sound '{target}'."
-                            ),
-                        );
-                    }
+            }
+
+            let target_field = format!("events.{event_id}.actions[{idx}].target");
+            match &action.kind {
+                EventActionKind::Play { target }
+                | EventActionKind::Pause { target }
+                | EventActionKind::Resume { target } => {
+                    validate_sound_target(project, event_id, idx, target, &target_field, report);
+                }
+                EventActionKind::Stop { target, options } => {
+                    validate_sound_target(project, event_id, idx, target, &target_field, report);
                     if let Some(opts) = options
                         && let Some(fade_out) = opts.fade_out
                         && (!fade_out.is_finite() || fade_out < 0.0)
@@ -1344,7 +1474,237 @@ fn validate_events(project: &StudioProject, report: &mut ValidationReport) {
                         );
                     }
                 }
+                EventActionKind::SetMixerState { snapshot_name } => {
+                    let snapshot_field = format!("events.{event_id}.actions[{idx}].snapshotName");
+                    validate_snapshot_target(
+                        project,
+                        event_id,
+                        idx,
+                        snapshot_name,
+                        &snapshot_field,
+                        report,
+                    );
+                }
+                EventActionKind::AddMixerModifier {
+                    snapshot_name,
+                    modifier_id,
+                    priority,
+                } => {
+                    let snapshot_field = format!("events.{event_id}.actions[{idx}].snapshotName");
+                    validate_snapshot_target(
+                        project,
+                        event_id,
+                        idx,
+                        snapshot_name,
+                        &snapshot_field,
+                        report,
+                    );
+                    if modifier_id.trim().is_empty() {
+                        report.push_error(
+                            DiagnosticCode::EmptyIdentifier,
+                            EntityType::Event,
+                            event_id,
+                            format!("events.{event_id}.actions[{idx}].modifierId"),
+                            format!(
+                                "Event '{event_id}' action[{idx}] modifierId must not be empty."
+                            ),
+                        );
+                    }
+                    if let Some(prio) = priority
+                        && !prio.is_finite()
+                    {
+                        report.push_error(
+                            DiagnosticCode::InvalidEventActionOption,
+                            EntityType::Event,
+                            event_id,
+                            format!("events.{event_id}.actions[{idx}].priority"),
+                            format!(
+                                "Event '{event_id}' action[{idx}] priority must be finite, got {prio}."
+                            ),
+                        );
+                    }
+                }
+                EventActionKind::RemoveMixerModifier { modifier_id } => {
+                    if modifier_id.trim().is_empty() {
+                        report.push_error(
+                            DiagnosticCode::EmptyIdentifier,
+                            EntityType::Event,
+                            event_id,
+                            format!("events.{event_id}.actions[{idx}].modifierId"),
+                            format!(
+                                "Event '{event_id}' action[{idx}] modifierId must not be empty."
+                            ),
+                        );
+                    }
+                }
+                EventActionKind::TriggerEvent { target } => {
+                    if target.trim().is_empty() {
+                        report.push_error(
+                            DiagnosticCode::EmptyIdentifier,
+                            EntityType::Event,
+                            event_id,
+                            target_field,
+                            format!(
+                                "Event '{event_id}' action[{idx}] trigger_event target must not be empty."
+                            ),
+                        );
+                    } else if target == event_id {
+                        report.push_error(
+                            DiagnosticCode::SelfEventTrigger,
+                            EntityType::Event,
+                            event_id,
+                            target_field,
+                            format!(
+                                "Event '{event_id}' action[{idx}] triggers itself (self-loop)."
+                            ),
+                        );
+                    } else if !project.events.contains_key(target) {
+                        report.push_error(
+                            DiagnosticCode::UnknownEventReference,
+                            EntityType::Event,
+                            event_id,
+                            target_field,
+                            format!(
+                                "Event '{event_id}' action[{idx}] targets unknown event '{target}'."
+                            ),
+                        );
+                    }
+                }
+                EventActionKind::LoadBank { target } | EventActionKind::UnloadBank { target } => {
+                    validate_bank_target(project, event_id, idx, target, &target_field, report);
+                }
+                EventActionKind::CancelPending {
+                    target_tags,
+                    stop_active_voices,
+                } => {
+                    if target_tags.is_empty() {
+                        report.push_error(
+                            DiagnosticCode::InvalidEventActionOption,
+                            EntityType::Event,
+                            event_id,
+                            format!("events.{event_id}.actions[{idx}].targetTags"),
+                            format!(
+                                "Event '{event_id}' action[{idx}] cancel_pending requires at least one target tag."
+                            ),
+                        );
+                    } else {
+                        for (t_idx, tag) in target_tags.iter().enumerate() {
+                            if tag.trim().is_empty() {
+                                report.push_error(
+                                    DiagnosticCode::InvalidEventActionOption,
+                                    EntityType::Event,
+                                    event_id,
+                                    format!("events.{event_id}.actions[{idx}].targetTags[{t_idx}]"),
+                                    format!(
+                                        "Event '{event_id}' action[{idx}] targetTags[{t_idx}] must not be empty or whitespace."
+                                    ),
+                                );
+                            }
+                        }
+                    }
+
+                    if *stop_active_voices == Some(false) {
+                        report.push_warning(
+                            DiagnosticCode::CancelPendingStopActiveVoicesQuirk,
+                            EntityType::Event,
+                            event_id,
+                            format!("events.{event_id}.actions[{idx}].stopActiveVoices"),
+                            format!(
+                                "Event '{event_id}' action[{idx}] sets stopActiveVoices=false; SceneGrid Console 7dfbcb35 AudioEventOrchestrator.handleCancelPendingAction() ignores stopActiveVoices and always stops matching active tagged playbacks."
+                            ),
+                        );
+                    }
+                }
+                EventActionKind::SetRtpc { .. }
+                | EventActionKind::StartLoop { .. }
+                | EventActionKind::StopLoop { .. }
+                | EventActionKind::MusicTransition { .. }
+                | EventActionKind::PlayStinger { .. } => {}
             }
+        }
+    }
+
+    detect_event_trigger_cycles(project, report);
+}
+
+fn detect_event_trigger_cycles(project: &StudioProject, report: &mut ValidationReport) {
+    let mut adjacency = BTreeMap::<&str, BTreeMap<&str, usize>>::new();
+    for (event_id, event) in &project.events {
+        let edges = adjacency.entry(event_id.as_str()).or_default();
+        for (idx, action) in event.actions.iter().enumerate() {
+            if let EventActionKind::TriggerEvent { target } = &action.kind
+                && target != event_id
+                && project.events.contains_key(target)
+            {
+                edges.entry(target.as_str()).or_insert(idx);
+            }
+        }
+    }
+
+    let mut visited = BTreeSet::<&str>::new();
+    let mut visiting = BTreeSet::<&str>::new();
+    let mut path = Vec::<&str>::new();
+
+    fn dfs<'a>(
+        event_id: &'a str,
+        adjacency: &BTreeMap<&'a str, BTreeMap<&'a str, usize>>,
+        visited: &mut BTreeSet<&'a str>,
+        visiting: &mut BTreeSet<&'a str>,
+        path: &mut Vec<&'a str>,
+        report: &mut ValidationReport,
+    ) {
+        if visiting.contains(event_id) {
+            if let Some(cycle_start) = path.iter().position(|id| *id == event_id) {
+                let mut cycle: Vec<&str> = path[cycle_start..].to_vec();
+                cycle.push(event_id);
+                let origin_event = path.last().copied().unwrap_or(event_id);
+                let action_idx = adjacency
+                    .get(origin_event)
+                    .and_then(|targets| targets.get(event_id))
+                    .copied()
+                    .unwrap_or(0);
+                report.push_error(
+                    DiagnosticCode::CyclicEventTrigger,
+                    EntityType::Event,
+                    origin_event,
+                    format!("events.{origin_event}.actions[{action_idx}].target"),
+                    format!(
+                        "Event trigger cycle detected across trigger_event actions: {}.",
+                        cycle.join(" -> ")
+                    ),
+                );
+            }
+            return;
+        }
+
+        if visited.contains(event_id) {
+            return;
+        }
+
+        visiting.insert(event_id);
+        path.push(event_id);
+
+        if let Some(targets) = adjacency.get(event_id) {
+            for target_event in targets.keys() {
+                dfs(target_event, adjacency, visited, visiting, path, report);
+            }
+        }
+
+        path.pop();
+        visiting.remove(event_id);
+        visited.insert(event_id);
+    }
+
+    for event_id in project.events.keys() {
+        if !visited.contains(event_id.as_str()) {
+            dfs(
+                event_id.as_str(),
+                &adjacency,
+                &mut visited,
+                &mut visiting,
+                &mut path,
+                report,
+            );
         }
     }
 }

@@ -24,10 +24,10 @@ use scenegrid::export::{
     WavPackageExportResult,
 };
 use scenegrid::model::{
-    BankConfig, BusConfig, CliAliasMetadata, DuckingTarget, EventAction, EventConfig,
-    ExportPackagingMode, ExportSettings, ManifestPriority, SnapshotBusConfig, SnapshotConfig,
-    SnapshotSendOverride, SoundConfig, SoundDuckingConfig, SoundKind, StopOptions, StudioProject,
-    VariationConfig, VoiceConfig, VoiceVirtualization, WavAssetSpec,
+    BankConfig, BusConfig, CliAliasMetadata, DuckingTarget, EventAction, EventActionKind,
+    EventConfig, ExportPackagingMode, ExportSettings, ManifestPriority, SnapshotBusConfig,
+    SnapshotConfig, SnapshotSendOverride, SoundConfig, SoundDuckingConfig, SoundKind, StopOptions,
+    StudioProject, VariationConfig, VoiceConfig, VoiceVirtualization, WavAssetSpec,
 };
 use scenegrid::pcm;
 use scenegrid::validation::{self, DiagnosticCode, EntityType, ValidationReport};
@@ -1336,24 +1336,7 @@ impl StudioCore {
             .iter()
             .map(|(id, evt)| EventView {
                 id: id.clone(),
-                actions: evt
-                    .actions
-                    .iter()
-                    .map(|action| match action {
-                        EventAction::Play { target } => EventActionView {
-                            action_type: "play".to_string(),
-                            target: target.clone(),
-                            allow_tail: None,
-                            fade_out: None,
-                        },
-                        EventAction::Stop { target, options } => EventActionView {
-                            action_type: "stop".to_string(),
-                            target: target.clone(),
-                            allow_tail: options.as_ref().and_then(|o| o.allow_tail),
-                            fade_out: options.as_ref().and_then(|o| o.fade_out),
-                        },
-                    })
-                    .collect(),
+                actions: evt.actions.iter().map(event_action_to_view).collect(),
             })
             .collect();
 
@@ -1655,35 +1638,167 @@ impl StudioCore {
     }
 }
 
+fn event_action_to_view(action: &EventAction) -> EventActionView {
+    let mut view = EventActionView {
+        action_type: action.kind.action_type().to_string(),
+        target: String::new(),
+        allow_tail: None,
+        fade_out: None,
+        snapshot_name: None,
+        modifier_id: None,
+        priority: None,
+        target_tags: Vec::new(),
+        stop_active_voices: None,
+        delay: action.delay,
+        probability: action.probability,
+        tags: action.tags.clone(),
+    };
+
+    match &action.kind {
+        EventActionKind::Play { target }
+        | EventActionKind::Pause { target }
+        | EventActionKind::Resume { target }
+        | EventActionKind::TriggerEvent { target }
+        | EventActionKind::LoadBank { target }
+        | EventActionKind::UnloadBank { target } => {
+            view.target = target.clone();
+        }
+        EventActionKind::Stop { target, options } => {
+            view.target = target.clone();
+            view.allow_tail = options.as_ref().and_then(|o| o.allow_tail);
+            view.fade_out = options.as_ref().and_then(|o| o.fade_out);
+        }
+        EventActionKind::SetMixerState { snapshot_name } => {
+            view.snapshot_name = Some(snapshot_name.clone());
+        }
+        EventActionKind::AddMixerModifier {
+            snapshot_name,
+            modifier_id,
+            priority,
+        } => {
+            view.snapshot_name = Some(snapshot_name.clone());
+            view.modifier_id = Some(modifier_id.clone());
+            view.priority = *priority;
+        }
+        EventActionKind::RemoveMixerModifier { modifier_id } => {
+            view.modifier_id = Some(modifier_id.clone());
+        }
+        EventActionKind::CancelPending {
+            target_tags,
+            stop_active_voices,
+        } => {
+            view.target_tags = target_tags.clone();
+            view.stop_active_voices = *stop_active_voices;
+        }
+        EventActionKind::SetRtpc { extra }
+        | EventActionKind::StartLoop { extra }
+        | EventActionKind::StopLoop { extra }
+        | EventActionKind::MusicTransition { extra }
+        | EventActionKind::PlayStinger { extra } => {
+            if let Some(target_val) = extra.get("target").and_then(|v| v.as_str()) {
+                view.target = target_val.to_string();
+            } else if let Some(param_val) = extra.get("param").and_then(|v| v.as_str()) {
+                view.target = param_val.to_string();
+            }
+        }
+    }
+
+    view
+}
+
+fn event_action_field_path(event_id: &str, action_index: Option<usize>, field: &str) -> String {
+    match action_index {
+        Some(idx) => format!("events.{event_id}.actions[{idx}].{field}"),
+        None => format!("events.{event_id}.actions.{field}"),
+    }
+}
+
+fn single_event_action_validation_error(
+    code: DiagnosticCode,
+    event_id: &str,
+    action_index: Option<usize>,
+    field: &str,
+    message: String,
+) -> OperationError {
+    let mut report = ValidationReport::default();
+    report.push_error(
+        code,
+        EntityType::Event,
+        event_id,
+        event_action_field_path(event_id, action_index, field),
+        message,
+    );
+    OperationError::ValidationFailed(report)
+}
+
 fn build_event_action(
     event_id: &str,
     action_index: Option<usize>,
     input: &EventActionInput,
 ) -> Result<EventAction, OperationError> {
-    let target = input.target.trim().to_string();
-    ensure_non_empty_id(EntityType::Sound, &target)?;
+    if let Some(delay) = input.delay
+        && (!delay.is_finite() || delay < 0.0)
+    {
+        return Err(single_event_action_validation_error(
+            DiagnosticCode::InvalidEventActionOption,
+            event_id,
+            action_index,
+            "delay",
+            format!("Event '{event_id}' action delay must be finite and >= 0.0, got {delay}."),
+        ));
+    }
 
-    match input.action_type.trim().to_ascii_lowercase().as_str() {
-        "play" => Ok(EventAction::Play { target }),
+    if let Some(probability) = input.probability
+        && (!probability.is_finite() || !(0.0..=1.0).contains(&probability))
+    {
+        return Err(single_event_action_validation_error(
+            DiagnosticCode::InvalidEventActionOption,
+            event_id,
+            action_index,
+            "probability",
+            format!(
+                "Event '{event_id}' action probability must be finite and in 0.0..=1.0, got {probability}."
+            ),
+        ));
+    }
+
+    let mut normalized_tags = Vec::with_capacity(input.tags.len());
+    for (t_idx, raw_tag) in input.tags.iter().enumerate() {
+        let trimmed = raw_tag.trim();
+        if trimmed.is_empty() {
+            return Err(single_event_action_validation_error(
+                DiagnosticCode::InvalidEventActionOption,
+                event_id,
+                action_index,
+                &format!("tags[{t_idx}]"),
+                format!("Event '{event_id}' action tags[{t_idx}] must not be empty or whitespace."),
+            ));
+        }
+        normalized_tags.push(trimmed.to_string());
+    }
+
+    let action_type = input.action_type.trim().to_ascii_lowercase();
+    let kind = match action_type.as_str() {
+        "play" => {
+            let target = input.target.trim().to_string();
+            ensure_non_empty_id(EntityType::Sound, &target)?;
+            EventActionKind::Play { target }
+        }
         "stop" => {
+            let target = input.target.trim().to_string();
+            ensure_non_empty_id(EntityType::Sound, &target)?;
             if let Some(fade_out) = input.fade_out
                 && (!fade_out.is_finite() || fade_out < 0.0)
             {
-                let field_path = match action_index {
-                    Some(idx) => format!("events.{event_id}.actions[{idx}].options.fade_out"),
-                    None => format!("events.{event_id}.actions.options.fade_out"),
-                };
-                let mut report = ValidationReport::default();
-                report.push_error(
+                return Err(single_event_action_validation_error(
                     DiagnosticCode::InvalidEventActionOption,
-                    EntityType::Event,
                     event_id,
-                    field_path,
+                    action_index,
+                    "options.fade_out",
                     format!(
                         "Event '{event_id}' stop action fade_out must be finite and >= 0.0, got {fade_out}."
                     ),
-                );
-                return Err(OperationError::ValidationFailed(report));
+                ));
             }
 
             let options = if input.allow_tail || input.fade_out.is_some() {
@@ -1694,13 +1809,150 @@ fn build_event_action(
             } else {
                 None
             };
-            Ok(EventAction::Stop { target, options })
+            EventActionKind::Stop { target, options }
         }
-        other => Err(OperationError::InvalidIdentifier {
-            entity_type: EntityType::Event,
-            id: other.to_string(),
-        }),
-    }
+        "pause" => {
+            let target = input.target.trim().to_string();
+            ensure_non_empty_id(EntityType::Sound, &target)?;
+            EventActionKind::Pause { target }
+        }
+        "resume" => {
+            let target = input.target.trim().to_string();
+            ensure_non_empty_id(EntityType::Sound, &target)?;
+            EventActionKind::Resume { target }
+        }
+        "set_mixer_state" => {
+            let snapshot_name = input
+                .snapshot_name
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            ensure_non_empty_id(EntityType::Snapshot, &snapshot_name)?;
+            EventActionKind::SetMixerState { snapshot_name }
+        }
+        "add_mixer_modifier" => {
+            let snapshot_name = input
+                .snapshot_name
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            ensure_non_empty_id(EntityType::Snapshot, &snapshot_name)?;
+            let modifier_id = input
+                .modifier_id
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            ensure_non_empty_id(EntityType::Event, &modifier_id)?;
+            if let Some(priority) = input.priority
+                && !priority.is_finite()
+            {
+                return Err(single_event_action_validation_error(
+                    DiagnosticCode::InvalidEventActionOption,
+                    event_id,
+                    action_index,
+                    "priority",
+                    format!(
+                        "Event '{event_id}' add_mixer_modifier priority must be finite, got {priority}."
+                    ),
+                ));
+            }
+            EventActionKind::AddMixerModifier {
+                snapshot_name,
+                modifier_id,
+                priority: input.priority,
+            }
+        }
+        "remove_mixer_modifier" => {
+            let modifier_id = input
+                .modifier_id
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            ensure_non_empty_id(EntityType::Event, &modifier_id)?;
+            EventActionKind::RemoveMixerModifier { modifier_id }
+        }
+        "trigger_event" => {
+            let target = input.target.trim().to_string();
+            ensure_non_empty_id(EntityType::Event, &target)?;
+            EventActionKind::TriggerEvent { target }
+        }
+        "load_bank" => {
+            let target = input.target.trim().to_string();
+            ensure_non_empty_id(EntityType::Bank, &target)?;
+            EventActionKind::LoadBank { target }
+        }
+        "unload_bank" => {
+            let target = input.target.trim().to_string();
+            ensure_non_empty_id(EntityType::Bank, &target)?;
+            EventActionKind::UnloadBank { target }
+        }
+        "cancel_pending" => {
+            if input.target_tags.is_empty() {
+                return Err(single_event_action_validation_error(
+                    DiagnosticCode::InvalidEventActionOption,
+                    event_id,
+                    action_index,
+                    "targetTags",
+                    format!(
+                        "Event '{event_id}' cancel_pending action requires at least one target tag."
+                    ),
+                ));
+            }
+            let mut normalized_target_tags = Vec::with_capacity(input.target_tags.len());
+            for (t_idx, raw_tag) in input.target_tags.iter().enumerate() {
+                let trimmed = raw_tag.trim();
+                if trimmed.is_empty() {
+                    return Err(single_event_action_validation_error(
+                        DiagnosticCode::InvalidEventActionOption,
+                        event_id,
+                        action_index,
+                        &format!("targetTags[{t_idx}]"),
+                        format!(
+                            "Event '{event_id}' cancel_pending targetTags[{t_idx}] must not be empty or whitespace."
+                        ),
+                    ));
+                }
+                normalized_target_tags.push(trimmed.to_string());
+            }
+            EventActionKind::CancelPending {
+                target_tags: normalized_target_tags,
+                stop_active_voices: input.stop_active_voices,
+            }
+        }
+        "set_rtpc" | "start_loop" | "stop_loop" | "music_transition" | "play_stinger" => {
+            let milestone = if action_type == "set_rtpc" {
+                "M5 (RTPC)"
+            } else {
+                "M6 (Music)"
+            };
+            return Err(single_event_action_validation_error(
+                DiagnosticCode::DeferredFeatureUnsupported,
+                event_id,
+                action_index,
+                "type",
+                format!(
+                    "Event '{event_id}' action type '{action_type}' belongs to deferred {milestone}."
+                ),
+            ));
+        }
+        other => {
+            return Err(OperationError::InvalidIdentifier {
+                entity_type: EntityType::Event,
+                id: other.to_string(),
+            });
+        }
+    };
+
+    Ok(EventAction {
+        kind,
+        delay: input.delay,
+        probability: input.probability,
+        tags: normalized_tags,
+    })
 }
 
 fn out_of_range_event_action_error(

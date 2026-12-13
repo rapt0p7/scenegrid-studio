@@ -255,7 +255,7 @@ struct StopOptionsDto {
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-enum EventActionDto {
+enum EventActionKindDto {
     Play {
         target: String,
     },
@@ -264,6 +264,55 @@ enum EventActionDto {
         #[serde(skip_serializing_if = "Option::is_none")]
         options: Option<StopOptionsDto>,
     },
+    Pause {
+        target: String,
+    },
+    Resume {
+        target: String,
+    },
+    SetMixerState {
+        #[serde(rename = "snapshotName")]
+        snapshot_name: String,
+    },
+    AddMixerModifier {
+        #[serde(rename = "snapshotName")]
+        snapshot_name: String,
+        #[serde(rename = "modifierId")]
+        modifier_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        priority: Option<f64>,
+    },
+    RemoveMixerModifier {
+        #[serde(rename = "modifierId")]
+        modifier_id: String,
+    },
+    TriggerEvent {
+        target: String,
+    },
+    LoadBank {
+        target: String,
+    },
+    UnloadBank {
+        target: String,
+    },
+    CancelPending {
+        #[serde(rename = "targetTags")]
+        target_tags: Vec<String>,
+        #[serde(rename = "stopActiveVoices", skip_serializing_if = "Option::is_none")]
+        stop_active_voices: Option<bool>,
+    },
+}
+
+#[derive(Debug, Serialize)]
+struct EventActionDto {
+    #[serde(flatten)]
+    kind: EventActionKindDto,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delay: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probability: Option<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1610,17 +1659,85 @@ fn normalize_project_config(
             let actions = event
                 .actions
                 .iter()
-                .map(|action| match action {
-                    super::model::EventAction::Play { target } => EventActionDto::Play {
-                        target: target.clone(),
-                    },
-                    super::model::EventAction::Stop { target, options } => EventActionDto::Stop {
-                        target: target.clone(),
-                        options: options.as_ref().map(|opts| StopOptionsDto {
-                            allow_tail: opts.allow_tail,
-                            fade_out: opts.fade_out,
-                        }),
-                    },
+                .filter_map(|action| {
+                    let kind = match &action.kind {
+                        super::model::EventActionKind::Play { target } => {
+                            EventActionKindDto::Play {
+                                target: target.clone(),
+                            }
+                        }
+                        super::model::EventActionKind::Stop { target, options } => {
+                            EventActionKindDto::Stop {
+                                target: target.clone(),
+                                options: options.as_ref().map(|opts| StopOptionsDto {
+                                    allow_tail: opts.allow_tail,
+                                    fade_out: opts.fade_out,
+                                }),
+                            }
+                        }
+                        super::model::EventActionKind::Pause { target } => {
+                            EventActionKindDto::Pause {
+                                target: target.clone(),
+                            }
+                        }
+                        super::model::EventActionKind::Resume { target } => {
+                            EventActionKindDto::Resume {
+                                target: target.clone(),
+                            }
+                        }
+                        super::model::EventActionKind::SetMixerState { snapshot_name } => {
+                            EventActionKindDto::SetMixerState {
+                                snapshot_name: snapshot_name.clone(),
+                            }
+                        }
+                        super::model::EventActionKind::AddMixerModifier {
+                            snapshot_name,
+                            modifier_id,
+                            priority,
+                        } => EventActionKindDto::AddMixerModifier {
+                            snapshot_name: snapshot_name.clone(),
+                            modifier_id: modifier_id.clone(),
+                            priority: *priority,
+                        },
+                        super::model::EventActionKind::RemoveMixerModifier { modifier_id } => {
+                            EventActionKindDto::RemoveMixerModifier {
+                                modifier_id: modifier_id.clone(),
+                            }
+                        }
+                        super::model::EventActionKind::TriggerEvent { target } => {
+                            EventActionKindDto::TriggerEvent {
+                                target: target.clone(),
+                            }
+                        }
+                        super::model::EventActionKind::LoadBank { target } => {
+                            EventActionKindDto::LoadBank {
+                                target: target.clone(),
+                            }
+                        }
+                        super::model::EventActionKind::UnloadBank { target } => {
+                            EventActionKindDto::UnloadBank {
+                                target: target.clone(),
+                            }
+                        }
+                        super::model::EventActionKind::CancelPending {
+                            target_tags,
+                            stop_active_voices,
+                        } => EventActionKindDto::CancelPending {
+                            target_tags: target_tags.clone(),
+                            stop_active_voices: *stop_active_voices,
+                        },
+                        super::model::EventActionKind::SetRtpc { .. }
+                        | super::model::EventActionKind::StartLoop { .. }
+                        | super::model::EventActionKind::StopLoop { .. }
+                        | super::model::EventActionKind::MusicTransition { .. }
+                        | super::model::EventActionKind::PlayStinger { .. } => return None,
+                    };
+                    Some(EventActionDto {
+                        kind,
+                        delay: action.delay,
+                        probability: action.probability,
+                        tags: action.tags.clone(),
+                    })
                 })
                 .collect();
             (event_id.clone(), EventDto { actions })

@@ -8,9 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::scenegrid::SceneGridBoundaryInfo;
 pub use crate::scenegrid::model::{
-    BiquadFilterType, BusFilterConfig, BusSidechainConfig, DuckingTarget, ExportPackagingMode,
-    SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig, SpatialConfig,
-    SpatialDistanceModel, SpatialPanningModel, SpatialSetting,
+    BiquadFilterType, BusFilterConfig, BusSidechainConfig, DuckingTarget, EventAction,
+    EventActionKind, ExportPackagingMode, SnapshotFilterOverride, SnapshotSendOverride,
+    SoundDuckingConfig, SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting,
+    StopOptions,
 };
 use crate::scenegrid::validation::{Diagnostic, EntityType, ValidationReport};
 
@@ -177,14 +178,31 @@ pub struct SnapshotBusOverrideInput {
     pub sends: BTreeMap<String, SnapshotSendOverride>,
 }
 
-/// Milestone 1 event action upsert input (`play` or `stop`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Event action upsert input supporting M1 (`play`, `stop`) and M3 non-RTPC/non-Music actions
+/// plus action-level metadata (`delay`, `probability`, `tags`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EventActionInput {
     pub event_id: String,
     pub action_type: String,
     pub target: String,
     pub allow_tail: bool,
     pub fade_out: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modifier_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_active_voices: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probability: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// Milestone 1 WAV asset reference upsert input.
@@ -286,6 +304,22 @@ pub struct EventActionView {
     pub target: String,
     pub allow_tail: Option<bool>,
     pub fade_out: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modifier_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_active_voices: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probability: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 /// Read-only view of one event.

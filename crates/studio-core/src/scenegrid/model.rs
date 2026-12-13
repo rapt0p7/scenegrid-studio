@@ -703,10 +703,12 @@ pub struct StopOptions {
     pub fade_out: Option<f64>,
 }
 
-/// Minimal Milestone 1 event actions (`play` and `stop`).
+/// Discriminated SceneGrid event action payload (`EventAction` variants).
+///
+/// Supports the 11 M1+M3 non-RTPC / non-Music actions plus lossless deferred M5/M6 variants.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum EventAction {
+pub enum EventActionKind {
     Play {
         target: String,
     },
@@ -715,9 +717,231 @@ pub enum EventAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         options: Option<StopOptions>,
     },
+    Pause {
+        target: String,
+    },
+    Resume {
+        target: String,
+    },
+    SetMixerState {
+        snapshot_name: String,
+    },
+    AddMixerModifier {
+        snapshot_name: String,
+        modifier_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        priority: Option<f64>,
+    },
+    RemoveMixerModifier {
+        modifier_id: String,
+    },
+    TriggerEvent {
+        target: String,
+    },
+    LoadBank {
+        target: String,
+    },
+    UnloadBank {
+        target: String,
+    },
+    CancelPending {
+        #[serde(default)]
+        target_tags: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop_active_voices: Option<bool>,
+    },
+    /// Deferred to M5 (RTPC).
+    SetRtpc {
+        #[serde(default, flatten)]
+        extra: BTreeMap<String, serde_json::Value>,
+    },
+    /// Deferred to M6 (Music / SmartLoop).
+    StartLoop {
+        #[serde(default, flatten)]
+        extra: BTreeMap<String, serde_json::Value>,
+    },
+    /// Deferred to M6 (Music / SmartLoop).
+    StopLoop {
+        #[serde(default, flatten)]
+        extra: BTreeMap<String, serde_json::Value>,
+    },
+    /// Deferred to M6 (Music / SmartLoop).
+    MusicTransition {
+        #[serde(default, flatten)]
+        extra: BTreeMap<String, serde_json::Value>,
+    },
+    /// Deferred to M6 (Music / SmartLoop).
+    PlayStinger {
+        #[serde(default, flatten)]
+        extra: BTreeMap<String, serde_json::Value>,
+    },
 }
 
-/// Milestone 1 event definition (`IEventConfig`).
+impl EventActionKind {
+    /// Returns the exact SceneGrid Console wire `"type"` string for this action.
+    pub const fn action_type(&self) -> &'static str {
+        match self {
+            Self::Play { .. } => "play",
+            Self::Stop { .. } => "stop",
+            Self::Pause { .. } => "pause",
+            Self::Resume { .. } => "resume",
+            Self::SetMixerState { .. } => "set_mixer_state",
+            Self::AddMixerModifier { .. } => "add_mixer_modifier",
+            Self::RemoveMixerModifier { .. } => "remove_mixer_modifier",
+            Self::TriggerEvent { .. } => "trigger_event",
+            Self::LoadBank { .. } => "load_bank",
+            Self::UnloadBank { .. } => "unload_bank",
+            Self::CancelPending { .. } => "cancel_pending",
+            Self::SetRtpc { .. } => "set_rtpc",
+            Self::StartLoop { .. } => "start_loop",
+            Self::StopLoop { .. } => "stop_loop",
+            Self::MusicTransition { .. } => "music_transition",
+            Self::PlayStinger { .. } => "play_stinger",
+        }
+    }
+
+    /// Returns `true` when this action belongs to a still-deferred milestone (M5 RTPC or M6 Music).
+    pub const fn is_deferred(&self) -> bool {
+        matches!(
+            self,
+            Self::SetRtpc { .. }
+                | Self::StartLoop { .. }
+                | Self::StopLoop { .. }
+                | Self::MusicTransition { .. }
+                | Self::PlayStinger { .. }
+        )
+    }
+}
+
+/// SceneGrid event action (`IBaseEventAction` metadata + `EventActionKind` payload).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EventAction {
+    #[serde(flatten)]
+    pub kind: EventActionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probability: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+impl EventAction {
+    /// Wraps an `EventActionKind` with empty action-level metadata.
+    pub const fn new(kind: EventActionKind) -> Self {
+        Self {
+            kind,
+            delay: None,
+            probability: None,
+            tags: Vec::new(),
+        }
+    }
+
+    /// Creates a `play` action targeting `SoundId`.
+    pub fn play(target: impl Into<String>) -> Self {
+        Self::new(EventActionKind::Play {
+            target: target.into(),
+        })
+    }
+
+    /// Creates a `stop` action targeting `SoundId` with optional `StopOptions`.
+    pub fn stop(target: impl Into<String>, options: Option<StopOptions>) -> Self {
+        Self::new(EventActionKind::Stop {
+            target: target.into(),
+            options,
+        })
+    }
+
+    /// Creates a `pause` action targeting `SoundId`.
+    pub fn pause(target: impl Into<String>) -> Self {
+        Self::new(EventActionKind::Pause {
+            target: target.into(),
+        })
+    }
+
+    /// Creates a `resume` action targeting `SoundId`.
+    pub fn resume(target: impl Into<String>) -> Self {
+        Self::new(EventActionKind::Resume {
+            target: target.into(),
+        })
+    }
+
+    /// Creates a `set_mixer_state` action targeting `SnapshotId`.
+    pub fn set_mixer_state(snapshot_name: impl Into<String>) -> Self {
+        Self::new(EventActionKind::SetMixerState {
+            snapshot_name: snapshot_name.into(),
+        })
+    }
+
+    /// Creates an `add_mixer_modifier` action targeting `SnapshotId` and dynamic `LayerId`.
+    pub fn add_mixer_modifier(
+        snapshot_name: impl Into<String>,
+        modifier_id: impl Into<String>,
+        priority: Option<f64>,
+    ) -> Self {
+        Self::new(EventActionKind::AddMixerModifier {
+            snapshot_name: snapshot_name.into(),
+            modifier_id: modifier_id.into(),
+            priority,
+        })
+    }
+
+    /// Creates a `remove_mixer_modifier` action clearing `LayerId`.
+    pub fn remove_mixer_modifier(modifier_id: impl Into<String>) -> Self {
+        Self::new(EventActionKind::RemoveMixerModifier {
+            modifier_id: modifier_id.into(),
+        })
+    }
+
+    /// Creates a `trigger_event` action targeting `EventId`.
+    pub fn trigger_event(target: impl Into<String>) -> Self {
+        Self::new(EventActionKind::TriggerEvent {
+            target: target.into(),
+        })
+    }
+
+    /// Creates a `load_bank` action targeting `BankId`.
+    pub fn load_bank(target: impl Into<String>) -> Self {
+        Self::new(EventActionKind::LoadBank {
+            target: target.into(),
+        })
+    }
+
+    /// Creates an `unload_bank` action targeting `BankId`.
+    pub fn unload_bank(target: impl Into<String>) -> Self {
+        Self::new(EventActionKind::UnloadBank {
+            target: target.into(),
+        })
+    }
+
+    /// Creates a `cancel_pending` action targeting `target_tags`.
+    pub fn cancel_pending(target_tags: Vec<String>, stop_active_voices: Option<bool>) -> Self {
+        Self::new(EventActionKind::CancelPending {
+            target_tags,
+            stop_active_voices,
+        })
+    }
+
+    /// Sets optional action execution delay in milliseconds (`>= 0`).
+    pub const fn with_delay(mut self, delay_ms: f64) -> Self {
+        self.delay = Some(delay_ms);
+        self
+    }
+
+    /// Sets optional action trigger probability in `0.0..=1.0`.
+    pub const fn with_probability(mut self, probability: f64) -> Self {
+        self.probability = Some(probability);
+        self
+    }
+
+    /// Sets action tags used by `cancel_pending`.
+    pub fn with_tags(mut self, tags: Vec<String>) -> Self {
+        self.tags = tags;
+        self
+    }
+}
+
+/// Event definition (`IEventConfig`: ordered list of `EventAction`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EventConfig {
     #[serde(default)]

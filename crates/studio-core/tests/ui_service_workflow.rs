@@ -151,6 +151,7 @@ fn full_user_workflow_and_save_open_relative_wav_export_round_trip() {
         target: "ping".to_string(),
         allow_tail: true,
         fade_out: Some(150.0),
+        ..EventActionInput::default()
     })
     .unwrap();
 
@@ -351,6 +352,7 @@ fn upsert_event_action_rejects_multi_action_event_and_preserves_actions() {
             target: "ambient_loop".to_string(),
             allow_tail: false,
             fade_out: None,
+            ..EventActionInput::default()
         })
         .unwrap_err();
 
@@ -375,13 +377,12 @@ fn upsert_event_action_rejects_multi_action_event_and_preserves_actions() {
         target: "ambient_loop".to_string(),
         allow_tail: false,
         fade_out: None,
+        ..EventActionInput::default()
     })
     .unwrap();
     assert_eq!(
         core.project().unwrap().events["start_music"].actions,
-        vec![EventAction::Play {
-            target: "ambient_loop".to_string()
-        }]
+        vec![EventAction::play("ambient_loop")]
     );
 
     // Updating an existing single-action event still works.
@@ -391,17 +392,18 @@ fn upsert_event_action_rejects_multi_action_event_and_preserves_actions() {
         target: "ambient_loop".to_string(),
         allow_tail: true,
         fade_out: Some(150.0),
+        ..EventActionInput::default()
     })
     .unwrap();
     assert_eq!(
         core.project().unwrap().events["start_music"].actions,
-        vec![EventAction::Stop {
-            target: "ambient_loop".to_string(),
-            options: Some(StopOptions {
+        vec![EventAction::stop(
+            "ambient_loop",
+            Some(StopOptions {
                 allow_tail: Some(true),
                 fade_out: Some(150.0),
             }),
-        }]
+        )]
     );
 
     // Updating an existing 0-action event also still works.
@@ -412,6 +414,7 @@ fn upsert_event_action_rejects_multi_action_event_and_preserves_actions() {
         target: "click_sfx".to_string(),
         allow_tail: false,
         fade_out: None,
+        ..EventActionInput::default()
     })
     .unwrap();
     assert_eq!(core.project().unwrap().events["empty_evt"].actions.len(), 1);
@@ -933,16 +936,14 @@ fn multi_action_event_list_operations_validation_round_trip_and_export() {
     assert_eq!(
         core.project().unwrap().events["ui_click"].actions,
         vec![
-            EventAction::Play {
-                target: "click_sfx".to_string()
-            },
-            EventAction::Stop {
-                target: "ambient_loop".to_string(),
-                options: Some(StopOptions {
+            EventAction::play("click_sfx"),
+            EventAction::stop(
+                "ambient_loop",
+                Some(StopOptions {
                     allow_tail: Some(true),
                     fade_out: Some(250.0),
                 }),
-            },
+            ),
         ]
     );
 
@@ -954,6 +955,7 @@ fn multi_action_event_list_operations_validation_round_trip_and_export() {
             target: "ambient_loop".to_string(),
             allow_tail: false,
             fade_out: None,
+            ..EventActionInput::default()
         })
         .unwrap();
     assert_eq!(new_idx, 2);
@@ -968,25 +970,22 @@ fn multi_action_event_list_operations_validation_round_trip_and_export() {
             target: "ambient_loop".to_string(),
             allow_tail: false,
             fade_out: Some(120.0),
+            ..EventActionInput::default()
         },
     )
     .unwrap();
     assert_eq!(
         core.project().unwrap().events["ui_click"].actions,
         vec![
-            EventAction::Play {
-                target: "click_sfx".to_string()
-            },
-            EventAction::Stop {
-                target: "ambient_loop".to_string(),
-                options: Some(StopOptions {
+            EventAction::play("click_sfx"),
+            EventAction::stop(
+                "ambient_loop",
+                Some(StopOptions {
                     allow_tail: None,
                     fade_out: Some(120.0),
                 }),
-            },
-            EventAction::Play {
-                target: "ambient_loop".to_string()
-            },
+            ),
+            EventAction::play("ambient_loop"),
         ]
     );
 
@@ -1004,43 +1003,32 @@ fn multi_action_event_list_operations_validation_round_trip_and_export() {
     assert_eq!(
         core.project().unwrap().events["ui_click"].actions,
         vec![
-            EventAction::Play {
-                target: "ambient_loop".to_string()
-            },
-            EventAction::Play {
-                target: "click_sfx".to_string()
-            },
-            EventAction::Stop {
-                target: "ambient_loop".to_string(),
-                options: Some(StopOptions {
+            EventAction::play("ambient_loop"),
+            EventAction::play("click_sfx"),
+            EventAction::stop(
+                "ambient_loop",
+                Some(StopOptions {
                     allow_tail: None,
                     fade_out: Some(120.0),
                 }),
-            },
+            ),
         ]
     );
 
     // Remove middle action [1] and preserve remaining order.
     let removed = core.remove_event_action_at("ui_click", 1).unwrap();
-    assert_eq!(
-        removed,
-        EventAction::Play {
-            target: "click_sfx".to_string()
-        }
-    );
+    assert_eq!(removed, EventAction::play("click_sfx"));
     assert_eq!(
         core.project().unwrap().events["ui_click"].actions,
         vec![
-            EventAction::Play {
-                target: "ambient_loop".to_string()
-            },
-            EventAction::Stop {
-                target: "ambient_loop".to_string(),
-                options: Some(StopOptions {
+            EventAction::play("ambient_loop"),
+            EventAction::stop(
+                "ambient_loop",
+                Some(StopOptions {
                     allow_tail: None,
                     fade_out: Some(120.0),
                 }),
-            },
+            ),
         ]
     );
 
@@ -1053,6 +1041,7 @@ fn multi_action_event_list_operations_validation_round_trip_and_export() {
             target: "click_sfx".to_string(),
             allow_tail: false,
             fade_out: None,
+            ..EventActionInput::default()
         }),
         Err(OperationError::InvalidIdentifier {
             entity_type: EntityType::Event,
@@ -1068,6 +1057,7 @@ fn multi_action_event_list_operations_validation_round_trip_and_export() {
                 target: "click_sfx".to_string(),
                 allow_tail: false,
                 fade_out: None,
+                ..EventActionInput::default()
             }
         ),
         Err(OperationError::EntityNotFound {
@@ -1082,6 +1072,7 @@ fn multi_action_event_list_operations_validation_round_trip_and_export() {
             target: " ".to_string(),
             allow_tail: false,
             fade_out: None,
+            ..EventActionInput::default()
         }),
         Err(OperationError::InvalidIdentifier {
             entity_type: EntityType::Sound,
@@ -1091,10 +1082,11 @@ fn multi_action_event_list_operations_validation_round_trip_and_export() {
     std::assert_matches!(
         core.append_event_action(EventActionInput {
             event_id: "ui_click".to_string(),
-            action_type: "pause".to_string(),
+            action_type: "unknown_action".to_string(),
             target: "click_sfx".to_string(),
             allow_tail: false,
             fade_out: None,
+            ..EventActionInput::default()
         }),
         Err(OperationError::InvalidIdentifier {
             entity_type: EntityType::Event,
@@ -1110,6 +1102,7 @@ fn multi_action_event_list_operations_validation_round_trip_and_export() {
                 target: "ambient_loop".to_string(),
                 allow_tail: true,
                 fade_out: Some(bad_fade),
+                ..EventActionInput::default()
             },
         ) else {
             panic!("expected ValidationFailed for fade_out {bad_fade}");
@@ -1129,6 +1122,7 @@ fn multi_action_event_list_operations_validation_round_trip_and_export() {
                 target: "click_sfx".to_string(),
                 allow_tail: false,
                 fade_out: None,
+                ..EventActionInput::default()
             },
         )
         .unwrap_err(),
