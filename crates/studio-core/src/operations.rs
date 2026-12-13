@@ -103,6 +103,8 @@ pub struct ExportConfigUpdate {
     pub asset_base_url: String,
     pub emit_bank_id: bool,
     pub emit_cli_handoff: bool,
+    #[serde(default)]
+    pub emit_registry_augmentation: bool,
     pub export_output_dir: Option<String>,
     #[serde(default)]
     pub ram_quota_mb: Option<f64>,
@@ -226,6 +228,8 @@ pub struct ProjectSummaryView {
     pub asset_base_url: String,
     pub emit_bank_id: bool,
     pub emit_cli_handoff: bool,
+    #[serde(default)]
+    pub emit_registry_augmentation: bool,
     pub ram_quota_mb: Option<f64>,
     pub global_voice_limit: Option<u32>,
     pub seed: Option<u64>,
@@ -359,6 +363,10 @@ pub struct DiagnosticView {
 pub struct ExportPlanPreview {
     pub packaging_mode: PackagingModeOption,
     pub output_dir: String,
+    #[serde(default)]
+    pub emit_registry_augmentation: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     pub planned_files: Vec<String>,
     pub assets: Vec<AssetPreviewView>,
     pub warnings: Vec<DiagnosticView>,
@@ -369,6 +377,10 @@ pub struct ExportPlanPreview {
 pub struct ExportOutcomeView {
     pub packaging_mode: PackagingModeOption,
     pub output_dir: String,
+    #[serde(default)]
+    pub emit_registry_augmentation: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     pub written_files: Vec<String>,
     pub copied_wavs: Vec<String>,
     pub warnings: Vec<DiagnosticView>,

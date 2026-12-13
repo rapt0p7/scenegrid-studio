@@ -1557,6 +1557,29 @@ export component MainWindow inherits Window {
                             }
                         }
 
+                        CheckBox {
+                            text: "Emit SceneGridRegistry augmentation (TS Barrel; requires @scene-grid/engine)";
+                            checked <=> AppState.emit-registry-augmentation;
+                        }
+
+                        if AppState.emit-registry-augmentation : Rectangle {
+                            background: AppState.packaging-mode-index == 2 ? Theme.surface-alt : Theme.warn-soft;
+                            border-color: AppState.packaging-mode-index == 2 ? Theme.surface-border : Theme.warn;
+                            border-width: 1px;
+                            border-radius: 6px;
+                            HorizontalLayout {
+                                padding: 8px;
+                                Text {
+                                    text: AppState.packaging-mode-index == 2
+                                        ? "Registry augmentation note: index.ts will emit declare module '@scene-grid/engine' (SoundIds, EventIds, BankIds, SnapshotIds); TypeScript compilation requires @scene-grid/engine."
+                                        : "Registry augmentation note: SceneGridRegistry augmentation applies only to ES / TypeScript Barrel exports (Combined JSON and Split JSON outputs are unchanged; TypeScript compilation requires @scene-grid/engine).";
+                                    color: AppState.packaging-mode-index == 2 ? Theme.text-secondary : Theme.warn;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
                         HorizontalLayout {
                             spacing: 8px;
                             FieldLabel { text: "RAM Quota (MiB)"; }

@@ -673,6 +673,7 @@ impl StudioCore {
         project.export_settings.asset_base_url = update.asset_base_url.trim().to_string();
         project.export_settings.emit_bank_id = update.emit_bank_id;
         project.export_settings.emit_cli_handoff = update.emit_cli_handoff;
+        project.export_settings.emit_registry_augmentation = update.emit_registry_augmentation;
         project.export_settings.ram_quota_mb = update.ram_quota_mb;
         project.export_settings.global_voice_limit = update.global_voice_limit;
         project.export_settings.seed = update.seed;
@@ -1217,6 +1218,7 @@ impl StudioCore {
             asset_base_url: project.export_settings.asset_base_url.clone(),
             emit_bank_id: project.export_settings.emit_bank_id,
             emit_cli_handoff: project.export_settings.emit_cli_handoff,
+            emit_registry_augmentation: project.export_settings.emit_registry_augmentation,
             ram_quota_mb: project.export_settings.ram_quota_mb,
             global_voice_limit: project.export_settings.global_voice_limit,
             seed: project.export_settings.seed,
@@ -1462,6 +1464,8 @@ impl StudioCore {
         Ok(ExportPlanPreview {
             packaging_mode: plan.packaging_mode.into(),
             output_dir: plan.output_dir.to_string_lossy().into_owned(),
+            emit_registry_augmentation: plan.emit_registry_augmentation,
+            notes: plan.notes,
             planned_files: plan.files.keys().cloned().collect(),
             assets,
             warnings: plan
@@ -1481,6 +1485,8 @@ impl StudioCore {
         Ok(ExportOutcomeView {
             packaging_mode: res.plan.packaging_mode.into(),
             output_dir: res.plan.output_dir.to_string_lossy().into_owned(),
+            emit_registry_augmentation: res.plan.emit_registry_augmentation,
+            notes: res.plan.notes,
             written_files: res
                 .written_files
                 .iter()

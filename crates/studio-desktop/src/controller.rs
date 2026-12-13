@@ -627,6 +627,7 @@ pub struct DesktopController {
     pub asset_base_url_input: String,
     pub emit_cli_handoff: bool,
     pub emit_bank_id: bool,
+    pub emit_registry_augmentation: bool,
     pub ram_quota_mb_input: String,
     pub global_voice_limit_input: String,
     pub seed_input: String,
@@ -675,6 +676,7 @@ impl DesktopController {
             asset_base_url_input: snapshot.summary.asset_base_url.clone(),
             emit_cli_handoff: snapshot.summary.emit_cli_handoff,
             emit_bank_id: snapshot.summary.emit_bank_id,
+            emit_registry_augmentation: snapshot.summary.emit_registry_augmentation,
             ram_quota_mb_input: format_opt_f64(snapshot.summary.ram_quota_mb),
             global_voice_limit_input: format_opt_display(snapshot.summary.global_voice_limit),
             seed_input: format_opt_display(snapshot.summary.seed),
@@ -2679,6 +2681,7 @@ impl DesktopController {
             || self.asset_base_url_input.trim() != self.snapshot.summary.asset_base_url
             || self.emit_bank_id != self.snapshot.summary.emit_bank_id
             || self.emit_cli_handoff != self.snapshot.summary.emit_cli_handoff
+            || self.emit_registry_augmentation != self.snapshot.summary.emit_registry_augmentation
             || export_output_dir.as_deref().unwrap_or("")
                 != self.snapshot.summary.export_output_dir
             || ram_quota_mb != self.snapshot.summary.ram_quota_mb
@@ -2690,6 +2693,7 @@ impl DesktopController {
             asset_base_url: self.asset_base_url_input.clone(),
             emit_bank_id: self.emit_bank_id,
             emit_cli_handoff: self.emit_cli_handoff,
+            emit_registry_augmentation: self.emit_registry_augmentation,
             export_output_dir,
             ram_quota_mb,
             global_voice_limit,
@@ -2815,6 +2819,7 @@ impl DesktopController {
                 if let Some(note) = self.runtime_scalar_omission_note() {
                     lines.push(note);
                 }
+                lines.extend(preview.notes.iter().cloned());
                 for file in &preview.planned_files {
                     lines.push(format!("[FILE] {file}"));
                 }
@@ -2883,6 +2888,7 @@ impl DesktopController {
                 if let Some(note) = self.runtime_scalar_omission_note() {
                     lines.push(note);
                 }
+                lines.extend(outcome.notes.iter().cloned());
                 for file in &outcome.written_files {
                     lines.push(format!("[WRITTEN] {file}"));
                 }
@@ -2936,6 +2942,7 @@ impl DesktopController {
         self.asset_base_url_input = s.asset_base_url.clone();
         self.emit_cli_handoff = s.emit_cli_handoff;
         self.emit_bank_id = s.emit_bank_id;
+        self.emit_registry_augmentation = s.emit_registry_augmentation;
         self.ram_quota_mb_input = format_opt_f64(s.ram_quota_mb);
         self.global_voice_limit_input = format_opt_display(s.global_voice_limit);
         self.seed_input = format_opt_display(s.seed);
@@ -8895,6 +8902,160 @@ mod tests {
                 .iter()
                 .any(|d| d.code == "cancel_pending_stop_active_voices_quirk")
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_registry_augmentation_toggle_round_trip_notes_and_export() {
+        let root = temp_dir("registry-augmentation");
+        let wav_path = root.join("raw/ping.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 48_000)).unwrap();
+
+        let proj_path = root.join("reg_aug.studio.json");
+        let out_combined = root.join("out_combined");
+        let out_split = root.join("out_split");
+        let out_ts = root.join("out_ts");
+        let out_ts_default = root.join("out_ts_default");
+
+        let mut ctrl = DesktopController::new();
+        assert!(!ctrl.emit_registry_augmentation);
+        assert!(!ctrl.snapshot.summary.emit_registry_augmentation);
+
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        ctrl.sound_form = SoundFormState {
+            id: "ping".to_string(),
+            bus_id: "master".to_string(),
+            source_path: "raw/ping.wav".to_string(),
+            bank_id: "core".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "quiet".to_string(),
+            bus_id: "master".to_string(),
+            gain: "0.5".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_override();
+
+        ctrl.event_form = EventFormState {
+            id: "play_ping".to_string(),
+            target: "ping".to_string(),
+            ..EventFormState::default()
+        };
+        ctrl.save_event_action();
+
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Toggle opt-in augmentation on -> marks dirty, updates summary, persists in .studio.json.
+        ctrl.emit_registry_augmentation = true;
+        ctrl.packaging_mode_index = 2;
+        ctrl.apply_export_settings();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert!(ctrl.has_unsaved_changes);
+        assert!(ctrl.snapshot.summary.emit_registry_augmentation);
+
+        ctrl.save_project();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert!(!ctrl.has_unsaved_changes);
+
+        let saved_raw = fs::read_to_string(&proj_path).unwrap();
+        assert!(saved_raw.contains("\"emit_registry_augmentation\": true"));
+
+        // Reopen in fresh controller -> restores emit_registry_augmentation = true.
+        let mut reopened = DesktopController::new();
+        reopened.project_path_input = proj_path.to_string_lossy().into_owned();
+        reopened.open_project();
+        assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+        assert!(reopened.emit_registry_augmentation);
+        assert!(reopened.snapshot.summary.emit_registry_augmentation);
+
+        // Plan & export Combined JSON and Split JSON -> outputs unchanged, preview notes warn TS Barrel only.
+        for (mode_idx, out_dir, label) in [
+            (0, &out_combined, "Combined JSON"),
+            (1, &out_split, "Split JSON"),
+        ] {
+            reopened.packaging_mode_index = mode_idx;
+            reopened.export_output_dir_input = out_dir.to_string_lossy().into_owned();
+            reopened.plan_export();
+            assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+            assert!(
+                reopened.export_preview_lines.iter().any(|line| {
+                    line.starts_with("[NOTE]")
+                        && line.contains(label)
+                        && line.contains("ES / TypeScript Barrel")
+                        && line.contains("@scene-grid/engine")
+                }),
+                "expected TS Barrel-only note for {label}, got {:?}",
+                reopened.export_preview_lines
+            );
+            reopened.export_package();
+            assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+            assert!(!out_dir.join("index.ts").exists());
+        }
+
+        // Plan & export TS Barrel -> preview note mentions SceneGridRegistry + @scene-grid/engine and index.ts matches Section 10.5.
+        reopened.packaging_mode_index = 2;
+        reopened.export_output_dir_input = out_ts.to_string_lossy().into_owned();
+        reopened.plan_export();
+        assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+        assert!(
+            reopened.export_preview_lines.iter().any(|line| {
+                line.starts_with("[NOTE]")
+                    && line.contains("SceneGridRegistry")
+                    && line.contains("@scene-grid/engine")
+            }),
+            "expected SceneGridRegistry note for TS Barrel, got {:?}",
+            reopened.export_preview_lines
+        );
+
+        reopened.export_package();
+        assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+        let index_ts = fs::read_to_string(out_ts.join("index.ts")).unwrap();
+        assert!(index_ts.contains("import type {} from '@scene-grid/engine';"));
+        assert!(index_ts.contains("declare module '@scene-grid/engine'"));
+        assert!(index_ts.contains("SoundIds: keyof typeof SoundMap;"));
+        assert!(index_ts.contains("EventIds: keyof typeof Events;"));
+        assert!(index_ts.contains("BankIds: keyof typeof BankManifest;"));
+        assert!(index_ts.contains("SnapshotIds: keyof typeof Snapshots;"));
+        assert!(!index_ts.contains("BusIds"));
+        assert!(!index_ts.contains("GameParamIds"));
+
+        // Toggle back off -> save omits field, TS Barrel reverts to standalone index.ts without notes.
+        reopened.emit_registry_augmentation = false;
+        reopened.export_output_dir_input = out_ts_default.to_string_lossy().into_owned();
+        reopened.plan_export();
+        assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+        assert!(
+            !reopened
+                .export_preview_lines
+                .iter()
+                .any(|line| line.contains("SceneGridRegistry"))
+        );
+        reopened.export_package();
+        assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+        let default_index_ts = fs::read_to_string(out_ts_default.join("index.ts")).unwrap();
+        assert!(!default_index_ts.contains("@scene-grid/engine"));
+        assert!(!default_index_ts.contains("declare module"));
+
+        reopened.save_project();
+        assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+        let reverted_raw = fs::read_to_string(&proj_path).unwrap();
+        assert!(!reverted_raw.contains("emit_registry_augmentation"));
 
         let _ = fs::remove_dir_all(&root);
     }

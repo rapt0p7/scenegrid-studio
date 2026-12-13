@@ -346,6 +346,7 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_asset_base_url(ctrl.asset_base_url_input.clone().into());
     state.set_emit_cli_handoff(ctrl.emit_cli_handoff);
     state.set_emit_bank_id(ctrl.emit_bank_id);
+    state.set_emit_registry_augmentation(ctrl.emit_registry_augmentation);
     state.set_export_ram_quota_mb(ctrl.ram_quota_mb_input.clone().into());
     state.set_export_global_voice_limit(ctrl.global_voice_limit_input.clone().into());
     state.set_export_seed(ctrl.seed_input.clone().into());
@@ -441,6 +442,7 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.asset_base_url_input = state.get_asset_base_url().into();
     ctrl.emit_cli_handoff = state.get_emit_cli_handoff();
     ctrl.emit_bank_id = state.get_emit_bank_id();
+    ctrl.emit_registry_augmentation = state.get_emit_registry_augmentation();
     ctrl.ram_quota_mb_input = state.get_export_ram_quota_mb().into();
     ctrl.global_voice_limit_input = state.get_export_global_voice_limit().into();
     ctrl.seed_input = state.get_export_seed().into();

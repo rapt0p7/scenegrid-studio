@@ -90,6 +90,10 @@ pub struct ExportSettings {
     /// `raw_asset_path` hints; exported WAVs are written once under `assets/`).
     #[serde(default)]
     pub emit_cli_handoff: bool,
+    /// Whether to emit opt-in `SceneGridRegistry` module augmentation in ES / TypeScript Barrel
+    /// `index.ts` (requires `@scene-grid/engine` during TypeScript compilation).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub emit_registry_augmentation: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ram_quota_mb: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,6 +109,7 @@ impl Default for ExportSettings {
             asset_base_url: default_asset_base_url(),
             emit_bank_id: false,
             emit_cli_handoff: false,
+            emit_registry_augmentation: false,
             ram_quota_mb: None,
             global_voice_limit: None,
             seed: None,

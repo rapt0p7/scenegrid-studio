@@ -99,10 +99,36 @@ pub struct PlannedPackageWavAsset {
 pub struct WavPackageExportPlan {
     pub packaging_mode: ExportPackagingMode,
     pub output_dir: PathBuf,
+    pub emit_registry_augmentation: bool,
+    pub notes: Vec<String>,
     pub assets: Vec<PlannedPackageWavAsset>,
     pub files: BTreeMap<String, String>,
     pub warnings: Vec<Diagnostic>,
     pub excludes_studio_metadata: bool,
+}
+
+/// Returns a concise export plan/preview note when `emit_registry_augmentation` is enabled.
+pub fn registry_augmentation_note(
+    packaging_mode: ExportPackagingMode,
+    emit_registry_augmentation: bool,
+) -> Option<String> {
+    if !emit_registry_augmentation {
+        return None;
+    }
+    match packaging_mode {
+        ExportPackagingMode::EsTypeScriptBarrel => Some(
+            "[NOTE] SceneGridRegistry augmentation is enabled in index.ts; TypeScript compilation requires '@scene-grid/engine'."
+                .to_string(),
+        ),
+        ExportPackagingMode::CombinedJson => Some(
+            "[NOTE] SceneGridRegistry augmentation is enabled, but applies only to ES / TypeScript Barrel exports (Combined JSON output is unchanged; TypeScript compilation requires '@scene-grid/engine')."
+                .to_string(),
+        ),
+        ExportPackagingMode::SplitJson => Some(
+            "[NOTE] SceneGridRegistry augmentation is enabled, but applies only to ES / TypeScript Barrel exports (Split JSON output is unchanged; TypeScript compilation requires '@scene-grid/engine')."
+                .to_string(),
+        ),
+    }
 }
 
 /// Summary of files and WAV assets written during an atomic package export transaction.
@@ -391,7 +417,11 @@ pub fn export_project(project: &StudioProject) -> Result<ExportBundle, Validatio
             insert_split_json_files(&combined, &mut files);
         }
         ExportPackagingMode::EsTypeScriptBarrel => {
-            insert_ts_barrel_files(&combined, &mut files);
+            insert_ts_barrel_files(
+                &combined,
+                project.export_settings.emit_registry_augmentation,
+                &mut files,
+            );
         }
     }
 
@@ -760,7 +790,11 @@ pub fn plan_wav_package_export(
             insert_split_json_files(&combined, &mut files);
         }
         ExportPackagingMode::EsTypeScriptBarrel => {
-            insert_ts_barrel_files(&combined, &mut files);
+            insert_ts_barrel_files(
+                &combined,
+                project.export_settings.emit_registry_augmentation,
+                &mut files,
+            );
         }
     }
 
@@ -878,6 +912,13 @@ pub fn plan_wav_package_export(
     Ok(WavPackageExportPlan {
         packaging_mode: project.export_settings.packaging_mode,
         output_dir: output_dir.to_path_buf(),
+        emit_registry_augmentation: project.export_settings.emit_registry_augmentation,
+        notes: registry_augmentation_note(
+            project.export_settings.packaging_mode,
+            project.export_settings.emit_registry_augmentation,
+        )
+        .into_iter()
+        .collect(),
         assets: planned_assets,
         files,
         warnings: report.warnings().cloned().collect(),
@@ -1476,6 +1517,7 @@ fn insert_split_json_files(
 
 fn insert_ts_barrel_files(
     combined: &SceneGridCombinedConfig,
+    emit_registry_augmentation: bool,
     files: &mut BTreeMap<String, String>,
 ) {
     files.insert(
@@ -1506,7 +1548,10 @@ fn insert_ts_barrel_files(
         "audio-sizes.json".to_string(),
         to_pretty_json(&combined.precalculated_sizes),
     );
-    files.insert("index.ts".to_string(), ts_barrel_index());
+    files.insert(
+        "index.ts".to_string(),
+        ts_barrel_index(emit_registry_augmentation),
+    );
 }
 
 fn bus_filter_to_dto(cfg: &BusFilterConfig) -> BusFilterDto {
@@ -1821,8 +1866,28 @@ fn to_ts_default_export<T: Serialize>(value: &T) -> String {
     format!("export default {json} as const;\n")
 }
 
-fn ts_barrel_index() -> String {
+fn ts_barrel_index(emit_registry_augmentation: bool) -> String {
+    if !emit_registry_augmentation {
+        return [
+            "export { default as Buses } from './Buses.js';",
+            "export { default as Snapshots } from './Snapshots.js';",
+            "export { default as SoundMap } from './SoundMap.js';",
+            "export { default as Events } from './Events.js';",
+            "export { default as BankManifest } from './BankManifest.js';",
+            "export { default as AudioSizes } from './audio-sizes.json' with { type: 'json' };",
+            "export { default as SoundManifest } from './sound-manifest.json' with { type: 'json' };",
+            "",
+        ]
+        .join("\n");
+    }
+
     [
+        "import type {} from '@scene-grid/engine';",
+        "import type BankManifest from './BankManifest.js';",
+        "import type Events from './Events.js';",
+        "import type Snapshots from './Snapshots.js';",
+        "import type SoundMap from './SoundMap.js';",
+        "",
         "export { default as Buses } from './Buses.js';",
         "export { default as Snapshots } from './Snapshots.js';",
         "export { default as SoundMap } from './SoundMap.js';",
@@ -1830,6 +1895,15 @@ fn ts_barrel_index() -> String {
         "export { default as BankManifest } from './BankManifest.js';",
         "export { default as AudioSizes } from './audio-sizes.json' with { type: 'json' };",
         "export { default as SoundManifest } from './sound-manifest.json' with { type: 'json' };",
+        "",
+        "declare module '@scene-grid/engine' {",
+        "    export interface SceneGridRegistry {",
+        "        SoundIds: keyof typeof SoundMap;",
+        "        EventIds: keyof typeof Events;",
+        "        BankIds: keyof typeof BankManifest;",
+        "        SnapshotIds: keyof typeof Snapshots;",
+        "    }",
+        "}",
         "",
     ]
     .join("\n")
