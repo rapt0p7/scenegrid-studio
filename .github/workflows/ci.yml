@@ -193,7 +193,7 @@ jobs:
         shell: bash
         run: |
           export_root="${RUNNER_TEMP}/compat-exports"
-          for fixture in minimal-valid multi-bus-basic; do
+          for fixture in minimal-valid multi-bus-basic m3-mixing-and-events; do
             for variant in combined split; do
               node tools/compat-verify/verify.mjs \
                 --console-dir .compat-upstream \
@@ -218,8 +218,38 @@ jobs:
             --skipLibCheck \
             crates/studio-core/tests/fixtures/minimal-valid/expected/ts-barrel/index.ts \
             crates/studio-core/tests/fixtures/multi-bus-basic/expected/ts-barrel/index.ts \
+            crates/studio-core/tests/fixtures/m3-mixing-and-events/expected/ts-barrel/index.ts \
             "${export_root}/minimal-valid/ts-barrel/index.ts" \
-            "${export_root}/multi-bus-basic/ts-barrel/index.ts"
+            "${export_root}/multi-bus-basic/ts-barrel/index.ts" \
+            "${export_root}/m3-mixing-and-events/ts-barrel/index.ts"
+
+      - name: Type-check opt-in SceneGridRegistry TS barrel against pinned Console
+        shell: bash
+        run: |
+          export_root="${RUNNER_TEMP}/compat-exports"
+          console_root="$(pwd)/.compat-upstream"
+          tsc_bin="${console_root}/node_modules/.bin/tsc"
+          cat > "${export_root}/tsconfig.registry.json" <<EOF
+          {
+            "compilerOptions": {
+              "noEmit": true,
+              "strict": true,
+              "target": "ES2022",
+              "module": "ESNext",
+              "moduleResolution": "bundler",
+              "resolveJsonModule": true,
+              "skipLibCheck": true,
+              "paths": {
+                "@scene-grid/engine": ["${console_root}/packages/engine/dist/src/index.d.ts"],
+                "@scene-grid/shared": ["${console_root}/packages/shared/dist/src/index.d.ts"]
+              }
+            },
+            "files": [
+              "${export_root}/m3-mixing-and-events/ts-barrel-registry/index.ts"
+            ]
+          }
+          EOF
+          "${tsc_bin}" -p "${export_root}/tsconfig.registry.json"
 
   ci:
     name: CI

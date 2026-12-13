@@ -1,0 +1,274 @@
+{
+  "manifest": {
+    "alarm_beacon": {
+      "url": "assets/alarm_beacon.wav",
+      "priority": "low"
+    },
+    "dialogue_callout": {
+      "url": "assets/dialogue_callout.wav",
+      "priority": "low"
+    },
+    "footstep_3d": {
+      "url": "assets/footstep_3d.wav",
+      "priority": "low"
+    },
+    "radio_tail": {
+      "url": "assets/radio_tail.wav",
+      "priority": "low"
+    },
+    "theme_loop": {
+      "url": "assets/theme_loop.wav",
+      "priority": "high"
+    },
+    "ui_pan_cue": {
+      "url": "assets/ui_pan_cue.wav",
+      "priority": "low"
+    }
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    },
+    "music": {
+      "gain": 0.8,
+      "sends": {
+        "master": 1.0
+      },
+      "sidechain": {
+        "enabled": true
+      }
+    },
+    "reverb_aux": {
+      "gain": 0.7,
+      "filter": {
+        "type": "reverb",
+        "reverbTime": 2.4,
+        "reverbDecay": 1.8
+      },
+      "sends": {
+        "master": 1.0
+      }
+    },
+    "sfx": {
+      "gain": 0.9,
+      "filter": {
+        "type": "lowpass",
+        "frequency": 3600.0,
+        "Q": 0.85
+      },
+      "sends": {
+        "master": 1.0,
+        "reverb_aux": 0.35
+      }
+    },
+    "voice": {
+      "gain": 0.95,
+      "sends": {
+        "master": 1.0,
+        "reverb_aux": 0.2
+      }
+    }
+  },
+  "snapshots": {
+    "combat_mix": {
+      "buses": {
+        "master": {
+          "gain": 1.0
+        },
+        "reverb_aux": {
+          "gain": 0.8,
+          "filter": {
+            "type": "reverb",
+            "reverbTime": 1.4,
+            "reverbDecay": 2.2
+          }
+        },
+        "sfx": {
+          "gain": 1.0,
+          "filter": null,
+          "sends": {
+            "reverb_aux": 0.5
+          }
+        },
+        "voice": {
+          "gain": 1.0,
+          "sends": {
+            "reverb_aux": null
+          }
+        }
+      }
+    },
+    "paused_overlay": {
+      "buses": {
+        "music": {
+          "gain": 0.35,
+          "filter": {
+            "type": "lowpass",
+            "frequency": 900.0,
+            "Q": 1.2
+          }
+        },
+        "sfx": {
+          "gain": 0.25
+        },
+        "voice": {
+          "gain": 0.8
+        }
+      }
+    }
+  },
+  "soundMap": {
+    "alarm_beacon": {
+      "busId": "sfx",
+      "isLoop": true,
+      "spatial": {
+        "distanceModel": "inverse",
+        "panningModel": "HRTF",
+        "refDistance": 2.0,
+        "maxDistance": 60.0,
+        "rolloffFactor": 1.5
+      }
+    },
+    "dialogue_callout": {
+      "busId": "voice",
+      "ducking": {
+        "target": "music",
+        "intensity": 0.75
+      },
+      "tail": "radio_tail"
+    },
+    "footstep_3d": {
+      "busId": "sfx",
+      "spatial": true
+    },
+    "radio_tail": {
+      "busId": "voice"
+    },
+    "theme_loop": {
+      "busId": "music",
+      "isLoop": true
+    },
+    "ui_pan_cue": {
+      "busId": "sfx",
+      "hasPanner": true
+    }
+  },
+  "events": {
+    "combat_follow_up": {
+      "actions": [
+        {
+          "type": "play",
+          "target": "alarm_beacon",
+          "probability": 0.5,
+          "tags": [
+            "combat"
+          ]
+        },
+        {
+          "type": "pause",
+          "target": "theme_loop"
+        },
+        {
+          "type": "resume",
+          "target": "theme_loop",
+          "delay": 400.0
+        }
+      ]
+    },
+    "combat_start": {
+      "actions": [
+        {
+          "type": "load_bank",
+          "target": "combat_sfx"
+        },
+        {
+          "type": "set_mixer_state",
+          "snapshotName": "combat_mix"
+        },
+        {
+          "type": "play",
+          "target": "dialogue_callout",
+          "delay": 120.0,
+          "tags": [
+            "combat",
+            "callout"
+          ]
+        },
+        {
+          "type": "play",
+          "target": "footstep_3d",
+          "delay": 250.0,
+          "probability": 0.75,
+          "tags": [
+            "combat"
+          ]
+        },
+        {
+          "type": "trigger_event",
+          "target": "combat_follow_up",
+          "delay": 500.0
+        }
+      ]
+    },
+    "pause_and_cleanup": {
+      "actions": [
+        {
+          "type": "cancel_pending",
+          "targetTags": [
+            "callout"
+          ]
+        },
+        {
+          "type": "add_mixer_modifier",
+          "snapshotName": "paused_overlay",
+          "modifierId": "pause_layer",
+          "priority": 200.0
+        },
+        {
+          "type": "stop",
+          "target": "dialogue_callout",
+          "options": {
+            "allowTail": true,
+            "fadeOut": 150.0
+          }
+        },
+        {
+          "type": "remove_mixer_modifier",
+          "modifierId": "pause_layer",
+          "delay": 300.0
+        },
+        {
+          "type": "unload_bank",
+          "target": "combat_sfx",
+          "delay": 600.0
+        }
+      ]
+    }
+  },
+  "banks": {
+    "combat_sfx": {
+      "sounds": [
+        "alarm_beacon",
+        "dialogue_callout",
+        "footstep_3d",
+        "radio_tail"
+      ]
+    },
+    "core_mix": {
+      "sounds": [
+        "theme_loop",
+        "ui_pan_cue"
+      ]
+    }
+  },
+  "precalculatedSizes": {
+    "alarm_beacon": 0.274658203125,
+    "dialogue_callout": 0.3662109375,
+    "footstep_3d": 0.091552734375,
+    "radio_tail": 0.091552734375,
+    "theme_loop": 1.46484375,
+    "ui_pan_cue": 0.0457763671875
+  },
+  "ramQuotaMb": 32.0,
+  "globalVoiceLimit": 24
+}

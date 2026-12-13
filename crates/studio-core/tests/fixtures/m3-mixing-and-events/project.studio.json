@@ -1,0 +1,313 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "m3-mixing-and-events",
+    "project_paths": {
+      "source_wav_dir": "raw-assets",
+      "export_output_dir": "dist/audio"
+    }
+  },
+  "export_settings": {
+    "packaging_mode": "combined_json",
+    "asset_base_url": "assets",
+    "emit_bank_id": false,
+    "emit_cli_handoff": false,
+    "ram_quota_mb": 32.0,
+    "global_voice_limit": 24
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    },
+    "music": {
+      "gain": 0.8,
+      "sends": {
+        "master": 1.0
+      },
+      "sidechain": {
+        "enabled": true
+      }
+    },
+    "reverb_aux": {
+      "gain": 0.7,
+      "filter": {
+        "type": "reverb",
+        "reverbTime": 2.4,
+        "reverbDecay": 1.8
+      },
+      "sends": {
+        "master": 1.0
+      }
+    },
+    "sfx": {
+      "gain": 0.9,
+      "filter": {
+        "type": "lowpass",
+        "frequency": 3600.0,
+        "Q": 0.85
+      },
+      "sends": {
+        "master": 1.0,
+        "reverb_aux": 0.35
+      }
+    },
+    "voice": {
+      "gain": 0.95,
+      "sends": {
+        "master": 1.0,
+        "reverb_aux": 0.2
+      }
+    }
+  },
+  "sounds": {
+    "alarm_beacon": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "alarm_beacon",
+      "is_loop": true,
+      "spatial": {
+        "distance_model": "inverse",
+        "panning_model": "HRTF",
+        "ref_distance": 2.0,
+        "max_distance": 60.0,
+        "rolloff_factor": 1.5
+      }
+    },
+    "dialogue_callout": {
+      "kind": "leaf",
+      "bus_id": "voice",
+      "asset_stem": "dialogue_callout",
+      "ducking": {
+        "target": "music",
+        "intensity": 0.75
+      },
+      "tail": "radio_tail"
+    },
+    "footstep_3d": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "footstep_3d",
+      "spatial": true
+    },
+    "radio_tail": {
+      "kind": "leaf",
+      "bus_id": "voice",
+      "asset_stem": "radio_tail"
+    },
+    "theme_loop": {
+      "kind": "leaf",
+      "bus_id": "music",
+      "asset_stem": "theme_loop",
+      "manifest_priority": "high",
+      "is_loop": true
+    },
+    "ui_pan_cue": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "ui_pan_cue",
+      "has_panner": true
+    }
+  },
+  "banks": {
+    "combat_sfx": {
+      "sounds": [
+        "alarm_beacon",
+        "dialogue_callout",
+        "footstep_3d",
+        "radio_tail"
+      ]
+    },
+    "core_mix": {
+      "sounds": [
+        "theme_loop",
+        "ui_pan_cue"
+      ]
+    }
+  },
+  "snapshots": {
+    "combat_mix": {
+      "buses": {
+        "master": {
+          "gain": 1.0
+        },
+        "reverb_aux": {
+          "gain": 0.8,
+          "filter": {
+            "type": "reverb",
+            "reverbTime": 1.4,
+            "reverbDecay": 2.2
+          }
+        },
+        "sfx": {
+          "gain": 1.0,
+          "filter": null,
+          "sends": {
+            "reverb_aux": 0.5
+          }
+        },
+        "voice": {
+          "gain": 1.0,
+          "sends": {
+            "reverb_aux": null
+          }
+        }
+      }
+    },
+    "paused_overlay": {
+      "buses": {
+        "music": {
+          "gain": 0.35,
+          "filter": {
+            "type": "lowpass",
+            "frequency": 900.0,
+            "Q": 1.2
+          }
+        },
+        "sfx": {
+          "gain": 0.25
+        },
+        "voice": {
+          "gain": 0.8
+        }
+      }
+    }
+  },
+  "events": {
+    "combat_start": {
+      "actions": [
+        {
+          "type": "load_bank",
+          "target": "combat_sfx"
+        },
+        {
+          "type": "set_mixer_state",
+          "snapshot_name": "combat_mix"
+        },
+        {
+          "type": "play",
+          "target": "dialogue_callout",
+          "delay": 120.0,
+          "tags": [
+            "combat",
+            "callout"
+          ]
+        },
+        {
+          "type": "play",
+          "target": "footstep_3d",
+          "delay": 250.0,
+          "probability": 0.75,
+          "tags": [
+            "combat"
+          ]
+        },
+        {
+          "type": "trigger_event",
+          "target": "combat_follow_up",
+          "delay": 500.0
+        }
+      ]
+    },
+    "combat_follow_up": {
+      "actions": [
+        {
+          "type": "play",
+          "target": "alarm_beacon",
+          "probability": 0.5,
+          "tags": [
+            "combat"
+          ]
+        },
+        {
+          "type": "pause",
+          "target": "theme_loop"
+        },
+        {
+          "type": "resume",
+          "target": "theme_loop",
+          "delay": 400.0
+        }
+      ]
+    },
+    "pause_and_cleanup": {
+      "actions": [
+        {
+          "type": "cancel_pending",
+          "target_tags": [
+            "callout"
+          ]
+        },
+        {
+          "type": "add_mixer_modifier",
+          "snapshot_name": "paused_overlay",
+          "modifier_id": "pause_layer",
+          "priority": 200.0
+        },
+        {
+          "type": "stop",
+          "target": "dialogue_callout",
+          "options": {
+            "allow_tail": true,
+            "fade_out": 150.0
+          }
+        },
+        {
+          "type": "remove_mixer_modifier",
+          "modifier_id": "pause_layer",
+          "delay": 300.0
+        },
+        {
+          "type": "unload_bank",
+          "target": "combat_sfx",
+          "delay": 600.0
+        }
+      ]
+    }
+  },
+  "assets": {
+    "alarm_beacon": {
+      "stem": "alarm_beacon",
+      "duration_sec": 1.5,
+      "channels": 1,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/alarm_beacon.wav"
+    },
+    "dialogue_callout": {
+      "stem": "dialogue_callout",
+      "duration_sec": 2.0,
+      "channels": 1,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/dialogue_callout.wav"
+    },
+    "footstep_3d": {
+      "stem": "footstep_3d",
+      "duration_sec": 0.5,
+      "channels": 1,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/footstep_3d.wav"
+    },
+    "radio_tail": {
+      "stem": "radio_tail",
+      "duration_sec": 0.5,
+      "channels": 1,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/radio_tail.wav"
+    },
+    "theme_loop": {
+      "stem": "theme_loop",
+      "duration_sec": 4.0,
+      "channels": 2,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/theme_loop.wav"
+    },
+    "ui_pan_cue": {
+      "stem": "ui_pan_cue",
+      "duration_sec": 0.25,
+      "channels": 1,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/ui_pan_cue.wav"
+    }
+  }
+}

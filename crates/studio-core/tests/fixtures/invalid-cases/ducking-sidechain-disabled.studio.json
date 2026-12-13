@@ -1,0 +1,63 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "ducking-sidechain-disabled"
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    },
+    "music": {
+      "gain": 0.8
+    },
+    "sfx": {
+      "gain": 0.9,
+      "sidechain": {
+        "enabled": false
+      }
+    }
+  },
+  "sounds": {
+    "callout": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "callout",
+      "ducking": {
+        "target": "music",
+        "intensity": 0.6
+      }
+    },
+    "stinger": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "stinger",
+      "ducking": {
+        "target": "sfx",
+        "intensity": 0.5
+      }
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": ["callout", "stinger"]
+    }
+  },
+  "snapshots": {},
+  "events": {},
+  "assets": {
+    "callout": {
+      "stem": "callout",
+      "duration_sec": 1.0,
+      "channels": 1,
+      "sample_rate": 48000
+    },
+    "stinger": {
+      "stem": "stinger",
+      "duration_sec": 0.5,
+      "channels": 1,
+      "sample_rate": 48000
+    }
+  }
+}

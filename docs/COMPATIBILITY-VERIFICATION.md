@@ -7,7 +7,7 @@ SceneGrid Studio keeps pure-Rust builds and `cargo test` free of JavaScript/Node
 
 ## What the External Harness Checks
 
-For each Milestone 1 positive fixture (`minimal-valid` and `multi-bus-basic`, in both **Combined JSON** and **reassembled Split JSON** forms):
+For each positive fixture (`minimal-valid`, `multi-bus-basic`, and `m3-mixing-and-events`, in both **Combined JSON** and **reassembled Split JSON** forms):
 
 1. Verifies the `--console-dir` checkout is at commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (unless `--allow-unpinned` is passed).
 2. Validates the payload against the upstream Draft-07 JSON Schema at `<console-dir>/packages/mcp-server/generated/schema.json` via `ajv` (loaded from `tools/compat-verify/node_modules` or resolved automatically from `--console-dir/node_modules`).
@@ -38,6 +38,8 @@ node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on
 cargo run --manifest-path tools/compat-verify/export-helper/Cargo.toml --locked -- /tmp/compat-exports
 node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on-warnings --package-dir /tmp/compat-exports/multi-bus-basic/combined
 node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on-warnings --package-dir /tmp/compat-exports/multi-bus-basic/split
+node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on-warnings --package-dir /tmp/compat-exports/m3-mixing-and-events/combined
+node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on-warnings --package-dir /tmp/compat-exports/m3-mixing-and-events/split
 ```
 
 *(If validating without `../scenegrid-console/node_modules` populated via `npm ci`, install harness `ajv` with `npm --prefix tools/compat-verify install --no-package-lock`.)*
@@ -45,11 +47,16 @@ node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on
 
 ### Type-Checking Generated ES / TypeScript Barrel Exports
 
-Use SceneGrid Console's TypeScript compiler to type-check both golden fixture barrels and freshly exported `ES / TypeScript Barrel` packages:
+Use SceneGrid Console's TypeScript compiler to type-check both standalone golden/exported barrels and opt-in `SceneGridRegistry`-augmented barrels (`ts-barrel-registry`):
 
 ```powershell
-# Golden fixture barrels + real exported ES / TypeScript Barrel packages
-& "..\scenegrid-console\node_modules\.bin\tsc.cmd" --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --resolveJsonModule --skipLibCheck crates/studio-core/tests/fixtures/minimal-valid/expected/ts-barrel/index.ts crates/studio-core/tests/fixtures/multi-bus-basic/expected/ts-barrel/index.ts path/to/ts-barrel/index.ts
+# Standalone golden fixture barrels + real exported ES / TypeScript Barrel packages
+& "..\scenegrid-console\node_modules\.bin\tsc.cmd" --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --resolveJsonModule --skipLibCheck crates/studio-core/tests/fixtures/minimal-valid/expected/ts-barrel/index.ts crates/studio-core/tests/fixtures/multi-bus-basic/expected/ts-barrel/index.ts crates/studio-core/tests/fixtures/m3-mixing-and-events/expected/ts-barrel/index.ts path/to/ts-barrel/index.ts
+
+# Opt-in SceneGridRegistry-augmented barrel (`emit_registry_augmentation: true`):
+# Create a temporary tsconfig.registry.json mapping "@scene-grid/engine" and "@scene-grid/shared"
+# to ../scenegrid-console/packages/{engine,shared}/dist/src/index.d.ts, then run:
+& "..\scenegrid-console\node_modules\.bin\tsc.cmd" -p path/to/tsconfig.registry.json
 ```
 
 ## Running in CI
@@ -58,6 +65,6 @@ Use SceneGrid Console's TypeScript compiler to type-check both golden fixture ba
 
 1. Checks out `rapt0p7/scenegrid-console` at the exact pinned commit SHA `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` into `.compat-upstream` and asserts `git -C .compat-upstream rev-parse HEAD` matches before running checks.
 2. Runs `npm ci`, builds `@scene-grid/shared` and `@scene-grid/engine`, and verifies `packages/mcp-server/generated/schema.json` and `packages/engine/dist/engine.es.js`.
-3. Runs `node tools/compat-verify/verify.mjs --console-dir .compat-upstream --fail-on-warnings` on all golden fixtures.
-4. Builds and runs [`tools/compat-verify/export-helper`](../tools/compat-verify/export-helper/src/main.rs) into `${RUNNER_TEMP}/compat-exports` and runs `verify.mjs --fail-on-warnings --package-dir` on the freshly exported Combined JSON and Split JSON packages for both `minimal-valid` and `multi-bus-basic`.
-5. Prints `.compat-upstream/node_modules/.bin/tsc --version` and runs `tsc --noEmit --strict` on the golden and freshly generated TypeScript barrels.
+3. Runs `node tools/compat-verify/verify.mjs --console-dir .compat-upstream --fail-on-warnings` on all 3 golden fixtures (`minimal-valid`, `multi-bus-basic`, `m3-mixing-and-events`).
+4. Builds and runs [`tools/compat-verify/export-helper`](../tools/compat-verify/export-helper/src/main.rs) into `${RUNNER_TEMP}/compat-exports` and runs `verify.mjs --fail-on-warnings --package-dir` on the freshly exported Combined JSON and Split JSON packages for `minimal-valid`, `multi-bus-basic`, and `m3-mixing-and-events`.
+5. Prints `.compat-upstream/node_modules/.bin/tsc --version`, runs standalone `tsc --noEmit --strict` on the 3 golden and 3 freshly generated standalone TypeScript barrels, and runs `tsc -p "${RUNNER_TEMP}/compat-exports/tsconfig.registry.json"` against the opt-in `SceneGridRegistry` barrel (`m3-mixing-and-events/ts-barrel-registry/index.ts`) using `.compat-upstream`'s `@scene-grid/engine` and `@scene-grid/shared` declaration files.

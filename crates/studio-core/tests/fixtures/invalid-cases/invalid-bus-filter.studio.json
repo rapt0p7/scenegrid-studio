@@ -1,0 +1,51 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "invalid-bus-filter"
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    },
+    "bad_biquad": {
+      "gain": 0.9,
+      "filter": {
+        "type": "lowpass",
+        "frequency": 0.0,
+        "Q": 1.0
+      }
+    },
+    "bad_reverb": {
+      "gain": 0.8,
+      "filter": {
+        "type": "reverb",
+        "reverbTime": 0.0,
+        "reverbDecay": 1.5
+      }
+    }
+  },
+  "sounds": {
+    "ping": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "ping"
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": ["ping"]
+    }
+  },
+  "snapshots": {},
+  "events": {},
+  "assets": {
+    "ping": {
+      "stem": "ping",
+      "duration_sec": 1.0,
+      "channels": 1,
+      "sample_rate": 48000
+    }
+  }
+}

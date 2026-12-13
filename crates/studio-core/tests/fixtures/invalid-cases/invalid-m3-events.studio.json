@@ -1,0 +1,68 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "invalid-m3-events"
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    }
+  },
+  "sounds": {
+    "ping": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "ping"
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": ["ping"]
+    }
+  },
+  "snapshots": {},
+  "events": {
+    "evt_self": {
+      "actions": [
+        {
+          "type": "trigger_event",
+          "target": "evt_self"
+        }
+      ]
+    },
+    "evt_cycle_a": {
+      "actions": [
+        {
+          "type": "trigger_event",
+          "target": "evt_cycle_b"
+        }
+      ]
+    },
+    "evt_cycle_b": {
+      "actions": [
+        {
+          "type": "trigger_event",
+          "target": "evt_cycle_a"
+        }
+      ]
+    },
+    "evt_missing_snap": {
+      "actions": [
+        {
+          "type": "set_mixer_state",
+          "snapshot_name": "missing_snapshot"
+        }
+      ]
+    }
+  },
+  "assets": {
+    "ping": {
+      "stem": "ping",
+      "duration_sec": 1.0,
+      "channels": 1,
+      "sample_rate": 48000
+    }
+  }
+}

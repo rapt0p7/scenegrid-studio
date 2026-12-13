@@ -1,0 +1,42 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "invalid-spatial-config"
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    }
+  },
+  "sounds": {
+    "bad_spatial": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "bad_spatial",
+      "spatial": {
+        "distance_model": "inverse",
+        "panning_model": "HRTF",
+        "ref_distance": 10.0,
+        "max_distance": 5.0,
+        "rolloff_factor": 12.0
+      }
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": ["bad_spatial"]
+    }
+  },
+  "snapshots": {},
+  "events": {},
+  "assets": {
+    "bad_spatial": {
+      "stem": "bad_spatial",
+      "duration_sec": 1.0,
+      "channels": 1,
+      "sample_rate": 48000
+    }
+  }
+}

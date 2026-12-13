@@ -1,0 +1,26 @@
+{
+  "alarm_beacon": {
+    "url": "assets/alarm_beacon.wav",
+    "priority": "low"
+  },
+  "dialogue_callout": {
+    "url": "assets/dialogue_callout.wav",
+    "priority": "low"
+  },
+  "footstep_3d": {
+    "url": "assets/footstep_3d.wav",
+    "priority": "low"
+  },
+  "radio_tail": {
+    "url": "assets/radio_tail.wav",
+    "priority": "low"
+  },
+  "theme_loop": {
+    "url": "assets/theme_loop.wav",
+    "priority": "high"
+  },
+  "ui_pan_cue": {
+    "url": "assets/ui_pan_cue.wav",
+    "priority": "low"
+  }
+}

@@ -6,7 +6,7 @@ import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const PINNED_SCENEGRID_COMMIT = '7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5';
-const POSITIVE_FIXTURES = ['minimal-valid', 'multi-bus-basic'];
+const POSITIVE_FIXTURES = ['minimal-valid', 'multi-bus-basic', 'm3-mixing-and-events'];
 
 function parseArgs(argv) {
     const args = {
@@ -253,7 +253,7 @@ async function main() {
         return;
     }
 
-    console.log('All Milestone 1 exported fixtures passed upstream schema and ConsistencyChecker verification.');
+    console.log('All exported fixtures passed upstream schema and ConsistencyChecker verification.');
 }
 
 main().catch(error => {

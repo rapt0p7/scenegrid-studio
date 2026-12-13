@@ -1,0 +1,61 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "invalid-snapshot-override"
+  },
+  "buses": {
+    "a": {
+      "gain": 1.0,
+      "sends": {
+        "b": 0.5
+      }
+    },
+    "b": {
+      "gain": 1.0
+    },
+    "c": {
+      "gain": 1.0
+    }
+  },
+  "sounds": {
+    "ping": {
+      "kind": "leaf",
+      "bus_id": "a",
+      "asset_stem": "ping"
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": ["ping"]
+    }
+  },
+  "snapshots": {
+    "bad_mix": {
+      "buses": {
+        "b": {
+          "gain": 1.0,
+          "sends": {
+            "a": 0.5
+          }
+        },
+        "c": {
+          "gain": 1.0,
+          "sends": {
+            "a": 5.0
+          }
+        }
+      }
+    }
+  },
+  "events": {},
+  "assets": {
+    "ping": {
+      "stem": "ping",
+      "duration_sec": 1.0,
+      "channels": 1,
+      "sample_rate": 48000
+    }
+  }
+}

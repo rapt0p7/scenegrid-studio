@@ -1,5 +1,5 @@
 //! Generates temporary Combined JSON, Split JSON, and ES/TypeScript Barrel packages
-//! from checked-in Milestone 1 fixtures using `studio_core::StudioCore`.
+//! from checked-in Milestone 1 and Milestone 3 fixtures using `studio_core::StudioCore`.
 
 use std::env;
 use std::fs;
@@ -10,7 +10,8 @@ use studio_core::StudioCore;
 use studio_core::operations::WavAssetUpsertInput;
 use studio_core::scenegrid::model::ExportPackagingMode;
 
-const FIXTURES: [&str; 2] = ["minimal-valid", "multi-bus-basic"];
+const FIXTURES: [&str; 3] = ["minimal-valid", "multi-bus-basic", "m3-mixing-and-events"];
+const REGISTRY_AUGMENTED_FIXTURES: [&str; 1] = ["m3-mixing-and-events"];
 
 fn synthesize_pcm16_wav(
     channels: u16,
@@ -196,6 +197,65 @@ fn export_fixture(repo_root: &Path, output_root: &Path, fixture_name: &str) -> R
         }
         for stem in &asset_stems {
             ensure_non_empty_file(&out_dir.join("assets").join(format!("{stem}.wav")))?;
+        }
+    }
+
+    if REGISTRY_AUGMENTED_FIXTURES.contains(&fixture_name) {
+        let mut settings = core
+            .project()
+            .ok_or_else(|| {
+                "Active project missing before registry augmentation export".to_string()
+            })?
+            .export_settings
+            .clone();
+        settings.packaging_mode = ExportPackagingMode::EsTypeScriptBarrel;
+        settings.emit_registry_augmentation = true;
+        core.set_export_settings(settings).map_err(|err| {
+            format!("Failed to enable registry augmentation for '{fixture_name}': {err}")
+        })?;
+
+        let out_dir = output_root.join(fixture_name).join("ts-barrel-registry");
+        if out_dir.exists() {
+            fs::remove_dir_all(&out_dir)
+                .map_err(|err| format!("Failed to clean '{}': {err}", out_dir.display()))?;
+        }
+
+        let result = core.export_wav_package(&out_dir).map_err(|err| {
+            format!("Registry-augmented TS barrel export failed for '{fixture_name}': {err}")
+        })?;
+        if !result.plan.warnings.is_empty() {
+            return Err(format!(
+                "Registry-augmented export emitted unexpected warnings for '{fixture_name}': {:?}",
+                result.plan.warnings
+            ));
+        }
+        if result.plan.notes.len() != 1 {
+            return Err(format!(
+                "Expected 1 SceneGridRegistry export note for '{fixture_name}', got {:?}",
+                result.plan.notes
+            ));
+        }
+
+        for expected_file in expected_mode_files(ExportPackagingMode::EsTypeScriptBarrel) {
+            ensure_non_empty_file(&out_dir.join(expected_file))?;
+        }
+        if emit_aliases {
+            ensure_non_empty_file(&out_dir.join("aliases.json"))?;
+        }
+        for stem in &asset_stems {
+            ensure_non_empty_file(&out_dir.join("assets").join(format!("{stem}.wav")))?;
+        }
+
+        let index_path = out_dir.join("index.ts");
+        let index_content = fs::read_to_string(&index_path)
+            .map_err(|err| format!("Failed to read '{}': {err}", index_path.display()))?;
+        if !index_content.contains("import type {} from '@scene-grid/engine';")
+            || !index_content.contains("export interface SceneGridRegistry")
+        {
+            return Err(format!(
+                "Registry-augmented index.ts '{}' is missing SceneGridRegistry augmentation",
+                index_path.display()
+            ));
         }
     }
 
