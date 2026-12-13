@@ -14,14 +14,23 @@ use studio_core::StudioCore;
 #[cfg(test)]
 use studio_core::operations::SnapshotBusGainInput;
 use studio_core::operations::{
-    ApplicationStatus, BankUpsertInput, BiquadFilterType, BusFilterConfig, BusSidechainConfig,
-    BusUpsertInput, DiagnosticView, DuckingTarget, EventActionInput, EventActionView,
-    ExportConfigUpdate, LeafSoundUpsertInput, OperationError, PackagingModeOption,
-    ProjectMetadataUpdate, ProjectSnapshotView, SnapshotBusOverrideInput, SnapshotBusOverrideView,
-    SnapshotFilterOverride, SnapshotSendOverride, SnapshotView, SoundDuckingConfig, SoundView,
-    SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting, WavAssetUpsertInput,
+    ApplicationStatus, AssetPreviewView, BankUpsertInput, BankView, BiquadFilterType,
+    BusFilterConfig, BusSidechainConfig, BusUpsertInput, BusView, DiagnosticView, DuckingTarget,
+    EventActionInput, EventActionView, EventView, ExportConfigUpdate, HistoryStateView,
+    LeafSoundUpsertInput, OperationError, PackagingModeOption, ProjectMetadataUpdate,
+    ProjectSnapshotView, SnapshotBusOverrideInput, SnapshotBusOverrideView, SnapshotFilterOverride,
+    SnapshotSendOverride, SnapshotView, SoundDuckingConfig, SoundView, SpatialConfig,
+    SpatialDistanceModel, SpatialPanningModel, SpatialSetting, WavAssetUpsertInput,
     diagnostics_to_views,
 };
+
+pub const TAB_BUSES: i32 = 0;
+pub const TAB_SOUNDS: i32 = 1;
+pub const TAB_BANKS: i32 = 2;
+pub const TAB_SNAPSHOTS: i32 = 3;
+pub const TAB_EVENTS: i32 = 4;
+pub const TAB_ASSETS: i32 = 5;
+pub const TAB_EXPORT: i32 = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingProjectAction {
@@ -637,6 +646,12 @@ pub struct DesktopController {
     pub snapshot_form: SnapshotFormState,
     pub event_form: EventFormState,
     pub asset_form: AssetFormState,
+    pub bus_filter: String,
+    pub sound_filter: String,
+    pub bank_filter: String,
+    pub snapshot_filter: String,
+    pub event_filter: String,
+    pub asset_filter: String,
     pub status_banner: String,
     pub status_is_error: bool,
     pub has_unsaved_changes: bool,
@@ -659,13 +674,14 @@ impl DesktopController {
     pub fn new() -> Self {
         let mut core = StudioCore::new();
         core.create_project("Untitled Project");
+        let is_dirty = core.history_state().is_dirty_from_saved;
         let snapshot = core
             .project_snapshot_view()
             .expect("new project always produces a valid snapshot view");
 
         let mut controller = Self {
             core,
-            active_tab: 0,
+            active_tab: TAB_BUSES,
             project_path_input: String::new(),
             project_name_input: snapshot.summary.project_name.clone(),
             target_console_version_input: snapshot.summary.target_console_version.clone(),
@@ -689,9 +705,15 @@ impl DesktopController {
             snapshot_form: default_snapshot_form(),
             event_form: EventFormState::default(),
             asset_form: AssetFormState::default(),
+            bus_filter: String::new(),
+            sound_filter: String::new(),
+            bank_filter: String::new(),
+            snapshot_filter: String::new(),
+            event_filter: String::new(),
+            asset_filter: String::new(),
             status_banner: "New Milestone 1 project initialized.".to_string(),
             status_is_error: false,
-            has_unsaved_changes: false,
+            has_unsaved_changes: is_dirty,
             pending_unsaved_action: None,
             allow_close_once: false,
             export_preview_title: "No dry-run export planned yet.".to_string(),
@@ -705,6 +727,14 @@ impl DesktopController {
 
     pub fn application_status(&self) -> ApplicationStatus {
         self.core.application_status()
+    }
+
+    pub fn history_state(&self) -> HistoryStateView {
+        self.core.history_state()
+    }
+
+    fn sync_dirty_from_core(&mut self) {
+        self.has_unsaved_changes = self.core.history_state().is_dirty_from_saved;
     }
 
     pub fn project_file_path(&self) -> Option<&Path> {
@@ -1121,8 +1151,46 @@ impl DesktopController {
     }
 
     fn finish_mutation(&mut self, banner: impl Into<String>) {
-        self.has_unsaved_changes = true;
+        self.sync_dirty_from_core();
         self.refresh_snapshot(banner, false);
+    }
+
+    pub fn undo(&mut self) {
+        if self.pending_unsaved_action.is_some() {
+            self.set_status_info("Resolve the pending unsaved-changes prompt before using Undo.");
+            return;
+        }
+        match self.core.undo() {
+            Ok(outcome) => {
+                self.has_unsaved_changes = outcome.history.is_dirty_from_saved;
+                self.refresh_snapshot(format!("Undid: {}", outcome.action_label), false);
+                self.reconcile_forms_after_history_change();
+            }
+            Err(OperationError::NothingToUndo) => {
+                self.sync_dirty_from_core();
+                self.set_status_info("Nothing to undo.");
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if self.pending_unsaved_action.is_some() {
+            self.set_status_info("Resolve the pending unsaved-changes prompt before using Redo.");
+            return;
+        }
+        match self.core.redo() {
+            Ok(outcome) => {
+                self.has_unsaved_changes = outcome.history.is_dirty_from_saved;
+                self.refresh_snapshot(format!("Redid: {}", outcome.action_label), false);
+                self.reconcile_forms_after_history_change();
+            }
+            Err(OperationError::NothingToRedo) => {
+                self.sync_dirty_from_core();
+                self.set_status_info("Nothing to redo.");
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
     }
 
     pub fn new_project(&mut self) {
@@ -1131,11 +1199,17 @@ impl DesktopController {
         self.export_output_dir_input = "export_out".to_string();
         self.export_preview_title = "No dry-run export planned yet.".to_string();
         self.export_preview_lines.clear();
+        self.clear_all_filters();
         self.reset_bus_form();
         self.reset_sound_form();
+        self.bank_form = BankFormState {
+            id: "core".to_string(),
+            sounds: String::new(),
+        };
         self.reset_snapshot_form();
         self.reset_event_form();
-        self.has_unsaved_changes = false;
+        self.asset_form = AssetFormState::default();
+        self.sync_dirty_from_core();
         self.pending_unsaved_action = None;
         self.refresh_snapshot("Created new Milestone 1 project.", false);
         self.sync_forms_from_snapshot();
@@ -1153,7 +1227,8 @@ impl DesktopController {
                 self.export_preview_title =
                     "Opened project (run Plan Export to preview).".to_string();
                 self.export_preview_lines.clear();
-                self.has_unsaved_changes = false;
+                self.clear_all_filters();
+                self.sync_dirty_from_core();
                 self.pending_unsaved_action = None;
                 self.refresh_snapshot(format!("Opened project '{cleaned}'."), false);
                 self.sync_forms_from_snapshot();
@@ -1180,7 +1255,7 @@ impl DesktopController {
         match self.core.save_active_project() {
             Ok(path) => {
                 self.project_path_input = path.to_string_lossy().into_owned();
-                self.has_unsaved_changes = false;
+                self.sync_dirty_from_core();
                 self.pending_unsaved_action = None;
                 self.refresh_snapshot(format!("Saved project to '{}'.", path.display()), false);
             }
@@ -1210,7 +1285,7 @@ impl DesktopController {
         match self.core.save_project_file(Path::new(&raw_path)) {
             Ok(()) => {
                 self.project_path_input = raw_path.clone();
-                self.has_unsaved_changes = false;
+                self.sync_dirty_from_core();
                 self.pending_unsaved_action = None;
                 self.refresh_snapshot(format!("Saved project as '{raw_path}'."), false);
                 true
@@ -1228,14 +1303,6 @@ impl DesktopController {
         let cleaned_source_wav_dir = sanitize_path_input(&self.source_wav_dir_input);
         let source_wav_dir = optional_trimmed(&cleaned_source_wav_dir);
         let export_output_dir = optional_trimmed(&self.export_output_dir_input);
-        let changed = self.project_name_input.trim() != self.snapshot.summary.project_name
-            || self.target_console_version_input.trim()
-                != self.snapshot.summary.target_console_version
-            || target_commit.as_deref().unwrap_or("")
-                != self.snapshot.summary.target_console_commit
-            || source_wav_dir.as_deref().unwrap_or("") != self.snapshot.summary.source_wav_dir
-            || export_output_dir.as_deref().unwrap_or("")
-                != self.snapshot.summary.export_output_dir;
 
         let update = ProjectMetadataUpdate {
             project_name: self.project_name_input.clone(),
@@ -1247,9 +1314,7 @@ impl DesktopController {
         match self.core.update_project_metadata(update) {
             Ok(()) => {
                 self.source_wav_dir_input = source_wav_dir.unwrap_or_default();
-                if changed {
-                    self.has_unsaved_changes = true;
-                }
+                self.sync_dirty_from_core();
                 self.refresh_snapshot("Updated Studio project metadata.", false);
             }
             Err(err) => self.handle_operation_error(err),
@@ -2677,17 +2742,6 @@ impl DesktopController {
             return;
         }
 
-        let changed = mode != self.snapshot.summary.packaging_mode
-            || self.asset_base_url_input.trim() != self.snapshot.summary.asset_base_url
-            || self.emit_bank_id != self.snapshot.summary.emit_bank_id
-            || self.emit_cli_handoff != self.snapshot.summary.emit_cli_handoff
-            || self.emit_registry_augmentation != self.snapshot.summary.emit_registry_augmentation
-            || export_output_dir.as_deref().unwrap_or("")
-                != self.snapshot.summary.export_output_dir
-            || ram_quota_mb != self.snapshot.summary.ram_quota_mb
-            || global_voice_limit != self.snapshot.summary.global_voice_limit
-            || seed != self.snapshot.summary.seed;
-
         let update = ExportConfigUpdate {
             packaging_mode: mode,
             asset_base_url: self.asset_base_url_input.clone(),
@@ -2704,9 +2758,7 @@ impl DesktopController {
                 self.ram_quota_mb_input = format_opt_f64(ram_quota_mb);
                 self.global_voice_limit_input = format_opt_display(global_voice_limit);
                 self.seed_input = format_opt_display(seed);
-                if changed {
-                    self.has_unsaved_changes = true;
-                }
+                self.sync_dirty_from_core();
                 self.refresh_snapshot("Updated export packaging settings.", false);
             }
             Err(err) => self.handle_operation_error(err),
@@ -2917,6 +2969,322 @@ impl DesktopController {
         }
     }
 
+    pub fn set_bus_filter(&mut self, query: impl Into<String>) {
+        self.bus_filter = query.into();
+    }
+
+    pub fn clear_bus_filter(&mut self) {
+        self.bus_filter.clear();
+    }
+
+    pub fn set_sound_filter(&mut self, query: impl Into<String>) {
+        self.sound_filter = query.into();
+    }
+
+    pub fn clear_sound_filter(&mut self) {
+        self.sound_filter.clear();
+    }
+
+    pub fn set_bank_filter(&mut self, query: impl Into<String>) {
+        self.bank_filter = query.into();
+    }
+
+    pub fn clear_bank_filter(&mut self) {
+        self.bank_filter.clear();
+    }
+
+    pub fn set_snapshot_filter(&mut self, query: impl Into<String>) {
+        self.snapshot_filter = query.into();
+    }
+
+    pub fn clear_snapshot_filter(&mut self) {
+        self.snapshot_filter.clear();
+    }
+
+    pub fn set_event_filter(&mut self, query: impl Into<String>) {
+        self.event_filter = query.into();
+    }
+
+    pub fn clear_event_filter(&mut self) {
+        self.event_filter.clear();
+    }
+
+    pub fn set_asset_filter(&mut self, query: impl Into<String>) {
+        self.asset_filter = query.into();
+    }
+
+    pub fn clear_asset_filter(&mut self) {
+        self.asset_filter.clear();
+    }
+
+    pub fn clear_all_filters(&mut self) {
+        self.bus_filter.clear();
+        self.sound_filter.clear();
+        self.bank_filter.clear();
+        self.snapshot_filter.clear();
+        self.event_filter.clear();
+        self.asset_filter.clear();
+    }
+
+    pub fn filtered_buses(&self) -> Vec<&BusView> {
+        let needle = self.bus_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.snapshot.buses.iter().collect();
+        }
+        self.snapshot
+            .buses
+            .iter()
+            .filter(|bus| matches_bus_filter(bus, &needle))
+            .collect()
+    }
+
+    pub fn filtered_sounds(&self) -> Vec<&SoundView> {
+        let needle = self.sound_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.snapshot.sounds.iter().collect();
+        }
+        self.snapshot
+            .sounds
+            .iter()
+            .filter(|sound| matches_sound_filter(sound, &needle))
+            .collect()
+    }
+
+    pub fn filtered_banks(&self) -> Vec<&BankView> {
+        let needle = self.bank_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.snapshot.banks.iter().collect();
+        }
+        self.snapshot
+            .banks
+            .iter()
+            .filter(|bank| matches_bank_filter(bank, &needle))
+            .collect()
+    }
+
+    pub fn filtered_snapshots(&self) -> Vec<&SnapshotView> {
+        let needle = self.snapshot_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.snapshot.snapshots.iter().collect();
+        }
+        self.snapshot
+            .snapshots
+            .iter()
+            .filter(|snap| matches_snapshot_filter(snap, &needle))
+            .collect()
+    }
+
+    pub fn filtered_events(&self) -> Vec<&EventView> {
+        let needle = self.event_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.snapshot.events.iter().collect();
+        }
+        self.snapshot
+            .events
+            .iter()
+            .filter(|evt| matches_event_filter(evt, &needle))
+            .collect()
+    }
+
+    pub fn filtered_assets(&self) -> Vec<&AssetPreviewView> {
+        let needle = self.asset_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.snapshot.assets.iter().collect();
+        }
+        self.snapshot
+            .assets
+            .iter()
+            .filter(|asset| matches_asset_filter(asset, &needle))
+            .collect()
+    }
+
+    pub fn navigate_to_diagnostic(&mut self, index: usize) {
+        let Some(diag) = self.diagnostics.get(index).cloned() else {
+            self.set_status_info(format!(
+                "Diagnostic #{index} is no longer active; run Preflight to refresh."
+            ));
+            return;
+        };
+
+        let entity_type = diag.entity_type.trim().to_ascii_lowercase();
+        let entity_id = diag.entity_id.trim();
+        let field_path = diag.field_path.trim();
+
+        match entity_type.as_str() {
+            "bus" => {
+                self.active_tab = TAB_BUSES;
+                if let Some(bus) = self.snapshot.buses.iter().find(|b| b.id == entity_id) {
+                    let needle = self.bus_filter.trim().to_lowercase();
+                    if !needle.is_empty() && !matches_bus_filter(bus, &needle) {
+                        self.bus_filter.clear();
+                    }
+                    self.select_bus(entity_id);
+                    self.set_status_info(format!("Jumped to bus '{entity_id}' ({}).", diag.code));
+                } else {
+                    self.set_status_info(format!(
+                        "Switched to Buses tab; bus '{entity_id}' is not in the current project ({}).",
+                        diag.code
+                    ));
+                }
+            }
+            "sound" => {
+                self.active_tab = TAB_SOUNDS;
+                if let Some(sound) = self.snapshot.sounds.iter().find(|s| s.id == entity_id) {
+                    let needle = self.sound_filter.trim().to_lowercase();
+                    if !needle.is_empty() && !matches_sound_filter(sound, &needle) {
+                        self.sound_filter.clear();
+                    }
+                    self.select_sound(entity_id);
+                    self.set_status_info(format!("Jumped to sound '{entity_id}' ({}).", diag.code));
+                } else {
+                    self.set_status_info(format!(
+                        "Switched to Sounds tab; sound '{entity_id}' is not in the current project ({}).",
+                        diag.code
+                    ));
+                }
+            }
+            "bank" => {
+                self.active_tab = TAB_BANKS;
+                if let Some(bank) = self.snapshot.banks.iter().find(|b| b.id == entity_id) {
+                    let needle = self.bank_filter.trim().to_lowercase();
+                    if !needle.is_empty() && !matches_bank_filter(bank, &needle) {
+                        self.bank_filter.clear();
+                    }
+                    self.select_bank(entity_id);
+                    self.set_status_info(format!("Jumped to bank '{entity_id}' ({}).", diag.code));
+                } else {
+                    self.set_status_info(format!(
+                        "Switched to Banks tab; bank '{entity_id}' is not in the current project ({}).",
+                        diag.code
+                    ));
+                }
+            }
+            "snapshot" => {
+                self.active_tab = TAB_SNAPSHOTS;
+                let snap_match = self
+                    .snapshot
+                    .snapshots
+                    .iter()
+                    .find(|s| s.id == entity_id)
+                    .cloned();
+                if let Some(snap) = snap_match {
+                    let needle = self.snapshot_filter.trim().to_lowercase();
+                    if !needle.is_empty() && !matches_snapshot_filter(&snap, &needle) {
+                        self.snapshot_filter.clear();
+                    }
+                    if let Some((bus_id, maybe_send_target)) =
+                        parse_snapshot_bus_and_send_from_field_path(field_path, entity_id, &snap)
+                        && self.load_snapshot_bus_override_into_form(entity_id, &bus_id)
+                    {
+                        if let Some(send_target) = maybe_send_target.as_deref()
+                            && let Some(send_ov) = self
+                                .existing_snapshot_bus_override(entity_id, &bus_id)
+                                .and_then(|bo| bo.sends.iter().find(|(t, _)| t == send_target))
+                                .map(|(_, s)| *s)
+                        {
+                            self.populate_snapshot_send_draft(send_target, send_ov);
+                            self.set_status_info(format!(
+                                "Jumped to snapshot '{entity_id}' bus override '{bus_id}' -> '{send_target}' ({}).",
+                                diag.code
+                            ));
+                        } else {
+                            self.set_status_info(format!(
+                                "Jumped to snapshot '{entity_id}' bus override '{bus_id}' ({}).",
+                                diag.code
+                            ));
+                        }
+                    } else {
+                        self.select_snapshot(entity_id);
+                        self.set_status_info(format!(
+                            "Jumped to snapshot '{entity_id}' ({}).",
+                            diag.code
+                        ));
+                    }
+                } else {
+                    self.set_status_info(format!(
+                        "Switched to Snapshots tab; snapshot '{entity_id}' is not in the current project ({}).",
+                        diag.code
+                    ));
+                }
+            }
+            "event" => {
+                self.active_tab = TAB_EVENTS;
+                if let Some(evt) = self.snapshot.events.iter().find(|e| e.id == entity_id) {
+                    let needle = self.event_filter.trim().to_lowercase();
+                    if !needle.is_empty() && !matches_event_filter(evt, &needle) {
+                        self.event_filter.clear();
+                    }
+                    if let Some(action_idx) =
+                        parse_event_action_index_from_field_path(field_path, entity_id)
+                        && self.load_event_action_into_form(entity_id, action_idx)
+                    {
+                        self.set_status_info(format!(
+                            "Jumped to event '{entity_id}' action #{} ({}).",
+                            action_idx + 1,
+                            diag.code
+                        ));
+                    } else {
+                        self.select_event(entity_id);
+                        self.set_status_info(format!(
+                            "Jumped to event '{entity_id}' ({}).",
+                            diag.code
+                        ));
+                    }
+                } else {
+                    self.set_status_info(format!(
+                        "Switched to Events tab; event '{entity_id}' is not in the current project ({}).",
+                        diag.code
+                    ));
+                }
+            }
+            "asset" | "wav_asset" | "alias" => {
+                self.active_tab = TAB_ASSETS;
+                let asset_match = self
+                    .snapshot
+                    .assets
+                    .iter()
+                    .find(|a| a.stem == entity_id)
+                    .or_else(|| {
+                        self.snapshot
+                            .assets
+                            .iter()
+                            .find(|a| a.sound_id == entity_id)
+                    })
+                    .cloned();
+                if let Some(asset) = asset_match {
+                    let needle = self.asset_filter.trim().to_lowercase();
+                    if !needle.is_empty() && !matches_asset_filter(&asset, &needle) {
+                        self.asset_filter.clear();
+                    }
+                    self.select_asset(&asset.stem);
+                    self.set_status_info(format!(
+                        "Jumped to WAV asset '{}' ({}).",
+                        asset.stem, diag.code
+                    ));
+                } else {
+                    self.set_status_info(format!(
+                        "Switched to Assets tab; asset '{entity_id}' is not in the current project ({}).",
+                        diag.code
+                    ));
+                }
+            }
+            _ => {
+                self.active_tab = TAB_EXPORT;
+                if field_path.is_empty() {
+                    self.set_status_info(format!(
+                        "Switched to Export tab for diagnostic '{}'.",
+                        diag.code
+                    ));
+                } else {
+                    self.set_status_info(format!(
+                        "Switched to Export tab for diagnostic '{}' ({field_path}).",
+                        diag.code
+                    ));
+                }
+            }
+        }
+    }
+
     fn refresh_snapshot(&mut self, banner: impl Into<String>, is_error: bool) {
         if let Ok(snap) = self.core.project_snapshot_view() {
             self.diagnostics = snap.diagnostics.clone();
@@ -2975,6 +3343,114 @@ impl DesktopController {
         }
     }
 
+    fn reconcile_forms_after_history_change(&mut self) {
+        let s = &self.snapshot.summary;
+        if !s.project_file_path.is_empty() {
+            self.project_path_input = s.project_file_path.clone();
+        }
+        self.project_name_input = s.project_name.clone();
+        self.target_console_version_input = s.target_console_version.clone();
+        self.target_console_commit_input = s.target_console_commit.clone();
+        self.source_wav_dir_input = s.source_wav_dir.clone();
+        self.export_output_dir_input = if s.export_output_dir.is_empty() {
+            "export_out".to_string()
+        } else {
+            s.export_output_dir.clone()
+        };
+        self.packaging_mode_index = s.packaging_mode.to_index();
+        self.asset_base_url_input = s.asset_base_url.clone();
+        self.emit_cli_handoff = s.emit_cli_handoff;
+        self.emit_bank_id = s.emit_bank_id;
+        self.emit_registry_augmentation = s.emit_registry_augmentation;
+        self.ram_quota_mb_input = format_opt_f64(s.ram_quota_mb);
+        self.global_voice_limit_input = format_opt_display(s.global_voice_limit);
+        self.seed_input = format_opt_display(s.seed);
+
+        let prev_bus_id = self.bus_form.id.trim().to_string();
+        if !prev_bus_id.is_empty() && self.snapshot.buses.iter().any(|b| b.id == prev_bus_id) {
+            self.select_bus(&prev_bus_id);
+        } else if let Some(first_bus) = self.snapshot.buses.first().map(|b| b.id.clone()) {
+            self.select_bus(&first_bus);
+        } else {
+            self.reset_bus_form();
+        }
+
+        let prev_sound_id = self.sound_form.id.trim().to_string();
+        if !prev_sound_id.is_empty() && self.snapshot.sounds.iter().any(|s| s.id == prev_sound_id) {
+            self.select_sound(&prev_sound_id);
+        } else if let Some(first_sound) = self.snapshot.sounds.first().map(|s| s.id.clone()) {
+            self.select_sound(&first_sound);
+        } else {
+            self.reset_sound_form();
+        }
+
+        let prev_bank_id = self.bank_form.id.trim().to_string();
+        if !prev_bank_id.is_empty() && self.snapshot.banks.iter().any(|b| b.id == prev_bank_id) {
+            self.select_bank(&prev_bank_id);
+        } else if let Some(first_bank) = self.snapshot.banks.first().map(|b| b.id.clone()) {
+            self.select_bank(&first_bank);
+        } else {
+            self.bank_form = BankFormState {
+                id: "core".to_string(),
+                sounds: String::new(),
+            };
+        }
+
+        let prev_snap_id = self.snapshot_form.id.trim().to_string();
+        let prev_snap_bus_id = self.snapshot_form.bus_id.trim().to_string();
+        let prev_send_target = self.snapshot_form.send_target.trim().to_string();
+        if !prev_snap_id.is_empty() && self.snapshot.snapshots.iter().any(|s| s.id == prev_snap_id)
+        {
+            if !prev_snap_bus_id.is_empty()
+                && self.load_snapshot_bus_override_into_form(&prev_snap_id, &prev_snap_bus_id)
+            {
+                if !prev_send_target.is_empty()
+                    && let Some(send_ov) = self
+                        .existing_snapshot_bus_override(&prev_snap_id, &prev_snap_bus_id)
+                        .and_then(|bo| bo.sends.iter().find(|(t, _)| t == &prev_send_target))
+                        .map(|(_, s)| *s)
+                {
+                    self.populate_snapshot_send_draft(&prev_send_target, send_ov);
+                }
+            } else {
+                self.select_snapshot(&prev_snap_id);
+            }
+        } else if let Some(first_snap) = self.snapshot.snapshots.first().map(|s| s.id.clone()) {
+            self.select_snapshot(&first_snap);
+        } else {
+            self.reset_snapshot_form();
+        }
+
+        let prev_event_id = self.event_form.id.trim().to_string();
+        let prev_action_idx = self.event_form.selected_action_index;
+        if !prev_event_id.is_empty() && self.snapshot.events.iter().any(|e| e.id == prev_event_id) {
+            if !prev_action_idx
+                .is_some_and(|idx| self.load_event_action_into_form(&prev_event_id, idx))
+            {
+                self.select_event(&prev_event_id);
+            }
+        } else if let Some(first_evt) = self.snapshot.events.first().map(|e| e.id.clone()) {
+            self.select_event(&first_evt);
+        } else {
+            self.reset_event_form();
+        }
+
+        let prev_asset_stem = self.asset_form.stem.trim().to_string();
+        if !prev_asset_stem.is_empty()
+            && self
+                .snapshot
+                .assets
+                .iter()
+                .any(|a| a.stem == prev_asset_stem)
+        {
+            self.select_asset(&prev_asset_stem);
+        } else if let Some(first_asset) = self.snapshot.assets.first().map(|a| a.stem.clone()) {
+            self.select_asset(&first_asset);
+        } else {
+            self.asset_form = AssetFormState::default();
+        }
+    }
+
     fn runtime_scalar_omission_note(&self) -> Option<String> {
         let summary = &self.snapshot.summary;
         if summary.packaging_mode == PackagingModeOption::CombinedJson {
@@ -3022,6 +3498,130 @@ impl DesktopController {
         self.status_banner = msg.into();
         self.status_is_error = true;
     }
+}
+
+fn contains_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
+    haystack.to_lowercase().contains(needle_lower)
+}
+
+fn matches_bus_filter(bus: &BusView, needle_lower: &str) -> bool {
+    let filter_summary = format_bus_filter_summary(bus.filter.as_ref());
+    let sidechain_summary = if bus.sidechain.is_some_and(|sc| sc.enabled) {
+        "sidechain: on"
+    } else {
+        "sidechain: off"
+    };
+    contains_case_insensitive(&bus.id, needle_lower)
+        || bus.sends.iter().any(|(target, gain)| {
+            contains_case_insensitive(target, needle_lower)
+                || contains_case_insensitive(&format!("{target}:{gain}"), needle_lower)
+        })
+        || contains_case_insensitive(&filter_summary, needle_lower)
+        || contains_case_insensitive(sidechain_summary, needle_lower)
+}
+
+fn matches_sound_filter(sound: &SoundView, needle_lower: &str) -> bool {
+    let m3_summary = format_sound_m3_summary(sound);
+    contains_case_insensitive(&sound.id, needle_lower)
+        || contains_case_insensitive(&sound.bus_id, needle_lower)
+        || contains_case_insensitive(&sound.bank_id, needle_lower)
+        || contains_case_insensitive(&sound.asset_stem, needle_lower)
+        || contains_case_insensitive(&sound.source_path, needle_lower)
+        || (!m3_summary.is_empty() && contains_case_insensitive(&m3_summary, needle_lower))
+}
+
+fn matches_bank_filter(bank: &BankView, needle_lower: &str) -> bool {
+    contains_case_insensitive(&bank.id, needle_lower)
+        || bank
+            .declared_id
+            .as_deref()
+            .is_some_and(|declared| contains_case_insensitive(declared, needle_lower))
+        || bank
+            .sounds
+            .iter()
+            .any(|sound_id| contains_case_insensitive(sound_id, needle_lower))
+}
+
+fn matches_snapshot_filter(snap: &SnapshotView, needle_lower: &str) -> bool {
+    let summary = format_snapshot_row_summary(snap);
+    contains_case_insensitive(&snap.id, needle_lower)
+        || contains_case_insensitive(&summary, needle_lower)
+}
+
+fn matches_event_filter(evt: &EventView, needle_lower: &str) -> bool {
+    contains_case_insensitive(&evt.id, needle_lower)
+        || evt.actions.iter().any(|act| {
+            let summary = format_event_action_summary(act);
+            contains_case_insensitive(&summary, needle_lower)
+        })
+}
+
+fn matches_asset_filter(asset: &AssetPreviewView, needle_lower: &str) -> bool {
+    contains_case_insensitive(&asset.stem, needle_lower)
+        || contains_case_insensitive(&asset.sound_id, needle_lower)
+        || contains_case_insensitive(&asset.source_path, needle_lower)
+        || contains_case_insensitive(&asset.resolved_path, needle_lower)
+        || contains_case_insensitive(&asset.export_asset_path, needle_lower)
+}
+
+fn parse_snapshot_bus_and_send_from_field_path(
+    field_path: &str,
+    snapshot_id: &str,
+    snap: &SnapshotView,
+) -> Option<(String, Option<String>)> {
+    let expected_prefix = format!("snapshots.{snapshot_id}.buses.");
+    let rest = if let Some(stripped) = field_path.strip_prefix(&expected_prefix) {
+        stripped
+    } else {
+        let (_, tail) = field_path.split_once(".buses.")?;
+        tail
+    };
+    if rest.is_empty() {
+        return None;
+    }
+
+    let matched_existing = snap
+        .bus_overrides
+        .iter()
+        .filter(|bo| {
+            rest == bo.bus_id
+                || rest
+                    .strip_prefix(&bo.bus_id)
+                    .is_some_and(|after| after.starts_with('.'))
+        })
+        .max_by_key(|bo| bo.bus_id.len())
+        .map(|bo| bo.bus_id.clone());
+
+    let bus_id = match matched_existing {
+        Some(id) => id,
+        None => {
+            let segment = rest.split('.').next().unwrap_or("");
+            if segment.is_empty() {
+                return None;
+            }
+            segment.to_string()
+        }
+    };
+
+    let after_bus = rest.strip_prefix(&bus_id).unwrap_or("");
+    let send_target = after_bus
+        .strip_prefix(".sends.")
+        .filter(|target| !target.is_empty())
+        .map(ToString::to_string);
+
+    Some((bus_id, send_target))
+}
+
+fn parse_event_action_index_from_field_path(field_path: &str, event_id: &str) -> Option<usize> {
+    let expected_prefix = format!("events.{event_id}.actions[");
+    let after_bracket = if let Some(stripped) = field_path.strip_prefix(&expected_prefix) {
+        stripped
+    } else {
+        let (_, tail) = field_path.split_once(".actions[")?;
+        tail
+    };
+    let (idx_str, _) = after_bracket.split_once(']')?;
+    idx_str.parse::<usize>().ok()
 }
 
 pub fn sanitize_path_input(raw: &str) -> String {
@@ -9056,6 +9656,501 @@ mod tests {
         assert!(!reopened.status_is_error, "{}", reopened.status_banner);
         let reverted_raw = fs::read_to_string(&proj_path).unwrap();
         assert!(!reverted_raw.contains("emit_registry_augmentation"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_undo_redo_syncs_dirty_state_forms_and_diagnostics() {
+        let root = temp_dir("undo-redo-sync");
+        let wav_path = root.join("raw/ping.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 4_800)).unwrap();
+        let proj_path = root.join("history.studio.json");
+
+        let mut ctrl = DesktopController::new();
+        assert!(!ctrl.has_unsaved_changes);
+        assert!(!ctrl.history_state().can_undo);
+        assert!(!ctrl.history_state().can_redo);
+
+        // Empty stack calls return clean info banners without panicking or dirtying.
+        ctrl.undo();
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.status_banner, "Nothing to undo.");
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.redo();
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.status_banner, "Nothing to redo.");
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Author initial baseline and save -> clean saved baseline.
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.sound_form = SoundFormState {
+            id: "ping".to_string(),
+            bus_id: "master".to_string(),
+            source_path: wav_path.to_string_lossy().into_owned(),
+            bank_id: "core".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Edit 1: metadata update -> dirty, can_undo.
+        ctrl.project_name_input = "Edited Name".to_string();
+        ctrl.apply_metadata();
+        assert!(ctrl.has_unsaved_changes);
+        assert!(ctrl.history_state().can_undo);
+        assert_eq!(
+            ctrl.history_state().undo_label.as_deref(),
+            Some("Update project metadata")
+        );
+
+        // Edit 2: update bus gain to an invalid negative value to also verify diagnostics restore.
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "-0.5".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        assert!(ctrl.has_unsaved_changes);
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.code == "invalid_bus_gain" && d.entity_id == "master")
+        );
+
+        // Edit 3: add an extra bus 'sfx' while selecting it.
+        ctrl.bus_form = BusFormState {
+            id: "sfx".to_string(),
+            gain: "0.75".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        assert_eq!(ctrl.snapshot.buses.len(), 2);
+
+        // Undo Edit 3 -> 'sfx' disappears, form reconciles back to 'master', still dirty.
+        ctrl.undo();
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.status_banner.starts_with("Undid:"));
+        assert_eq!(ctrl.snapshot.buses.len(), 1);
+        assert_eq!(ctrl.bus_form.id, "master");
+        assert_eq!(ctrl.bus_form.gain, "-0.5");
+        assert!(ctrl.has_unsaved_changes);
+        assert!(ctrl.history_state().can_redo);
+
+        // Undo Edit 2 -> bus gain restored to 1, invalid_bus_gain diagnostic cleared, still dirty.
+        ctrl.undo();
+        assert_eq!(ctrl.bus_form.gain, "1");
+        assert!(
+            !ctrl
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "invalid_bus_gain")
+        );
+        assert!(ctrl.has_unsaved_changes);
+
+        // Undo Edit 1 -> back at saved revision -> has_unsaved_changes clears cleanly!
+        ctrl.undo();
+        assert_eq!(ctrl.project_name_input, "Untitled Project");
+        assert!(!ctrl.has_unsaved_changes);
+        assert!(!ctrl.history_state().is_dirty_from_saved);
+        assert!(ctrl.history_state().can_redo);
+
+        // Redo Edit 1 -> re-dirties and restores project name.
+        ctrl.redo();
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.status_banner.starts_with("Redid:"));
+        assert_eq!(ctrl.project_name_input, "Edited Name");
+        assert!(ctrl.has_unsaved_changes);
+
+        // Pending unsaved-changes prompt blocks undo/redo until resolved.
+        ctrl.request_new_project();
+        assert!(ctrl.pending_unsaved_action.is_some());
+        let rev_before = ctrl.history_state().current_revision;
+        ctrl.undo();
+        assert_eq!(ctrl.history_state().current_revision, rev_before);
+        assert!(ctrl.status_banner.contains("pending unsaved-changes"));
+        ctrl.redo();
+        assert_eq!(ctrl.history_state().current_revision, rev_before);
+        ctrl.confirm_unsaved_cancel();
+
+        // Redo remaining edits -> 'sfx' and invalid bus gain return cleanly.
+        ctrl.redo();
+        assert_eq!(ctrl.bus_form.gain, "-0.5");
+        ctrl.redo();
+        assert_eq!(ctrl.snapshot.buses.len(), 2);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_navigate_to_diagnostic_routes_selects_and_clears_active_filter() {
+        let root = temp_dir("diag-nav");
+        let missing_wav = root.join("raw/missing.wav");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.bus_form = BusFormState {
+            id: "bad_bus".to_string(),
+            gain: "-1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        // Sound with missing WAV + invalid tail reference.
+        ctrl.sound_form = SoundFormState {
+            id: "bad_sound".to_string(),
+            bus_id: "master".to_string(),
+            source_path: missing_wav.to_string_lossy().into_owned(),
+            bank_id: "core".to_string(),
+            tail: "bad_sound".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+
+        // Empty bank triggers `empty_bank` warning.
+        ctrl.bank_form = BankFormState {
+            id: "empty_b".to_string(),
+            sounds: String::new(),
+        };
+        ctrl.save_bank();
+
+        // Snapshot with two bus overrides and a send override error on 'master' -> 'ghost_target'.
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "underwater".to_string(),
+            bus_id: "bad_bus".to_string(),
+            gain: "0.8".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_override();
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "underwater".to_string(),
+            bus_id: "master".to_string(),
+            gain: "-0.2".to_string(),
+            send_target: "ghost_target".to_string(),
+            send_mode_index: SNAP_SEND_MODE_MULTIPLY,
+            send_multiplier: "9.0".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_override();
+        ctrl.save_snapshot_bus_send();
+
+        // Multi-action event where action #1 (index 1) has `cancel_pending_stop_active_voices_quirk`.
+        ctrl.event_form = EventFormState {
+            id: "combo_evt".to_string(),
+            action_index: EVENT_ACTION_PLAY_INDEX,
+            target: "bad_sound".to_string(),
+            ..EventFormState::default()
+        };
+        ctrl.save_event_action();
+        ctrl.event_form = EventFormState {
+            id: "combo_evt".to_string(),
+            action_index: EVENT_ACTION_CANCEL_PENDING_INDEX,
+            target_tags: "ui".to_string(),
+            stop_active_voices_index: CANCEL_STOP_ACTIVE_FALSE_INDEX,
+            ..EventFormState::default()
+        };
+        ctrl.add_event_action();
+
+        ctrl.run_preflight();
+        ctrl.has_unsaved_changes = false;
+
+        // Pre-seed filters that hide targets; navigation must clear only the target tab's filter.
+        ctrl.set_bus_filter("only_unrelated");
+        ctrl.set_sound_filter("only_unrelated");
+        ctrl.set_bank_filter("only_unrelated");
+        ctrl.set_snapshot_filter("only_unrelated");
+        ctrl.set_event_filter("only_unrelated");
+        ctrl.set_asset_filter("only_unrelated");
+
+        // 1. Bus diagnostic
+        let bus_diag_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| d.entity_type == "bus" && d.entity_id == "bad_bus")
+            .expect("expected bus diagnostic");
+        ctrl.navigate_to_diagnostic(bus_diag_idx);
+        assert_eq!(ctrl.active_tab, TAB_BUSES);
+        assert_eq!(ctrl.bus_form.id, "bad_bus");
+        assert!(ctrl.bus_filter.is_empty());
+        assert_eq!(ctrl.sound_filter, "only_unrelated");
+
+        // 2. Sound diagnostic
+        let sound_diag_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| d.entity_type == "sound" && d.entity_id == "bad_sound")
+            .expect("expected sound diagnostic");
+        ctrl.navigate_to_diagnostic(sound_diag_idx);
+        assert_eq!(ctrl.active_tab, TAB_SOUNDS);
+        assert_eq!(ctrl.sound_form.id, "bad_sound");
+        assert!(ctrl.sound_filter.is_empty());
+
+        // 3. Bank diagnostic
+        let bank_diag_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| d.entity_type == "bank" && d.entity_id == "empty_b")
+            .expect("expected bank diagnostic");
+        ctrl.navigate_to_diagnostic(bank_diag_idx);
+        assert_eq!(ctrl.active_tab, TAB_BANKS);
+        assert_eq!(ctrl.bank_form.id, "empty_b");
+        assert!(ctrl.bank_filter.is_empty());
+
+        // 4. Snapshot send diagnostic -> selects snapshot, bus override 'master', and send target 'ghost_target'
+        let snap_send_diag_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| {
+                d.entity_type == "snapshot"
+                    && d.entity_id == "underwater"
+                    && d.field_path == "snapshots.underwater.buses.master.sends.ghost_target"
+            })
+            .expect("expected snapshot send diagnostic");
+        ctrl.navigate_to_diagnostic(snap_send_diag_idx);
+        assert_eq!(ctrl.active_tab, TAB_SNAPSHOTS);
+        assert_eq!(ctrl.snapshot_form.id, "underwater");
+        assert_eq!(ctrl.snapshot_form.bus_id, "master");
+        assert_eq!(ctrl.snapshot_form.send_target, "ghost_target");
+        assert!(ctrl.snapshot_filter.is_empty());
+
+        // 5. Event action[1] diagnostic -> selects event and action index 1
+        let evt_diag_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| {
+                d.entity_type == "event"
+                    && d.entity_id == "combo_evt"
+                    && d.code == "cancel_pending_stop_active_voices_quirk"
+            })
+            .expect("expected cancel_pending quirk diagnostic");
+        ctrl.navigate_to_diagnostic(evt_diag_idx);
+        assert_eq!(ctrl.active_tab, TAB_EVENTS);
+        assert_eq!(ctrl.event_form.id, "combo_evt");
+        assert_eq!(ctrl.event_form.selected_action_index, Some(1));
+        assert_eq!(
+            ctrl.event_form.action_index,
+            EVENT_ACTION_CANCEL_PENDING_INDEX
+        );
+        assert!(ctrl.event_filter.is_empty());
+
+        // 6. Asset diagnostic
+        let asset_diag_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| d.entity_type == "asset" && d.entity_id == "bad_sound")
+            .expect("expected asset diagnostic");
+        ctrl.navigate_to_diagnostic(asset_diag_idx);
+        assert_eq!(ctrl.active_tab, TAB_ASSETS);
+        assert_eq!(ctrl.asset_form.stem, "bad_sound");
+        assert!(ctrl.asset_filter.is_empty());
+
+        // 7. Synthetic Project / WavAsset / stale / out-of-bounds diagnostics behave gracefully
+        ctrl.diagnostics.push(DiagnosticView {
+            severity: "error".to_string(),
+            code: "ram_quota_breach".to_string(),
+            entity_type: "project".to_string(),
+            entity_id: "project".to_string(),
+            field_path: "export_settings.ram_quota_mb".to_string(),
+            message: "RAM quota exceeded.".to_string(),
+        });
+        let proj_idx = ctrl.diagnostics.len() - 1;
+        ctrl.navigate_to_diagnostic(proj_idx);
+        assert_eq!(ctrl.active_tab, TAB_EXPORT);
+        assert!(ctrl.status_banner.contains("ram_quota_breach"));
+
+        ctrl.diagnostics.push(DiagnosticView {
+            severity: "warning".to_string(),
+            code: "stale_bus_diag".to_string(),
+            entity_type: "bus".to_string(),
+            entity_id: "nonexistent_bus".to_string(),
+            field_path: "buses.nonexistent_bus.gain".to_string(),
+            message: "Stale diagnostic.".to_string(),
+        });
+        let stale_idx = ctrl.diagnostics.len() - 1;
+        ctrl.navigate_to_diagnostic(stale_idx);
+        assert_eq!(ctrl.active_tab, TAB_BUSES);
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.status_banner.contains("nonexistent_bus"));
+
+        ctrl.navigate_to_diagnostic(9999);
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.status_banner.contains("no longer active"));
+        assert!(!ctrl.has_unsaved_changes);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_entity_list_filtering_is_case_insensitive_view_only_and_id_safe() {
+        let root = temp_dir("entity-filtering");
+        let wav_ping = root.join("raw/ping_sfx.wav");
+        let wav_boom = root.join("raw/boom_amb.wav");
+        fs::create_dir_all(wav_ping.parent().unwrap()).unwrap();
+        fs::write(&wav_ping, make_test_wav(1, 48_000, 16, 4_800)).unwrap();
+        fs::write(&wav_boom, make_test_wav(1, 48_000, 16, 4_800)).unwrap();
+        let proj_path = root.join("filter.studio.json");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            sidechain_enabled: true,
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.bus_form = BusFormState {
+            id: "reverb_bus".to_string(),
+            gain: "0.7".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "0.4".to_string(),
+            filter_type_index: 1, // lowpass
+            filter_frequency: "900".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        ctrl.sound_form = SoundFormState {
+            id: "alpha_ping".to_string(),
+            bus_id: "master".to_string(),
+            source_path: wav_ping.to_string_lossy().into_owned(),
+            bank_id: "ui_bank".to_string(),
+            ducking_enabled: true,
+            ducking_targets: "reverb_bus".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+        ctrl.sound_form = SoundFormState {
+            id: "zeta_boom".to_string(),
+            bus_id: "reverb_bus".to_string(),
+            source_path: wav_boom.to_string_lossy().into_owned(),
+            bank_id: "combat_bank".to_string(),
+            tail: "alpha_ping".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "calm_mix".to_string(),
+            bus_id: "master".to_string(),
+            gain: "0.9".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_override();
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "underwater_mix".to_string(),
+            bus_id: "reverb_bus".to_string(),
+            gain: "0.5".to_string(),
+            filter_type_index: 2, // lowpass
+            filter_frequency: "600".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_override();
+
+        ctrl.event_form = EventFormState {
+            id: "evt_one".to_string(),
+            action_index: EVENT_ACTION_PLAY_INDEX,
+            target: "alpha_ping".to_string(),
+            ..EventFormState::default()
+        };
+        ctrl.save_event_action();
+        ctrl.event_form = EventFormState {
+            id: "evt_two".to_string(),
+            action_index: EVENT_ACTION_STOP_INDEX,
+            target: "zeta_boom".to_string(),
+            ..EventFormState::default()
+        };
+        ctrl.save_event_action();
+
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.has_unsaved_changes);
+
+        let rev_saved = ctrl.history_state().current_revision;
+
+        // Case-insensitive filtering across all 6 tabs leaves history & dirty state untouched.
+        ctrl.set_bus_filter("LOWPASS");
+        assert_eq!(ctrl.filtered_buses().len(), 1);
+        assert_eq!(ctrl.filtered_buses()[0].id, "reverb_bus");
+
+        ctrl.set_sound_filter("DUCKING");
+        assert_eq!(ctrl.filtered_sounds().len(), 1);
+        assert_eq!(ctrl.filtered_sounds()[0].id, "alpha_ping");
+
+        ctrl.set_bank_filter("ZETA_BOOM");
+        assert_eq!(ctrl.filtered_banks().len(), 1);
+        assert_eq!(ctrl.filtered_banks()[0].id, "combat_bank");
+
+        ctrl.set_snapshot_filter("REVERB_BUS");
+        assert_eq!(ctrl.filtered_snapshots().len(), 1);
+        assert_eq!(ctrl.filtered_snapshots()[0].id, "underwater_mix");
+
+        ctrl.set_event_filter("STOP(ZETA_BOOM)");
+        assert_eq!(ctrl.filtered_events().len(), 1);
+        assert_eq!(ctrl.filtered_events()[0].id, "evt_two");
+
+        ctrl.set_asset_filter("BOOM_AMB");
+        assert_eq!(ctrl.filtered_assets().len(), 1);
+        assert_eq!(ctrl.filtered_assets()[0].stem, "zeta_boom");
+
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.history_state().current_revision, rev_saved);
+
+        // Selecting and removing by ID while filtered operates on the exact entity (never index 0).
+        let filtered_sound_id = ctrl.filtered_sounds()[0].id.clone();
+        ctrl.select_sound(&filtered_sound_id);
+        assert_eq!(ctrl.sound_form.id, "alpha_ping");
+
+        let filtered_event_id = ctrl.filtered_events()[0].id.clone();
+        ctrl.remove_event(&filtered_event_id);
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.snapshot.events.len(), 1);
+        assert_eq!(ctrl.snapshot.events[0].id, "evt_one");
+        assert!(ctrl.filtered_events().is_empty());
+
+        ctrl.clear_event_filter();
+        assert_eq!(ctrl.filtered_events().len(), 1);
+
+        // open_project resets all 6 filters cleanly.
+        ctrl.undo(); // revert remove_event back to clean saved state
+        assert!(!ctrl.has_unsaved_changes);
+        ctrl.open_project();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert!(ctrl.bus_filter.is_empty());
+        assert!(ctrl.sound_filter.is_empty());
+        assert!(ctrl.bank_filter.is_empty());
+        assert!(ctrl.snapshot_filter.is_empty());
+        assert!(ctrl.event_filter.is_empty());
+        assert!(ctrl.asset_filter.is_empty());
+
+        // new_project also resets all 6 filters cleanly.
+        ctrl.set_bus_filter("x");
+        ctrl.set_sound_filter("x");
+        ctrl.set_bank_filter("x");
+        ctrl.set_snapshot_filter("x");
+        ctrl.set_event_filter("x");
+        ctrl.set_asset_filter("x");
+        ctrl.new_project();
+        assert!(ctrl.bus_filter.is_empty());
+        assert!(ctrl.sound_filter.is_empty());
+        assert!(ctrl.bank_filter.is_empty());
+        assert!(ctrl.snapshot_filter.is_empty());
+        assert!(ctrl.event_filter.is_empty());
+        assert!(ctrl.asset_filter.is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }

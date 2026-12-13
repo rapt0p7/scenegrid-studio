@@ -92,6 +92,36 @@ component FieldLabel inherits Text {
     width: 120px;
 }
 
+component FilterBar inherits HorizontalLayout {
+    in property <string> placeholder: "Filter...";
+    in-out property <string> query: "";
+    in property <int> shown-count: 0;
+    in property <int> total-count: 0;
+    callback query-changed(string);
+    callback clear-clicked();
+
+    spacing: 8px;
+
+    LineEdit {
+        horizontal-stretch: 1;
+        placeholder-text: root.placeholder;
+        text <=> root.query;
+        edited(value) => { root.query-changed(value); }
+    }
+
+    if root.query != "" : Text {
+        text: "Showing \{root.shown-count} / \{root.total-count}";
+        color: Theme.text-secondary;
+        font-size: 11px;
+        vertical-alignment: center;
+    }
+
+    if root.query != "" : Button {
+        text: "Clear";
+        clicked => { root.clear-clicked(); }
+    }
+}
+
 export component MainWindow inherits Window {
     title: AppState.has-unsaved-changes ? "\{AppState.app-name} *" : AppState.app-name;
     preferred-width: 1160px;
@@ -99,10 +129,50 @@ export component MainWindow inherits Window {
     min-width: 900px;
     min-height: 600px;
     background: Theme.bg;
+    forward-focus: shortcut-scope;
 
-    VerticalLayout {
-        padding: 12px;
-        spacing: 10px;
+    shortcut-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        capture-key-pressed(event) => {
+            if AppState.unsaved-prompt-message != "" {
+                return reject;
+            }
+            if (event.modifiers.control || event.modifiers.meta) && !event.modifiers.alt {
+                if event.text == "z" || event.text == "Z" {
+                    if !event.repeat {
+                        if event.modifiers.shift {
+                            AppActions.redo();
+                        } else {
+                            AppActions.undo();
+                        }
+                    }
+                    return accept;
+                }
+                if (event.text == "y" || event.text == "Y") && !event.modifiers.shift {
+                    if !event.repeat {
+                        AppActions.redo();
+                    }
+                    return accept;
+                }
+                if event.text == "s" || event.text == "S" {
+                    if !event.repeat {
+                        if event.modifiers.shift {
+                            AppActions.save-project-as();
+                        } else {
+                            AppActions.save-project();
+                        }
+                    }
+                    return accept;
+                }
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 10px;
 
         // Top Project Bar
         Rectangle {
@@ -167,6 +237,41 @@ export component MainWindow inherits Window {
                     Button {
                         text: "Save As";
                         clicked => { AppActions.save-project-as(); }
+                    }
+                }
+
+                // Undo / Redo History & Shortcut Strip
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button {
+                        text: "Undo";
+                        enabled: AppState.can-undo && AppState.unsaved-prompt-message == "";
+                        clicked => { AppActions.undo(); }
+                    }
+                    Button {
+                        text: "Redo";
+                        enabled: AppState.can-redo && AppState.unsaved-prompt-message == "";
+                        clicked => { AppActions.redo(); }
+                    }
+                    Text {
+                        text: AppState.can-undo && AppState.can-redo
+                            ? "Undo: \{AppState.undo-label}  |  Redo: \{AppState.redo-label}"
+                            : (AppState.can-undo
+                                ? "Undo: \{AppState.undo-label}"
+                                : (AppState.can-redo
+                                    ? "Redo: \{AppState.redo-label}"
+                                    : "History: no edits yet"));
+                        color: Theme.text-secondary;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "Ctrl+Z / Ctrl+Y  |  Ctrl+S / Ctrl+Shift+S";
+                        color: Theme.text-secondary;
+                        font-size: 10px;
+                        vertical-alignment: center;
                     }
                 }
 
@@ -460,6 +565,22 @@ export component MainWindow inherits Window {
                             font-weight: 600;
                         }
 
+                        FilterBar {
+                            placeholder: "Filter buses by ID, send, filter, or sidechain...";
+                            query <=> AppState.bus-filter;
+                            shown-count: AppState.buses.length;
+                            total-count: AppState.bus-count;
+                            query-changed(value) => { AppActions.set-bus-filter(value); }
+                            clear-clicked => { AppActions.clear-bus-filter(); }
+                        }
+
+                        if AppState.bus-filter != "" && AppState.buses.length == 0 : Text {
+                            text: "No buses match '\{AppState.bus-filter}'.";
+                            color: Theme.text-secondary;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+
                         for row in AppState.buses : Rectangle {
                             background: Theme.surface-alt;
                             border-color: Theme.surface-border;
@@ -743,6 +864,22 @@ export component MainWindow inherits Window {
                             font-weight: 600;
                         }
 
+                        FilterBar {
+                            placeholder: "Filter sounds by ID, bus, bank, stem, path, or M3 summary...";
+                            query <=> AppState.sound-filter;
+                            shown-count: AppState.sounds.length;
+                            total-count: AppState.sound-count;
+                            query-changed(value) => { AppActions.set-sound-filter(value); }
+                            clear-clicked => { AppActions.clear-sound-filter(); }
+                        }
+
+                        if AppState.sound-filter != "" && AppState.sounds.length == 0 : Text {
+                            text: "No sounds match '\{AppState.sound-filter}'.";
+                            color: Theme.text-secondary;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+
                         for row in AppState.sounds : Rectangle {
                             background: Theme.surface-alt;
                             border-color: Theme.surface-border;
@@ -808,6 +945,29 @@ export component MainWindow inherits Window {
                             text: "Emit optional `id` matching bank key in exported JSON";
                             checked <=> AppState.emit-bank-id;
                             toggled => { AppActions.apply-export-settings(); }
+                        }
+
+                        Text {
+                            text: "Configured Banks";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            font-weight: 600;
+                        }
+
+                        FilterBar {
+                            placeholder: "Filter banks by ID or sound IDs...";
+                            query <=> AppState.bank-filter;
+                            shown-count: AppState.banks.length;
+                            total-count: AppState.bank-count;
+                            query-changed(value) => { AppActions.set-bank-filter(value); }
+                            clear-clicked => { AppActions.clear-bank-filter(); }
+                        }
+
+                        if AppState.bank-filter != "" && AppState.banks.length == 0 : Text {
+                            text: "No banks match '\{AppState.bank-filter}'.";
+                            color: Theme.text-secondary;
+                            font-size: 11px;
+                            wrap: word-wrap;
                         }
 
                         for row in AppState.banks : Rectangle {
@@ -1069,6 +1229,22 @@ export component MainWindow inherits Window {
                             color: Theme.text-secondary;
                             font-size: 12px;
                             font-weight: 600;
+                        }
+
+                        FilterBar {
+                            placeholder: "Filter snapshots by ID or bus overrides...";
+                            query <=> AppState.snapshot-filter;
+                            shown-count: AppState.snapshots.length;
+                            total-count: AppState.snapshot-count;
+                            query-changed(value) => { AppActions.set-snapshot-filter(value); }
+                            clear-clicked => { AppActions.clear-snapshot-filter(); }
+                        }
+
+                        if AppState.snapshot-filter != "" && AppState.snapshots.length == 0 : Text {
+                            text: "No snapshots match '\{AppState.snapshot-filter}'.";
+                            color: Theme.text-secondary;
+                            font-size: 11px;
+                            wrap: word-wrap;
                         }
 
                         for row in AppState.snapshots : Rectangle {
@@ -1402,6 +1578,29 @@ export component MainWindow inherits Window {
                             }
                         }
 
+                        Text {
+                            text: "Configured Events";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            font-weight: 600;
+                        }
+
+                        FilterBar {
+                            placeholder: "Filter events by ID or action summary...";
+                            query <=> AppState.event-filter;
+                            shown-count: AppState.events.length;
+                            total-count: AppState.event-count;
+                            query-changed(value) => { AppActions.set-event-filter(value); }
+                            clear-clicked => { AppActions.clear-event-filter(); }
+                        }
+
+                        if AppState.event-filter != "" && AppState.events.length == 0 : Text {
+                            text: "No events match '\{AppState.event-filter}'.";
+                            color: Theme.text-secondary;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+
                         for row in AppState.events : Rectangle {
                             background: Theme.surface-alt;
                             border-color: Theme.surface-border;
@@ -1456,6 +1655,29 @@ export component MainWindow inherits Window {
                                 text: "Save WAV Ref";
                                 clicked => { AppActions.save-asset(); }
                             }
+                        }
+
+                        Text {
+                            text: "Configured WAV Assets";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            font-weight: 600;
+                        }
+
+                        FilterBar {
+                            placeholder: "Filter assets by stem or WAV path...";
+                            query <=> AppState.asset-filter;
+                            shown-count: AppState.assets.length;
+                            total-count: AppState.asset-count;
+                            query-changed(value) => { AppActions.set-asset-filter(value); }
+                            clear-clicked => { AppActions.clear-asset-filter(); }
+                        }
+
+                        if AppState.asset-filter != "" && AppState.assets.length == 0 : Text {
+                            text: "No WAV assets match '\{AppState.asset-filter}'.";
+                            color: Theme.text-secondary;
+                            font-size: 11px;
+                            wrap: word-wrap;
                         }
 
                         for row in AppState.assets : Rectangle {
@@ -1709,37 +1931,61 @@ export component MainWindow inherits Window {
                     vertical-stretch: 1;
                     VerticalLayout {
                         spacing: 4px;
-                        for diag in AppState.diagnostics : Rectangle {
+                        for diag[idx] in AppState.diagnostics : Rectangle {
                             background: diag.severity == "error" ? Theme.error-soft : Theme.warn-soft;
+                            border-color: diag-touch.has-hover
+                                ? (diag.severity == "error" ? Theme.error : Theme.warn)
+                                : transparent;
+                            border-width: 1px;
                             border-radius: 4px;
+
+                            diag-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { AppActions.navigate-to-diagnostic(idx); }
+                            }
+
                             HorizontalLayout {
                                 padding: 6px;
                                 spacing: 8px;
+
+                                VerticalLayout {
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+
+                                    Text {
+                                        text: "[\{diag.severity}] \{diag.code}";
+                                        color: diag.severity == "error" ? Theme.error : Theme.warn;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: "\{diag.entity-type}  |  id=\{diag.entity-id}  |  field=\{diag.field-path}";
+                                        color: Theme.text-secondary;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: diag.message;
+                                        color: Theme.text-primary;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
                                 Text {
-                                    text: "[\{diag.severity}] \{diag.code}";
+                                    text: "Go ->";
                                     color: diag.severity == "error" ? Theme.error : Theme.warn;
                                     font-size: 11px;
                                     font-weight: 700;
-                                    width: 210px;
-                                }
-                                Text {
-                                    text: "id=\{diag.entity-id} | field=\{diag.field-path}";
-                                    color: Theme.text-secondary;
-                                    font-size: 11px;
-                                    width: 230px;
-                                }
-                                Text {
-                                    text: diag.message;
-                                    color: Theme.text-primary;
-                                    font-size: 11px;
-                                    wrap: word-wrap;
-                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
                                 }
                             }
                         }
                     }
                 }
             }
+        }
         }
     }
 }

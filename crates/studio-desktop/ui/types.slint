@@ -74,6 +74,7 @@ export struct AssetPreviewRow {
 export struct DiagnosticRow {
     severity: string,
     code: string,
+    entity-type: string,
     entity-id: string,
     field-path: string,
     message: string,
@@ -114,6 +115,10 @@ export global AppState {
     in property <bool> status-is-error: false;
     in property <bool> has-unsaved-changes: false;
     in property <string> unsaved-prompt-message: "";
+    in property <bool> can-undo: false;
+    in property <bool> can-redo: false;
+    in property <string> undo-label: "";
+    in property <string> redo-label: "";
     in property <int> error-count: 0;
     in property <int> warning-count: 0;
 
@@ -131,6 +136,14 @@ export global AppState {
     in property <int> snapshot-count: 0;
     in property <int> event-count: 0;
     in property <int> asset-count: 0;
+
+    // Per-tab case-insensitive filter queries (view-only)
+    in-out property <string> bus-filter: "";
+    in-out property <string> sound-filter: "";
+    in-out property <string> bank-filter: "";
+    in-out property <string> snapshot-filter: "";
+    in-out property <string> event-filter: "";
+    in-out property <string> asset-filter: "";
 
     // Bus editor form
     in-out property <string> bus-form-id: "master";
@@ -235,8 +248,24 @@ export global AppActions {
     callback save-project-as();
     callback browse-source-wav-dir();
     callback apply-metadata();
+    callback undo();
+    callback redo();
 
     callback select-tab(int);
+    callback navigate-to-diagnostic(int);
+
+    callback set-bus-filter(string);
+    callback clear-bus-filter();
+    callback set-sound-filter(string);
+    callback clear-sound-filter();
+    callback set-bank-filter(string);
+    callback clear-bank-filter();
+    callback set-snapshot-filter(string);
+    callback clear-snapshot-filter();
+    callback set-event-filter(string);
+    callback clear-event-filter();
+    callback set-asset-filter(string);
+    callback clear-asset-filter();
 
     callback save-bus();
     callback remove-bus(string);

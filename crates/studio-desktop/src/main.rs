@@ -52,6 +52,12 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_has_unsaved_changes(ctrl.has_unsaved_changes);
     state.set_unsaved_prompt_message(ctrl.unsaved_prompt_message().into());
 
+    let history = ctrl.history_state();
+    state.set_can_undo(history.can_undo);
+    state.set_can_redo(history.can_redo);
+    state.set_undo_label(history.undo_label.unwrap_or_default().into());
+    state.set_redo_label(history.redo_label.unwrap_or_default().into());
+
     let err_count = ctrl
         .diagnostics
         .iter()
@@ -65,80 +71,7 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_error_count(err_count);
     state.set_warning_count(warn_count);
 
-    let bus_rows: Vec<BusRow> = ctrl
-        .snapshot
-        .buses
-        .iter()
-        .map(|b| BusRow {
-            id: b.id.clone().into(),
-            gain: b
-                .gain
-                .map(|g| g.to_string())
-                .unwrap_or_else(|| "<missing>".to_string())
-                .into(),
-            sends_summary: if b.sends.is_empty() {
-                "none".into()
-            } else {
-                b.sends
-                    .iter()
-                    .map(|(t, g)| format!("{t}:{g}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-                    .into()
-            },
-            filter_summary: controller::format_bus_filter_summary(b.filter.as_ref()).into(),
-            sidechain_summary: format_bus_sidechain_summary(b.sidechain).into(),
-        })
-        .collect();
-    state.set_bus_count(bus_rows.len() as i32);
-    state.set_buses(ModelRc::new(VecModel::from(bus_rows)));
-
-    let sound_rows: Vec<SoundRow> = ctrl
-        .snapshot
-        .sounds
-        .iter()
-        .map(|s| SoundRow {
-            id: s.id.clone().into(),
-            bus_id: s.bus_id.clone().into(),
-            stem: s.asset_stem.clone().into(),
-            bank_id: s.bank_id.clone().into(),
-            priority: s.manifest_priority.clone().into(),
-            is_loop: s.is_loop,
-            source_path: s.source_path.clone().into(),
-            m3_summary: controller::format_sound_m3_summary(s).into(),
-        })
-        .collect();
-    state.set_sound_count(sound_rows.len() as i32);
-    state.set_sounds(ModelRc::new(VecModel::from(sound_rows)));
-
-    let bank_rows: Vec<BankRow> = ctrl
-        .snapshot
-        .banks
-        .iter()
-        .map(|b| BankRow {
-            id: b.id.clone().into(),
-            declared_id: b
-                .declared_id
-                .as_deref()
-                .unwrap_or("omitted (key authoritative)")
-                .into(),
-            sounds_summary: b.sounds.join(", ").into(),
-        })
-        .collect();
-    state.set_bank_count(bank_rows.len() as i32);
-    state.set_banks(ModelRc::new(VecModel::from(bank_rows)));
-
-    let snap_rows: Vec<SnapshotRow> = ctrl
-        .snapshot
-        .snapshots
-        .iter()
-        .map(|s| SnapshotRow {
-            id: s.id.clone().into(),
-            buses_summary: controller::format_snapshot_row_summary(s).into(),
-        })
-        .collect();
-    state.set_snapshot_count(snap_rows.len() as i32);
-    state.set_snapshots(ModelRc::new(VecModel::from(snap_rows)));
+    sync_filtered_lists_to_ui(ui, ctrl);
 
     let active_snapshot_id = ctrl.active_snapshot_id().unwrap_or_default().to_string();
     let selected_snap_bus_id = ctrl.snapshot_form.bus_id.trim().to_string();
@@ -185,27 +118,6 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_active_snapshot_bus_overrides(ModelRc::new(VecModel::from(active_bus_override_rows)));
     state.set_active_snapshot_bus_sends(ModelRc::new(VecModel::from(active_send_rows)));
 
-    let event_rows: Vec<EventRow> = ctrl
-        .snapshot
-        .events
-        .iter()
-        .map(|e| EventRow {
-            id: e.id.clone().into(),
-            actions_summary: if e.actions.is_empty() {
-                "none (0 actions)".into()
-            } else {
-                e.actions
-                    .iter()
-                    .map(format_event_action_summary)
-                    .collect::<Vec<_>>()
-                    .join("; ")
-                    .into()
-            },
-        })
-        .collect();
-    state.set_event_count(event_rows.len() as i32);
-    state.set_events(ModelRc::new(VecModel::from(event_rows)));
-
     let active_event_id = ctrl.active_event_id().unwrap_or_default().to_string();
     let selected_action_index =
         if !active_event_id.is_empty() && ctrl.event_form.selected_event_id == active_event_id {
@@ -237,31 +149,13 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_active_event_actions(ModelRc::new(VecModel::from(active_action_rows)));
     state.set_event_form_selected_action_index(selected_action_index.map_or(-1, |idx| idx as i32));
 
-    let asset_rows: Vec<AssetPreviewRow> = ctrl
-        .snapshot
-        .assets
-        .iter()
-        .map(|a| AssetPreviewRow {
-            sound_id: a.sound_id.clone().into(),
-            stem: a.stem.clone().into(),
-            source_path: a.source_path.clone().into(),
-            resolved_path: a.resolved_path.clone().into(),
-            export_asset_path: a.export_asset_path.clone().into(),
-            pcm_mib_display: a.pcm_mib_display.clone().into(),
-            manifest_entry: a.manifest_entry.clone().into(),
-            alias_entry: a.alias_entry.clone().into(),
-            loop_metadata: a.loop_metadata.clone().into(),
-        })
-        .collect();
-    state.set_asset_count(asset_rows.len() as i32);
-    state.set_assets(ModelRc::new(VecModel::from(asset_rows)));
-
     let diag_rows: Vec<DiagnosticRow> = ctrl
         .diagnostics
         .iter()
         .map(|d| DiagnosticRow {
             severity: d.severity.clone().into(),
             code: d.code.clone().into(),
+            entity_type: d.entity_type.clone().into(),
             entity_id: d.entity_id.clone().into(),
             field_path: d.field_path.clone().into(),
             message: d.message.clone().into(),
@@ -446,6 +340,145 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.ram_quota_mb_input = state.get_export_ram_quota_mb().into();
     ctrl.global_voice_limit_input = state.get_export_global_voice_limit().into();
     ctrl.seed_input = state.get_export_seed().into();
+
+    ctrl.bus_filter = state.get_bus_filter().into();
+    ctrl.sound_filter = state.get_sound_filter().into();
+    ctrl.bank_filter = state.get_bank_filter().into();
+    ctrl.snapshot_filter = state.get_snapshot_filter().into();
+    ctrl.event_filter = state.get_event_filter().into();
+    ctrl.asset_filter = state.get_asset_filter().into();
+}
+
+fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
+    let state = ui.global::<AppState>();
+
+    if state.get_bus_filter().as_str() != ctrl.bus_filter {
+        state.set_bus_filter(ctrl.bus_filter.clone().into());
+    }
+    if state.get_sound_filter().as_str() != ctrl.sound_filter {
+        state.set_sound_filter(ctrl.sound_filter.clone().into());
+    }
+    if state.get_bank_filter().as_str() != ctrl.bank_filter {
+        state.set_bank_filter(ctrl.bank_filter.clone().into());
+    }
+    if state.get_snapshot_filter().as_str() != ctrl.snapshot_filter {
+        state.set_snapshot_filter(ctrl.snapshot_filter.clone().into());
+    }
+    if state.get_event_filter().as_str() != ctrl.event_filter {
+        state.set_event_filter(ctrl.event_filter.clone().into());
+    }
+    if state.get_asset_filter().as_str() != ctrl.asset_filter {
+        state.set_asset_filter(ctrl.asset_filter.clone().into());
+    }
+
+    let bus_rows: Vec<BusRow> = ctrl
+        .filtered_buses()
+        .into_iter()
+        .map(|b| BusRow {
+            id: b.id.clone().into(),
+            gain: b
+                .gain
+                .map(|g| g.to_string())
+                .unwrap_or_else(|| "<missing>".to_string())
+                .into(),
+            sends_summary: if b.sends.is_empty() {
+                "none".into()
+            } else {
+                b.sends
+                    .iter()
+                    .map(|(t, g)| format!("{t}:{g}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+                    .into()
+            },
+            filter_summary: controller::format_bus_filter_summary(b.filter.as_ref()).into(),
+            sidechain_summary: format_bus_sidechain_summary(b.sidechain).into(),
+        })
+        .collect();
+    state.set_bus_count(ctrl.snapshot.buses.len() as i32);
+    state.set_buses(ModelRc::new(VecModel::from(bus_rows)));
+
+    let sound_rows: Vec<SoundRow> = ctrl
+        .filtered_sounds()
+        .into_iter()
+        .map(|s| SoundRow {
+            id: s.id.clone().into(),
+            bus_id: s.bus_id.clone().into(),
+            stem: s.asset_stem.clone().into(),
+            bank_id: s.bank_id.clone().into(),
+            priority: s.manifest_priority.clone().into(),
+            is_loop: s.is_loop,
+            source_path: s.source_path.clone().into(),
+            m3_summary: controller::format_sound_m3_summary(s).into(),
+        })
+        .collect();
+    state.set_sound_count(ctrl.snapshot.sounds.len() as i32);
+    state.set_sounds(ModelRc::new(VecModel::from(sound_rows)));
+
+    let bank_rows: Vec<BankRow> = ctrl
+        .filtered_banks()
+        .into_iter()
+        .map(|b| BankRow {
+            id: b.id.clone().into(),
+            declared_id: b
+                .declared_id
+                .as_deref()
+                .unwrap_or("omitted (key authoritative)")
+                .into(),
+            sounds_summary: b.sounds.join(", ").into(),
+        })
+        .collect();
+    state.set_bank_count(ctrl.snapshot.banks.len() as i32);
+    state.set_banks(ModelRc::new(VecModel::from(bank_rows)));
+
+    let snap_rows: Vec<SnapshotRow> = ctrl
+        .filtered_snapshots()
+        .into_iter()
+        .map(|s| SnapshotRow {
+            id: s.id.clone().into(),
+            buses_summary: controller::format_snapshot_row_summary(s).into(),
+        })
+        .collect();
+    state.set_snapshot_count(ctrl.snapshot.snapshots.len() as i32);
+    state.set_snapshots(ModelRc::new(VecModel::from(snap_rows)));
+
+    let event_rows: Vec<EventRow> = ctrl
+        .filtered_events()
+        .into_iter()
+        .map(|e| EventRow {
+            id: e.id.clone().into(),
+            actions_summary: if e.actions.is_empty() {
+                "none (0 actions)".into()
+            } else {
+                e.actions
+                    .iter()
+                    .map(format_event_action_summary)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+                    .into()
+            },
+        })
+        .collect();
+    state.set_event_count(ctrl.snapshot.events.len() as i32);
+    state.set_events(ModelRc::new(VecModel::from(event_rows)));
+
+    let asset_rows: Vec<AssetPreviewRow> = ctrl
+        .filtered_assets()
+        .into_iter()
+        .map(|a| AssetPreviewRow {
+            sound_id: a.sound_id.clone().into(),
+            stem: a.stem.clone().into(),
+            source_path: a.source_path.clone().into(),
+            resolved_path: a.resolved_path.clone().into(),
+            export_asset_path: a.export_asset_path.clone().into(),
+            pcm_mib_display: a.pcm_mib_display.clone().into(),
+            manifest_entry: a.manifest_entry.clone().into(),
+            alias_entry: a.alias_entry.clone().into(),
+            loop_metadata: a.loop_metadata.clone().into(),
+        })
+        .collect();
+    state.set_asset_count(ctrl.snapshot.assets.len() as i32);
+    state.set_assets(ModelRc::new(VecModel::from(asset_rows)));
 }
 
 macro_rules! bind_action {
@@ -473,6 +506,29 @@ macro_rules! bind_arg_action {
                 pull_forms_from_ui(&ui, &mut ctrl);
                 $body(&mut ctrl, arg);
                 sync_state_to_ui(&ui, &ctrl);
+            }
+        });
+    }};
+}
+
+macro_rules! bind_filter_actions {
+    ($actions:expr, $ui:expr, $ctrl:expr, $set_cb:ident, $clear_cb:ident, $set_fn:ident, $clear_fn:ident) => {{
+        let ui_weak = $ui.as_weak();
+        let ctrl_ref = Rc::clone(&$ctrl);
+        $actions.$set_cb(move |query: SharedString| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut ctrl = ctrl_ref.borrow_mut();
+                ctrl.$set_fn(query.as_str());
+                sync_filtered_lists_to_ui(&ui, &ctrl);
+            }
+        });
+        let ui_weak = $ui.as_weak();
+        let ctrl_ref = Rc::clone(&$ctrl);
+        $actions.$clear_cb(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut ctrl = ctrl_ref.borrow_mut();
+                ctrl.$clear_fn();
+                sync_filtered_lists_to_ui(&ui, &ctrl);
             }
         });
     }};
@@ -786,6 +842,38 @@ fn main() -> Result<(), Box<dyn Error>> {
         on_apply_metadata,
         |c: &mut DesktopController| c.apply_metadata()
     );
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let dialog_open_ref = Arc::clone(&dialog_open);
+        actions.on_undo(move || {
+            if dialog_open_ref.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_forms_from_ui(&ui, &mut c);
+                c.undo();
+                sync_state_to_ui(&ui, &c);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let dialog_open_ref = Arc::clone(&dialog_open);
+        actions.on_redo(move || {
+            if dialog_open_ref.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_forms_from_ui(&ui, &mut c);
+                c.redo();
+                sync_state_to_ui(&ui, &c);
+            }
+        });
+    }
 
     bind_arg_action!(
         actions,
@@ -796,6 +884,75 @@ fn main() -> Result<(), Box<dyn Error>> {
         |c: &mut DesktopController, tab: i32| {
             c.active_tab = tab;
         }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_navigate_to_diagnostic,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            if let Ok(index) = usize::try_from(idx) {
+                c.navigate_to_diagnostic(index);
+            } else {
+                c.set_status_info(format!("Invalid diagnostic index {idx}."));
+            }
+        }
+    );
+
+    bind_filter_actions!(
+        actions,
+        ui,
+        ctrl,
+        on_set_bus_filter,
+        on_clear_bus_filter,
+        set_bus_filter,
+        clear_bus_filter
+    );
+    bind_filter_actions!(
+        actions,
+        ui,
+        ctrl,
+        on_set_sound_filter,
+        on_clear_sound_filter,
+        set_sound_filter,
+        clear_sound_filter
+    );
+    bind_filter_actions!(
+        actions,
+        ui,
+        ctrl,
+        on_set_bank_filter,
+        on_clear_bank_filter,
+        set_bank_filter,
+        clear_bank_filter
+    );
+    bind_filter_actions!(
+        actions,
+        ui,
+        ctrl,
+        on_set_snapshot_filter,
+        on_clear_snapshot_filter,
+        set_snapshot_filter,
+        clear_snapshot_filter
+    );
+    bind_filter_actions!(
+        actions,
+        ui,
+        ctrl,
+        on_set_event_filter,
+        on_clear_event_filter,
+        set_event_filter,
+        clear_event_filter
+    );
+    bind_filter_actions!(
+        actions,
+        ui,
+        ctrl,
+        on_set_asset_filter,
+        on_clear_asset_filter,
+        set_asset_filter,
+        clear_asset_filter
     );
 
     bind_action!(
