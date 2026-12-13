@@ -4,7 +4,7 @@
 //! domain operation can be invoked identically by the desktop UI, a future MCP adapter,
 //! and headless unit tests.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -14,10 +14,10 @@ pub mod scenegrid;
 use operations::{
     ApplicationStatus, AssetPreviewView, BankUpsertInput, BankView, BusUpsertInput, BusView,
     DiagnosticView, EventActionInput, EventActionView, EventView, ExportConfigUpdate,
-    ExportOutcomeView, ExportPlanPreview, LeafSoundUpsertInput, OperationError,
-    ProjectMetadataUpdate, ProjectSnapshotView, ProjectSummaryView, SnapshotBusGainInput,
-    SnapshotBusOverrideInput, SnapshotBusOverrideView, SnapshotView, SoundView,
-    WavAssetUpsertInput, diagnostics_to_views,
+    ExportOutcomeView, ExportPlanPreview, HistoryActionOutcome, HistoryStateView,
+    LeafSoundUpsertInput, OperationError, ProjectMetadataUpdate, ProjectSnapshotView,
+    ProjectSummaryView, SnapshotBusGainInput, SnapshotBusOverrideInput, SnapshotBusOverrideView,
+    SnapshotView, SoundView, WavAssetUpsertInput, diagnostics_to_views,
 };
 use scenegrid::export::{
     self, ExportBundle, ValidatedWavAsset, WavAssetPlan, WavPackageExportPlan,
@@ -33,19 +33,134 @@ use scenegrid::pcm;
 use scenegrid::validation::{self, DiagnosticCode, EntityType, ValidationReport};
 use scenegrid::wav;
 
+/// Default bounded undo history depth retained per open project session.
+pub const DEFAULT_MAX_HISTORY_DEPTH: usize = 100;
+
+#[derive(Debug, Clone)]
+struct HistoryEntry {
+    project: StudioProject,
+    revision: u64,
+    label: String,
+}
+
 /// Stateful application core shared across UI and MCP adapters.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct StudioCore {
     refresh_count: u64,
     active_project: Option<StudioProject>,
     project_file_path: Option<PathBuf>,
     project_dir: Option<PathBuf>,
+    undo_stack: VecDeque<HistoryEntry>,
+    redo_stack: VecDeque<HistoryEntry>,
+    max_history_depth: usize,
+    current_revision: u64,
+    next_revision_id: u64,
+    saved_revision: Option<u64>,
+}
+
+impl Default for StudioCore {
+    fn default() -> Self {
+        Self::with_max_history_depth(DEFAULT_MAX_HISTORY_DEPTH)
+    }
 }
 
 impl StudioCore {
     /// Creates a new `StudioCore` instance with no active project loaded.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a new `StudioCore` instance with a custom bounded undo history depth.
+    pub fn with_max_history_depth(max_history_depth: usize) -> Self {
+        Self {
+            refresh_count: 0,
+            active_project: None,
+            project_file_path: None,
+            project_dir: None,
+            undo_stack: VecDeque::new(),
+            redo_stack: VecDeque::new(),
+            max_history_depth,
+            current_revision: 0,
+            next_revision_id: 0,
+            saved_revision: None,
+        }
+    }
+
+    /// Returns the configured maximum number of undo snapshots retained for the active project.
+    pub const fn max_history_depth(&self) -> usize {
+        self.max_history_depth
+    }
+
+    /// Returns a read-only summary of the current undo/redo stacks and saved-state dirty flag.
+    pub fn history_state(&self) -> HistoryStateView {
+        HistoryStateView {
+            can_undo: !self.undo_stack.is_empty(),
+            can_redo: !self.redo_stack.is_empty(),
+            undo_label: self.undo_stack.back().map(|entry| entry.label.clone()),
+            redo_label: self.redo_stack.back().map(|entry| entry.label.clone()),
+            undo_depth: self.undo_stack.len(),
+            redo_depth: self.redo_stack.len(),
+            max_depth: self.max_history_depth,
+            current_revision: self.current_revision,
+            is_dirty_from_saved: self.active_project.is_some()
+                && self.saved_revision != Some(self.current_revision),
+        }
+    }
+
+    /// Restores the most recent pre-mutation project snapshot from the undo stack.
+    ///
+    /// Returns [`OperationError::NoActiveProject`] when no project is open, or
+    /// [`OperationError::NothingToUndo`] when the undo stack is empty.
+    pub fn undo(&mut self) -> Result<HistoryActionOutcome, OperationError> {
+        if self.active_project.is_none() {
+            return Err(OperationError::NoActiveProject);
+        }
+        let Some(previous) = self.undo_stack.pop_back() else {
+            return Err(OperationError::NothingToUndo);
+        };
+        let action_label = previous.label;
+        let current_project = self
+            .active_project
+            .replace(previous.project)
+            .expect("active project was verified above");
+        self.redo_stack.push_back(HistoryEntry {
+            project: current_project,
+            revision: self.current_revision,
+            label: action_label.clone(),
+        });
+        self.current_revision = previous.revision;
+        Ok(HistoryActionOutcome {
+            action_label,
+            history: self.history_state(),
+        })
+    }
+
+    /// Reapplies the most recently undone project snapshot from the redo stack.
+    ///
+    /// Returns [`OperationError::NoActiveProject`] when no project is open, or
+    /// [`OperationError::NothingToRedo`] when the redo stack is empty.
+    pub fn redo(&mut self) -> Result<HistoryActionOutcome, OperationError> {
+        if self.active_project.is_none() {
+            return Err(OperationError::NoActiveProject);
+        }
+        let Some(next) = self.redo_stack.pop_back() else {
+            return Err(OperationError::NothingToRedo);
+        };
+        let action_label = next.label;
+        let current_project = self
+            .active_project
+            .replace(next.project)
+            .expect("active project was verified above");
+        self.push_undo_entry_raw(HistoryEntry {
+            project: current_project,
+            revision: self.current_revision,
+            label: action_label.clone(),
+        });
+        self.current_revision = next.revision;
+        Ok(HistoryActionOutcome {
+            action_label,
+            history: self.history_state(),
+        })
     }
 
     /// Returns the current application status snapshot.
@@ -72,6 +187,7 @@ impl StudioCore {
         self.active_project = Some(StudioProject::new(project_name));
         self.project_file_path = None;
         self.project_dir = None;
+        self.reset_history_clean();
         self.active_project
             .as_ref()
             .expect("active project was just inserted")
@@ -84,6 +200,7 @@ impl StudioCore {
         self.active_project = Some(project);
         self.project_file_path = None;
         self.project_dir = None;
+        self.reset_history_clean();
         Ok(self
             .active_project
             .as_ref()
@@ -155,6 +272,7 @@ impl StudioCore {
             ))
         })?;
         self.record_project_paths(&normalized);
+        self.saved_revision = Some(self.current_revision);
         Ok(())
     }
 
@@ -195,47 +313,52 @@ impl StudioCore {
         self.active_project = None;
         self.project_file_path = None;
         self.project_dir = None;
+        self.clear_history_no_project();
     }
 
     /// Adds a new bus to the active project.
     pub fn add_bus(&mut self, id: impl Into<String>, bus: BusConfig) -> Result<(), OperationError> {
         let id = id.into();
         ensure_non_empty_id(EntityType::Bus, &id)?;
-        let project = self.project_mut()?;
-        if project.buses.contains_key(&id) {
-            return Err(OperationError::EntityAlreadyExists {
-                entity_type: EntityType::Bus,
-                id,
-            });
-        }
-        project.buses.insert(id, bus);
-        Ok(())
+        let label = format!("Add bus '{id}'");
+        self.mutate_project(label, |project| {
+            if project.buses.contains_key(&id) {
+                return Err(OperationError::EntityAlreadyExists {
+                    entity_type: EntityType::Bus,
+                    id,
+                });
+            }
+            project.buses.insert(id, bus);
+            Ok(())
+        })
     }
 
     /// Updates an existing bus in the active project.
     pub fn update_bus(&mut self, id: &str, bus: BusConfig) -> Result<(), OperationError> {
-        let project = self.project_mut()?;
-        let slot = project
-            .buses
-            .get_mut(id)
-            .ok_or_else(|| OperationError::EntityNotFound {
-                entity_type: EntityType::Bus,
-                id: id.to_string(),
-            })?;
-        *slot = bus;
-        Ok(())
+        self.mutate_project(format!("Update bus '{id}'"), |project| {
+            let slot = project
+                .buses
+                .get_mut(id)
+                .ok_or_else(|| OperationError::EntityNotFound {
+                    entity_type: EntityType::Bus,
+                    id: id.to_string(),
+                })?;
+            *slot = bus;
+            Ok(())
+        })
     }
 
     /// Removes an existing bus from the active project.
     pub fn remove_bus(&mut self, id: &str) -> Result<BusConfig, OperationError> {
-        let project = self.project_mut()?;
-        project
-            .buses
-            .remove(id)
-            .ok_or_else(|| OperationError::EntityNotFound {
-                entity_type: EntityType::Bus,
-                id: id.to_string(),
-            })
+        self.mutate_project(format!("Remove bus '{id}'"), |project| {
+            project
+                .buses
+                .remove(id)
+                .ok_or_else(|| OperationError::EntityNotFound {
+                    entity_type: EntityType::Bus,
+                    id: id.to_string(),
+                })
+        })
     }
 
     /// Adds a new sound to the active project (rejects duplicate `SoundId`).
@@ -246,41 +369,46 @@ impl StudioCore {
     ) -> Result<(), OperationError> {
         let id = id.into();
         ensure_non_empty_id(EntityType::Sound, &id)?;
-        let project = self.project_mut()?;
-        if project.sounds.contains_key(&id) {
-            return Err(OperationError::EntityAlreadyExists {
-                entity_type: EntityType::Sound,
-                id,
-            });
-        }
-        project.sounds.insert(id, sound);
-        Ok(())
+        let label = format!("Add sound '{id}'");
+        self.mutate_project(label, |project| {
+            if project.sounds.contains_key(&id) {
+                return Err(OperationError::EntityAlreadyExists {
+                    entity_type: EntityType::Sound,
+                    id,
+                });
+            }
+            project.sounds.insert(id, sound);
+            Ok(())
+        })
     }
 
     /// Updates an existing sound in the active project.
     pub fn update_sound(&mut self, id: &str, sound: SoundConfig) -> Result<(), OperationError> {
-        let project = self.project_mut()?;
-        let slot = project
-            .sounds
-            .get_mut(id)
-            .ok_or_else(|| OperationError::EntityNotFound {
-                entity_type: EntityType::Sound,
-                id: id.to_string(),
-            })?;
-        *slot = sound;
-        Ok(())
+        self.mutate_project(format!("Update sound '{id}'"), |project| {
+            let slot =
+                project
+                    .sounds
+                    .get_mut(id)
+                    .ok_or_else(|| OperationError::EntityNotFound {
+                        entity_type: EntityType::Sound,
+                        id: id.to_string(),
+                    })?;
+            *slot = sound;
+            Ok(())
+        })
     }
 
     /// Removes an existing sound from the active project.
     pub fn remove_sound(&mut self, id: &str) -> Result<SoundConfig, OperationError> {
-        let project = self.project_mut()?;
-        project
-            .sounds
-            .remove(id)
-            .ok_or_else(|| OperationError::EntityNotFound {
-                entity_type: EntityType::Sound,
-                id: id.to_string(),
-            })
+        self.mutate_project(format!("Remove sound '{id}'"), |project| {
+            project
+                .sounds
+                .remove(id)
+                .ok_or_else(|| OperationError::EntityNotFound {
+                    entity_type: EntityType::Sound,
+                    id: id.to_string(),
+                })
+        })
     }
 
     /// Adds a new named bank to the active project.
@@ -291,41 +419,45 @@ impl StudioCore {
     ) -> Result<(), OperationError> {
         let id = id.into();
         ensure_non_empty_id(EntityType::Bank, &id)?;
-        let project = self.project_mut()?;
-        if project.banks.contains_key(&id) {
-            return Err(OperationError::EntityAlreadyExists {
-                entity_type: EntityType::Bank,
-                id,
-            });
-        }
-        project.banks.insert(id, bank);
-        Ok(())
+        let label = format!("Add bank '{id}'");
+        self.mutate_project(label, |project| {
+            if project.banks.contains_key(&id) {
+                return Err(OperationError::EntityAlreadyExists {
+                    entity_type: EntityType::Bank,
+                    id,
+                });
+            }
+            project.banks.insert(id, bank);
+            Ok(())
+        })
     }
 
     /// Updates an existing bank in the active project.
     pub fn update_bank(&mut self, id: &str, bank: BankConfig) -> Result<(), OperationError> {
-        let project = self.project_mut()?;
-        let slot = project
-            .banks
-            .get_mut(id)
-            .ok_or_else(|| OperationError::EntityNotFound {
-                entity_type: EntityType::Bank,
-                id: id.to_string(),
-            })?;
-        *slot = bank;
-        Ok(())
+        self.mutate_project(format!("Update bank '{id}'"), |project| {
+            let slot = project
+                .banks
+                .get_mut(id)
+                .ok_or_else(|| OperationError::EntityNotFound {
+                    entity_type: EntityType::Bank,
+                    id: id.to_string(),
+                })?;
+            *slot = bank;
+            Ok(())
+        })
     }
 
     /// Removes an existing bank from the active project.
     pub fn remove_bank(&mut self, id: &str) -> Result<BankConfig, OperationError> {
-        let project = self.project_mut()?;
-        project
-            .banks
-            .remove(id)
-            .ok_or_else(|| OperationError::EntityNotFound {
-                entity_type: EntityType::Bank,
-                id: id.to_string(),
-            })
+        self.mutate_project(format!("Remove bank '{id}'"), |project| {
+            project
+                .banks
+                .remove(id)
+                .ok_or_else(|| OperationError::EntityNotFound {
+                    entity_type: EntityType::Bank,
+                    id: id.to_string(),
+                })
+        })
     }
 
     /// Assigns an existing sound ID to an existing bank if not already listed there.
@@ -334,25 +466,27 @@ impl StudioCore {
         bank_id: &str,
         sound_id: &str,
     ) -> Result<(), OperationError> {
-        let project = self.project_mut()?;
-        if !project.sounds.contains_key(sound_id) {
-            return Err(OperationError::EntityNotFound {
-                entity_type: EntityType::Sound,
-                id: sound_id.to_string(),
-            });
-        }
-        let bank =
-            project
-                .banks
-                .get_mut(bank_id)
-                .ok_or_else(|| OperationError::EntityNotFound {
-                    entity_type: EntityType::Bank,
-                    id: bank_id.to_string(),
+        self.mutate_project(
+            format!("Assign sound '{sound_id}' to bank '{bank_id}'"),
+            |project| {
+                if !project.sounds.contains_key(sound_id) {
+                    return Err(OperationError::EntityNotFound {
+                        entity_type: EntityType::Sound,
+                        id: sound_id.to_string(),
+                    });
+                }
+                let bank = project.banks.get_mut(bank_id).ok_or_else(|| {
+                    OperationError::EntityNotFound {
+                        entity_type: EntityType::Bank,
+                        id: bank_id.to_string(),
+                    }
                 })?;
-        if !bank.sounds.iter().any(|existing| existing == sound_id) {
-            bank.sounds.push(sound_id.to_string());
-        }
-        Ok(())
+                if !bank.sounds.iter().any(|existing| existing == sound_id) {
+                    bank.sounds.push(sound_id.to_string());
+                }
+                Ok(())
+            },
+        )
     }
 
     /// Adds a new snapshot to the active project.
@@ -363,15 +497,17 @@ impl StudioCore {
     ) -> Result<(), OperationError> {
         let id = id.into();
         ensure_non_empty_id(EntityType::Snapshot, &id)?;
-        let project = self.project_mut()?;
-        if project.snapshots.contains_key(&id) {
-            return Err(OperationError::EntityAlreadyExists {
-                entity_type: EntityType::Snapshot,
-                id,
-            });
-        }
-        project.snapshots.insert(id, snapshot);
-        Ok(())
+        let label = format!("Add snapshot '{id}'");
+        self.mutate_project(label, |project| {
+            if project.snapshots.contains_key(&id) {
+                return Err(OperationError::EntityAlreadyExists {
+                    entity_type: EntityType::Snapshot,
+                    id,
+                });
+            }
+            project.snapshots.insert(id, snapshot);
+            Ok(())
+        })
     }
 
     /// Updates an existing snapshot in the active project.
@@ -380,28 +516,31 @@ impl StudioCore {
         id: &str,
         snapshot: SnapshotConfig,
     ) -> Result<(), OperationError> {
-        let project = self.project_mut()?;
-        let slot = project
-            .snapshots
-            .get_mut(id)
-            .ok_or_else(|| OperationError::EntityNotFound {
-                entity_type: EntityType::Snapshot,
-                id: id.to_string(),
-            })?;
-        *slot = snapshot;
-        Ok(())
+        self.mutate_project(format!("Update snapshot '{id}'"), |project| {
+            let slot =
+                project
+                    .snapshots
+                    .get_mut(id)
+                    .ok_or_else(|| OperationError::EntityNotFound {
+                        entity_type: EntityType::Snapshot,
+                        id: id.to_string(),
+                    })?;
+            *slot = snapshot;
+            Ok(())
+        })
     }
 
     /// Removes an existing snapshot from the active project.
     pub fn remove_snapshot(&mut self, id: &str) -> Result<SnapshotConfig, OperationError> {
-        let project = self.project_mut()?;
-        project
-            .snapshots
-            .remove(id)
-            .ok_or_else(|| OperationError::EntityNotFound {
-                entity_type: EntityType::Snapshot,
-                id: id.to_string(),
-            })
+        self.mutate_project(format!("Remove snapshot '{id}'"), |project| {
+            project
+                .snapshots
+                .remove(id)
+                .ok_or_else(|| OperationError::EntityNotFound {
+                    entity_type: EntityType::Snapshot,
+                    id: id.to_string(),
+                })
+        })
     }
 
     /// Adds a new event to the active project.
@@ -412,55 +551,62 @@ impl StudioCore {
     ) -> Result<(), OperationError> {
         let id = id.into();
         ensure_non_empty_id(EntityType::Event, &id)?;
-        let project = self.project_mut()?;
-        if project.events.contains_key(&id) {
-            return Err(OperationError::EntityAlreadyExists {
-                entity_type: EntityType::Event,
-                id,
-            });
-        }
-        project.events.insert(id, event);
-        Ok(())
+        let label = format!("Add event '{id}'");
+        self.mutate_project(label, |project| {
+            if project.events.contains_key(&id) {
+                return Err(OperationError::EntityAlreadyExists {
+                    entity_type: EntityType::Event,
+                    id,
+                });
+            }
+            project.events.insert(id, event);
+            Ok(())
+        })
     }
 
     /// Updates an existing event in the active project.
     pub fn update_event(&mut self, id: &str, event: EventConfig) -> Result<(), OperationError> {
-        let project = self.project_mut()?;
-        let slot = project
-            .events
-            .get_mut(id)
-            .ok_or_else(|| OperationError::EntityNotFound {
-                entity_type: EntityType::Event,
-                id: id.to_string(),
-            })?;
-        *slot = event;
-        Ok(())
+        self.mutate_project(format!("Update event '{id}'"), |project| {
+            let slot =
+                project
+                    .events
+                    .get_mut(id)
+                    .ok_or_else(|| OperationError::EntityNotFound {
+                        entity_type: EntityType::Event,
+                        id: id.to_string(),
+                    })?;
+            *slot = event;
+            Ok(())
+        })
     }
 
     /// Removes an existing event from the active project.
     pub fn remove_event(&mut self, id: &str) -> Result<EventConfig, OperationError> {
-        let project = self.project_mut()?;
-        project
-            .events
-            .remove(id)
-            .ok_or_else(|| OperationError::EntityNotFound {
-                entity_type: EntityType::Event,
-                id: id.to_string(),
-            })
+        self.mutate_project(format!("Remove event '{id}'"), |project| {
+            project
+                .events
+                .remove(id)
+                .ok_or_else(|| OperationError::EntityNotFound {
+                    entity_type: EntityType::Event,
+                    id: id.to_string(),
+                })
+        })
     }
 
     /// Registers a new WAV asset metadata entry keyed by its `stem`.
     pub fn add_wav_asset(&mut self, spec: WavAssetSpec) -> Result<(), OperationError> {
         ensure_non_empty_id(EntityType::Asset, &spec.stem)?;
-        let project = self.project_mut()?;
-        if project.assets.contains_key(&spec.stem) {
-            return Err(OperationError::EntityAlreadyExists {
-                entity_type: EntityType::Asset,
-                id: spec.stem,
-            });
-        }
-        project.assets.insert(spec.stem.clone(), spec);
-        Ok(())
+        let label = format!("Add WAV asset '{}'", spec.stem);
+        self.mutate_project(label, |project| {
+            if project.assets.contains_key(&spec.stem) {
+                return Err(OperationError::EntityAlreadyExists {
+                    entity_type: EntityType::Asset,
+                    id: spec.stem,
+                });
+            }
+            project.assets.insert(spec.stem.clone(), spec);
+            Ok(())
+        })
     }
 
     /// Updates an existing WAV asset metadata entry.
@@ -469,28 +615,31 @@ impl StudioCore {
         stem: &str,
         spec: WavAssetSpec,
     ) -> Result<(), OperationError> {
-        let project = self.project_mut()?;
-        let slot = project
-            .assets
-            .get_mut(stem)
-            .ok_or_else(|| OperationError::EntityNotFound {
-                entity_type: EntityType::Asset,
-                id: stem.to_string(),
-            })?;
-        *slot = spec;
-        Ok(())
+        self.mutate_project(format!("Update WAV asset '{stem}'"), |project| {
+            let slot =
+                project
+                    .assets
+                    .get_mut(stem)
+                    .ok_or_else(|| OperationError::EntityNotFound {
+                        entity_type: EntityType::Asset,
+                        id: stem.to_string(),
+                    })?;
+            *slot = spec;
+            Ok(())
+        })
     }
 
     /// Removes an existing WAV asset metadata entry.
     pub fn remove_wav_asset(&mut self, stem: &str) -> Result<WavAssetSpec, OperationError> {
-        let project = self.project_mut()?;
-        project
-            .assets
-            .remove(stem)
-            .ok_or_else(|| OperationError::EntityNotFound {
-                entity_type: EntityType::Asset,
-                id: stem.to_string(),
-            })
+        self.mutate_project(format!("Remove WAV asset '{stem}'"), |project| {
+            project
+                .assets
+                .remove(stem)
+                .ok_or_else(|| OperationError::EntityNotFound {
+                    entity_type: EntityType::Asset,
+                    id: stem.to_string(),
+                })
+        })
     }
 
     /// Sets the export packaging mode on the active project.
@@ -498,16 +647,18 @@ impl StudioCore {
         &mut self,
         mode: ExportPackagingMode,
     ) -> Result<(), OperationError> {
-        let project = self.project_mut()?;
-        project.export_settings.packaging_mode = mode;
-        Ok(())
+        self.mutate_project("Set export packaging mode", |project| {
+            project.export_settings.packaging_mode = mode;
+            Ok(())
+        })
     }
 
     /// Replaces the export settings on the active project.
     pub fn set_export_settings(&mut self, settings: ExportSettings) -> Result<(), OperationError> {
-        let project = self.project_mut()?;
-        project.export_settings = settings;
-        Ok(())
+        self.mutate_project("Update export settings", |project| {
+            project.export_settings = settings;
+            Ok(())
+        })
     }
 
     /// Runs Milestone 1 preflight validation on the active project.
@@ -594,19 +745,21 @@ impl StudioCore {
             "source_wav_dir",
             project_dir.as_deref(),
         )?;
-        let project = self.project_mut()?;
-        project.metadata.project_name = update.project_name.trim().to_string();
-        project.metadata.target_console_version = update.target_console_version.trim().to_string();
-        project.metadata.target_console_commit = update
-            .target_console_commit
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        project.metadata.project_paths.source_wav_dir = source_wav_dir;
-        project.metadata.project_paths.export_output_dir = update
-            .export_output_dir
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        Ok(())
+        self.mutate_project("Update project metadata", |project| {
+            project.metadata.project_name = update.project_name.trim().to_string();
+            project.metadata.target_console_version =
+                update.target_console_version.trim().to_string();
+            project.metadata.target_console_commit = update
+                .target_console_commit
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            project.metadata.project_paths.source_wav_dir = source_wav_dir;
+            project.metadata.project_paths.export_output_dir = update
+                .export_output_dir
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            Ok(())
+        })
     }
 
     /// Updates Milestone 1 export packaging settings, runtime scalars, and destination directory.
@@ -668,42 +821,45 @@ impl StudioCore {
             return Err(OperationError::ValidationFailed(report));
         }
 
-        let project = self.project_mut()?;
-        project.export_settings.packaging_mode = update.packaging_mode.into();
-        project.export_settings.asset_base_url = update.asset_base_url.trim().to_string();
-        project.export_settings.emit_bank_id = update.emit_bank_id;
-        project.export_settings.emit_cli_handoff = update.emit_cli_handoff;
-        project.export_settings.emit_registry_augmentation = update.emit_registry_augmentation;
-        project.export_settings.ram_quota_mb = update.ram_quota_mb;
-        project.export_settings.global_voice_limit = update.global_voice_limit;
-        project.export_settings.seed = update.seed;
-        project.metadata.project_paths.export_output_dir = export_output_dir;
-        Ok(())
+        self.mutate_project("Update export config", |project| {
+            project.export_settings.packaging_mode = update.packaging_mode.into();
+            project.export_settings.asset_base_url = update.asset_base_url.trim().to_string();
+            project.export_settings.emit_bank_id = update.emit_bank_id;
+            project.export_settings.emit_cli_handoff = update.emit_cli_handoff;
+            project.export_settings.emit_registry_augmentation = update.emit_registry_augmentation;
+            project.export_settings.ram_quota_mb = update.ram_quota_mb;
+            project.export_settings.global_voice_limit = update.global_voice_limit;
+            project.export_settings.seed = update.seed;
+            project.metadata.project_paths.export_output_dir = export_output_dir;
+            Ok(())
+        })
     }
 
     /// Creates or updates a bus with explicit gain, optional send edge, filter, and sidechain.
     pub fn upsert_bus_from_input(&mut self, input: BusUpsertInput) -> Result<(), OperationError> {
         let id = input.id.trim().to_string();
         ensure_non_empty_id(EntityType::Bus, &id)?;
-        let project = self.project_mut()?;
-        let bus = project
-            .buses
-            .entry(id)
-            .or_insert_with(|| BusConfig::new(input.gain));
-        bus.gain = Some(input.gain);
-        bus.filter = input.filter;
-        bus.sidechain = input.sidechain;
+        let label = format!("Upsert bus '{id}'");
+        self.mutate_project(label, |project| {
+            let bus = project
+                .buses
+                .entry(id)
+                .or_insert_with(|| BusConfig::new(input.gain));
+            bus.gain = Some(input.gain);
+            bus.filter = input.filter;
+            bus.sidechain = input.sidechain;
 
-        if let Some(target) = input
-            .send_target
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let send_gain = input.send_gain.unwrap_or(1.0);
-            bus.sends.insert(target.to_string(), send_gain);
-        }
-        Ok(())
+            if let Some(target) = input
+                .send_target
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let send_gain = input.send_gain.unwrap_or(1.0);
+                bus.sends.insert(target.to_string(), send_gain);
+            }
+            Ok(())
+        })
     }
 
     /// Removes one send edge from an existing bus.
@@ -712,21 +868,24 @@ impl StudioCore {
         bus_id: &str,
         target_bus: &str,
     ) -> Result<(), OperationError> {
-        let project = self.project_mut()?;
-        let bus = project
-            .buses
-            .get_mut(bus_id)
-            .ok_or_else(|| OperationError::EntityNotFound {
-                entity_type: EntityType::Bus,
-                id: bus_id.to_string(),
-            })?;
-        if bus.sends.remove(target_bus).is_none() {
-            return Err(OperationError::EntityNotFound {
-                entity_type: EntityType::Bus,
-                id: target_bus.to_string(),
-            });
-        }
-        Ok(())
+        self.mutate_project(
+            format!("Remove send '{target_bus}' from bus '{bus_id}'"),
+            |project| {
+                let bus = project.buses.get_mut(bus_id).ok_or_else(|| {
+                    OperationError::EntityNotFound {
+                        entity_type: EntityType::Bus,
+                        id: bus_id.to_string(),
+                    }
+                })?;
+                if bus.sends.remove(target_bus).is_none() {
+                    return Err(OperationError::EntityNotFound {
+                        entity_type: EntityType::Bus,
+                        id: target_bus.to_string(),
+                    });
+                }
+                Ok(())
+            },
+        )
     }
 
     /// Registers or updates an authored WAV source asset reference without UI filesystem logic.
@@ -734,32 +893,12 @@ impl StudioCore {
         &mut self,
         input: WavAssetUpsertInput,
     ) -> Result<(), OperationError> {
-        let stem = input.stem.trim().to_string();
-        ensure_non_empty_id(EntityType::Asset, &stem)?;
-        let project_dir = self.project_dir.clone();
-        let source_path = input.source_path.trim().to_string();
-        let resolved = export::resolve_asset_source_path(&source_path, project_dir.as_deref());
-
-        let (duration_sec, channels, sample_rate) = match wav::parse_wav_file(&resolved) {
-            Ok(parsed) => (parsed.duration_sec, parsed.channels, parsed.sample_rate),
-            Err(_) => (0.0, 0, 0),
-        };
-
-        let spec = if source_path.is_empty() {
-            WavAssetSpec::new(stem.clone(), duration_sec, channels, sample_rate)
-        } else {
-            WavAssetSpec::with_source(
-                stem.clone(),
-                source_path,
-                duration_sec,
-                channels,
-                sample_rate,
-            )
-        };
-
-        let project = self.project_mut()?;
-        project.assets.insert(stem, spec);
-        Ok(())
+        let (stem, spec) = build_wav_asset_spec(self.project_dir.as_deref(), input)?;
+        let label = format!("Upsert WAV asset '{stem}'");
+        self.mutate_project(label, |project| {
+            project.assets.insert(stem, spec);
+            Ok(())
+        })
     }
 
     /// Creates or updates a Milestone 1 leaf sound, optional WAV source, and single-bank membership.
@@ -769,6 +908,7 @@ impl StudioCore {
     ) -> Result<(), OperationError> {
         let id = input.id.trim().to_string();
         ensure_non_empty_id(EntityType::Sound, &id)?;
+        let _ = self.project_ref()?;
         let bus_id = input.bus_id.trim().to_string();
         let stem = input
             .asset_stem
@@ -778,17 +918,22 @@ impl StudioCore {
             .map(ToString::to_string)
             .unwrap_or_else(|| id.clone());
 
-        if let Some(source_path) = input
+        let wav_asset = if let Some(source_path) = input
             .source_path
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            self.upsert_wav_asset_from_input(WavAssetUpsertInput {
-                stem: stem.clone(),
-                source_path: source_path.to_string(),
-            })?;
-        }
+            Some(build_wav_asset_spec(
+                self.project_dir.as_deref(),
+                WavAssetUpsertInput {
+                    stem: stem.clone(),
+                    source_path: source_path.to_string(),
+                },
+            )?)
+        } else {
+            None
+        };
 
         let variation = if input.pitch_var.is_some()
             || input.volume_var.is_some()
@@ -859,26 +1004,33 @@ impl StudioCore {
         sound.spatial = input.spatial;
         sound.has_panner = input.has_panner;
 
-        let project = self.project_mut()?;
-        project.sounds.insert(id.clone(), sound);
-
-        if let Some(bank_id) = input
+        let bank_id = input
             .bank_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            for (existing_bank_id, bank) in &mut project.banks {
-                if existing_bank_id != bank_id {
-                    bank.sounds.retain(|s| s != &id);
+            .map(ToString::to_string);
+
+        let label = format!("Upsert sound '{id}'");
+        self.mutate_project(label, |project| {
+            if let Some((asset_stem, spec)) = wav_asset {
+                project.assets.insert(asset_stem, spec);
+            }
+            project.sounds.insert(id.clone(), sound);
+
+            if let Some(bank_id) = bank_id {
+                for (existing_bank_id, bank) in &mut project.banks {
+                    if existing_bank_id != &bank_id {
+                        bank.sounds.retain(|s| s != &id);
+                    }
+                }
+                let target_bank = project.banks.entry(bank_id).or_default();
+                if !target_bank.sounds.iter().any(|s| s == &id) {
+                    target_bank.sounds.push(id);
                 }
             }
-            let target_bank = project.banks.entry(bank_id.to_string()).or_default();
-            if !target_bank.sounds.iter().any(|s| s == &id) {
-                target_bank.sounds.push(id);
-            }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Creates or updates a named bank preserving authoritative map-key identity.
@@ -892,10 +1044,12 @@ impl StudioCore {
             .filter(|s| !s.is_empty())
             .collect();
 
-        let project = self.project_mut()?;
-        let bank = project.banks.entry(id).or_default();
-        bank.sounds = sounds;
-        Ok(())
+        let label = format!("Upsert bank '{id}'");
+        self.mutate_project(label, |project| {
+            let bank = project.banks.entry(id).or_default();
+            bank.sounds = sounds;
+            Ok(())
+        })
     }
 
     /// Creates or updates a single bus-gain entry inside a snapshot while preserving any existing
@@ -909,14 +1063,16 @@ impl StudioCore {
         let bus_id = input.bus_id.trim().to_string();
         ensure_non_empty_id(EntityType::Bus, &bus_id)?;
 
-        let project = self.project_mut()?;
-        let snap = project.snapshots.entry(snapshot_id).or_default();
-        let entry = snap
-            .buses
-            .entry(bus_id)
-            .or_insert_with(|| SnapshotBusConfig::new(input.gain));
-        entry.gain = Some(input.gain);
-        Ok(())
+        let label = format!("Upsert snapshot '{snapshot_id}' bus '{bus_id}' gain");
+        self.mutate_project(label, |project| {
+            let snap = project.snapshots.entry(snapshot_id).or_default();
+            let entry = snap
+                .buses
+                .entry(bus_id)
+                .or_insert_with(|| SnapshotBusConfig::new(input.gain));
+            entry.gain = Some(input.gain);
+            Ok(())
+        })
     }
 
     /// Creates or replaces a full bus override (`gain`, tri-state `filter`, and `sends`) inside a snapshot.
@@ -936,17 +1092,19 @@ impl StudioCore {
             sends.insert(trimmed_target, send_override);
         }
 
-        let project = self.project_mut()?;
-        let snap = project.snapshots.entry(snapshot_id).or_default();
-        snap.buses.insert(
-            bus_id,
-            SnapshotBusConfig {
-                gain: Some(input.gain),
-                filter: input.filter,
-                sends,
-            },
-        );
-        Ok(())
+        let label = format!("Upsert snapshot '{snapshot_id}' bus '{bus_id}' override");
+        self.mutate_project(label, |project| {
+            let snap = project.snapshots.entry(snapshot_id).or_default();
+            snap.buses.insert(
+                bus_id,
+                SnapshotBusConfig {
+                    gain: Some(input.gain),
+                    filter: input.filter,
+                    sends,
+                },
+            );
+            Ok(())
+        })
     }
 
     /// Removes a single send override entry from an existing snapshot bus override.
@@ -963,27 +1121,31 @@ impl StudioCore {
         let target_bus = target_bus.trim();
         ensure_non_empty_id(EntityType::Bus, target_bus)?;
 
-        let project = self.project_mut()?;
-        let snap = project.snapshots.get_mut(snapshot_id).ok_or_else(|| {
-            OperationError::EntityNotFound {
-                entity_type: EntityType::Snapshot,
-                id: snapshot_id.to_string(),
-            }
-        })?;
-        let bus_override =
-            snap.buses
-                .get_mut(bus_id)
-                .ok_or_else(|| OperationError::EntityNotFound {
-                    entity_type: EntityType::Bus,
-                    id: bus_id.to_string(),
+        self.mutate_project(
+            format!("Remove snapshot '{snapshot_id}' bus '{bus_id}' send '{target_bus}'"),
+            |project| {
+                let snap = project.snapshots.get_mut(snapshot_id).ok_or_else(|| {
+                    OperationError::EntityNotFound {
+                        entity_type: EntityType::Snapshot,
+                        id: snapshot_id.to_string(),
+                    }
                 })?;
-        if bus_override.sends.remove(target_bus).is_none() {
-            return Err(OperationError::EntityNotFound {
-                entity_type: EntityType::Bus,
-                id: target_bus.to_string(),
-            });
-        }
-        Ok(())
+                let bus_override =
+                    snap.buses
+                        .get_mut(bus_id)
+                        .ok_or_else(|| OperationError::EntityNotFound {
+                            entity_type: EntityType::Bus,
+                            id: bus_id.to_string(),
+                        })?;
+                if bus_override.sends.remove(target_bus).is_none() {
+                    return Err(OperationError::EntityNotFound {
+                        entity_type: EntityType::Bus,
+                        id: target_bus.to_string(),
+                    });
+                }
+                Ok(())
+            },
+        )
     }
 
     /// Removes one bus-gain override from an existing snapshot without deleting the snapshot.
@@ -1000,20 +1162,24 @@ impl StudioCore {
         let bus_id = bus_id.trim();
         ensure_non_empty_id(EntityType::Bus, bus_id)?;
 
-        let project = self.project_mut()?;
-        let snap = project.snapshots.get_mut(snapshot_id).ok_or_else(|| {
-            OperationError::EntityNotFound {
-                entity_type: EntityType::Snapshot,
-                id: snapshot_id.to_string(),
-            }
-        })?;
-        if snap.buses.remove(bus_id).is_none() {
-            return Err(OperationError::EntityNotFound {
-                entity_type: EntityType::Bus,
-                id: bus_id.to_string(),
-            });
-        }
-        Ok(())
+        self.mutate_project(
+            format!("Remove snapshot '{snapshot_id}' bus '{bus_id}' override"),
+            |project| {
+                let snap = project.snapshots.get_mut(snapshot_id).ok_or_else(|| {
+                    OperationError::EntityNotFound {
+                        entity_type: EntityType::Snapshot,
+                        id: snapshot_id.to_string(),
+                    }
+                })?;
+                if snap.buses.remove(bus_id).is_none() {
+                    return Err(OperationError::EntityNotFound {
+                        entity_type: EntityType::Bus,
+                        id: bus_id.to_string(),
+                    });
+                }
+                Ok(())
+            },
+        )
     }
 
     /// Adds or replaces a `play`/`stop` action on a Milestone 1 event with zero or one existing actions.
@@ -1043,10 +1209,12 @@ impl StudioCore {
         }
 
         let action = build_event_action(&event_id, None, &input)?;
-        let project = self.project_mut()?;
-        let event = project.events.entry(event_id).or_default();
-        event.actions = vec![action];
-        Ok(())
+        let label = format!("Upsert event '{event_id}' action");
+        self.mutate_project(label, |project| {
+            let event = project.events.entry(event_id).or_default();
+            event.actions = vec![action];
+            Ok(())
+        })
     }
 
     /// Appends a `play` or `stop` action to an existing or newly created Milestone 1 event.
@@ -1061,10 +1229,12 @@ impl StudioCore {
         let _ = self.project_ref()?;
 
         let action = build_event_action(&event_id, None, &input)?;
-        let project = self.project_mut()?;
-        let event = project.events.entry(event_id).or_default();
-        event.actions.push(action);
-        Ok(event.actions.len() - 1)
+        let label = format!("Append event '{event_id}' action");
+        self.mutate_project(label, |project| {
+            let event = project.events.entry(event_id).or_default();
+            event.actions.push(action);
+            Ok(event.actions.len() - 1)
+        })
     }
 
     /// Updates a single `play` or `stop` action at `action_index` inside an existing event without
@@ -1096,13 +1266,15 @@ impl StudioCore {
         }
 
         let action = build_event_action(&event_id, Some(action_index), &input)?;
-        let project = self.project_mut()?;
-        let event = project
-            .events
-            .get_mut(&event_id)
-            .expect("event existence checked above");
-        event.actions[action_index] = action;
-        Ok(())
+        let label = format!("Update event '{event_id}' action #{action_index}");
+        self.mutate_project(label, |project| {
+            let event = project
+                .events
+                .get_mut(&event_id)
+                .expect("event existence checked above");
+            event.actions[action_index] = action;
+            Ok(())
+        })
     }
 
     /// Removes the action at `action_index` from an existing event while preserving the event and
@@ -1115,25 +1287,27 @@ impl StudioCore {
         let event_id = event_id.trim();
         ensure_non_empty_id(EntityType::Event, event_id)?;
 
-        let project = self.project_mut()?;
-        let event =
-            project
-                .events
-                .get_mut(event_id)
-                .ok_or_else(|| OperationError::EntityNotFound {
-                    entity_type: EntityType::Event,
-                    id: event_id.to_string(),
+        self.mutate_project(
+            format!("Remove event '{event_id}' action #{action_index}"),
+            |project| {
+                let event = project.events.get_mut(event_id).ok_or_else(|| {
+                    OperationError::EntityNotFound {
+                        entity_type: EntityType::Event,
+                        id: event_id.to_string(),
+                    }
                 })?;
 
-        if action_index >= event.actions.len() {
-            return Err(out_of_range_event_action_error(
-                event_id,
-                action_index,
-                event.actions.len(),
-            ));
-        }
+                if action_index >= event.actions.len() {
+                    return Err(out_of_range_event_action_error(
+                        event_id,
+                        action_index,
+                        event.actions.len(),
+                    ));
+                }
 
-        Ok(event.actions.remove(action_index))
+                Ok(event.actions.remove(action_index))
+            },
+        )
     }
 
     /// Moves the action at `action_index` one slot earlier (`move_earlier = true`) or later
@@ -1149,38 +1323,39 @@ impl StudioCore {
         let event_id = event_id.trim();
         ensure_non_empty_id(EntityType::Event, event_id)?;
 
-        let project = self.project_mut()?;
-        let event =
-            project
-                .events
-                .get_mut(event_id)
-                .ok_or_else(|| OperationError::EntityNotFound {
-                    entity_type: EntityType::Event,
-                    id: event_id.to_string(),
-                })?;
+        self.mutate_project(format!("Move event '{event_id}' action"), |project| {
+            let event =
+                project
+                    .events
+                    .get_mut(event_id)
+                    .ok_or_else(|| OperationError::EntityNotFound {
+                        entity_type: EntityType::Event,
+                        id: event_id.to_string(),
+                    })?;
 
-        if action_index >= event.actions.len() {
-            return Err(out_of_range_event_action_error(
-                event_id,
-                action_index,
-                event.actions.len(),
-            ));
-        }
-
-        let new_index = if move_earlier {
-            if action_index == 0 {
-                return Ok(None);
+            if action_index >= event.actions.len() {
+                return Err(out_of_range_event_action_error(
+                    event_id,
+                    action_index,
+                    event.actions.len(),
+                ));
             }
-            action_index - 1
-        } else {
-            if action_index + 1 >= event.actions.len() {
-                return Ok(None);
-            }
-            action_index + 1
-        };
 
-        event.actions.swap(action_index, new_index);
-        Ok(Some(new_index))
+            let new_index = if move_earlier {
+                if action_index == 0 {
+                    return Ok(None);
+                }
+                action_index - 1
+            } else {
+                if action_index + 1 >= event.actions.len() {
+                    return Ok(None);
+                }
+                action_index + 1
+            };
+
+            event.actions.swap(action_index, new_index);
+            Ok(Some(new_index))
+        })
     }
 
     /// Returns a complete UI/MCP-neutral snapshot of the active project and live preflight diagnostics.
@@ -1620,6 +1795,65 @@ impl StudioCore {
         }
     }
 
+    fn push_undo_entry_raw(&mut self, entry: HistoryEntry) {
+        if self.max_history_depth == 0 {
+            return;
+        }
+        while self.undo_stack.len() >= self.max_history_depth {
+            self.undo_stack.pop_front();
+        }
+        self.undo_stack.push_back(entry);
+    }
+
+    fn mutate_project<T, F>(
+        &mut self,
+        label: impl Into<String>,
+        mutate: F,
+    ) -> Result<T, OperationError>
+    where
+        F: FnOnce(&mut StudioProject) -> Result<T, OperationError>,
+    {
+        let Some(current) = self.active_project.as_ref() else {
+            return Err(OperationError::NoActiveProject);
+        };
+        let mut next_project = current.clone();
+        let output = mutate(&mut next_project)?;
+        if current == &next_project {
+            return Ok(output);
+        }
+
+        let previous_project = self
+            .active_project
+            .replace(next_project)
+            .expect("active project was verified above");
+        let previous_revision = self.current_revision;
+        self.push_undo_entry_raw(HistoryEntry {
+            project: previous_project,
+            revision: previous_revision,
+            label: label.into(),
+        });
+        self.redo_stack.clear();
+        self.next_revision_id += 1;
+        self.current_revision = self.next_revision_id;
+        Ok(output)
+    }
+
+    fn reset_history_clean(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.current_revision = 0;
+        self.next_revision_id = 0;
+        self.saved_revision = Some(0);
+    }
+
+    fn clear_history_no_project(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.current_revision = 0;
+        self.next_revision_id = 0;
+        self.saved_revision = None;
+    }
+
     fn record_project_paths(&mut self, file_path: &Path) {
         self.project_file_path = Some(file_path.to_path_buf());
         self.project_dir = file_path.parent().map(|parent| {
@@ -1636,12 +1870,34 @@ impl StudioCore {
             .as_ref()
             .ok_or(OperationError::NoActiveProject)
     }
+}
 
-    fn project_mut(&mut self) -> Result<&mut StudioProject, OperationError> {
-        self.active_project
-            .as_mut()
-            .ok_or(OperationError::NoActiveProject)
-    }
+fn build_wav_asset_spec(
+    project_dir: Option<&Path>,
+    input: WavAssetUpsertInput,
+) -> Result<(String, WavAssetSpec), OperationError> {
+    let stem = input.stem.trim().to_string();
+    ensure_non_empty_id(EntityType::Asset, &stem)?;
+    let source_path = input.source_path.trim().to_string();
+    let resolved = export::resolve_asset_source_path(&source_path, project_dir);
+
+    let (duration_sec, channels, sample_rate) = match wav::parse_wav_file(&resolved) {
+        Ok(parsed) => (parsed.duration_sec, parsed.channels, parsed.sample_rate),
+        Err(_) => (0.0, 0, 0),
+    };
+
+    let spec = if source_path.is_empty() {
+        WavAssetSpec::new(stem.clone(), duration_sec, channels, sample_rate)
+    } else {
+        WavAssetSpec::with_source(
+            stem.clone(),
+            source_path,
+            duration_sec,
+            channels,
+            sample_rate,
+        )
+    };
+    Ok((stem, spec))
 }
 
 fn event_action_to_view(action: &EventAction) -> EventActionView {

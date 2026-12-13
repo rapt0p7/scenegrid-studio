@@ -386,6 +386,31 @@ pub struct ExportOutcomeView {
     pub warnings: Vec<DiagnosticView>,
 }
 
+/// Outcome returned after a successful `StudioCore::undo` or `StudioCore::redo` step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryActionOutcome {
+    /// Human-readable label of the edit that was undone or redone.
+    pub action_label: String,
+    /// Updated history state immediately following the undo or redo step.
+    pub history: HistoryStateView,
+}
+
+/// Read-only view of the active project's bounded undo/redo history state.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryStateView {
+    pub can_undo: bool,
+    pub can_redo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redo_label: Option<String>,
+    pub undo_depth: usize,
+    pub redo_depth: usize,
+    pub max_depth: usize,
+    pub current_revision: u64,
+    pub is_dirty_from_saved: bool,
+}
+
 /// Full UI/MCP-neutral snapshot of the currently open Milestone 1 project.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectSnapshotView {
@@ -425,6 +450,10 @@ fn serde_enum_token<T: Serialize>(value: &T) -> String {
 pub enum OperationError {
     /// Operation requires an open project, but none is currently loaded.
     NoActiveProject,
+    /// Undo requested when the active project's undo stack is empty.
+    NothingToUndo,
+    /// Redo requested when the active project's redo stack is empty.
+    NothingToRedo,
     /// Attempted to add an entity whose identifier already exists in the active project.
     EntityAlreadyExists { entity_type: EntityType, id: String },
     /// Attempted to update, remove, or link an entity identifier that does not exist.
@@ -443,6 +472,8 @@ impl fmt::Display for OperationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoActiveProject => write!(f, "no active project is loaded"),
+            Self::NothingToUndo => write!(f, "nothing to undo"),
+            Self::NothingToRedo => write!(f, "nothing to redo"),
             Self::EntityAlreadyExists { entity_type, id } => {
                 write!(f, "{entity_type:?} '{id}' already exists")
             }
