@@ -4,7 +4,7 @@
 
 SceneGrid Studio is designed as an original, ergonomic audio authoring tool—in the spirit of dedicated game audio middleware—without copying proprietary interfaces or branding. It is **not** an audio playback engine: **SceneGrid Console** remains responsible for audio playback and runtime behavior, while SceneGrid Studio focuses on authoring configurations, managing WAV asset collections, and exporting artifacts for SceneGrid Console.
 
-The application is designed from day one so that desktop UI actions and future **Model Context Protocol (MCP)** tools invoke the exact same `studio-core` application operations rather than duplicating business logic.
+The application is designed from day one so that desktop UI actions and **Model Context Protocol (MCP)** tools (`studio-mcp`) invoke the exact same `studio-core` application operations rather than duplicating business logic.
 
 ---
 
@@ -25,7 +25,7 @@ SceneGrid Studio implements the **Milestone 1 SceneGrid Compatibility Core**, **
 - RTPC parameters and curves
 - Music FSM and quantization transitions
 - Chunked `.ogg` streaming and FFmpeg codec ladders
-- Audio playback / DSP preview and active MCP server transport
+- Audio playback / DSP preview
 
 ---
 
@@ -38,13 +38,14 @@ scenegrid-studio/
 ├── docs/
 │   ├── ARCHITECTURE.md                   # Architectural boundaries and shared UI/MCP core invariant
 │   ├── GETTING-STARTED.md                # Step-by-step authoring, export, and verification walkthrough
+│   ├── MCP-SERVER.md                     # studio-mcp stdio JSON-RPC 2.0 server usage & client setup
 │   ├── SCENEGRID-COMPATIBILITY.md        # Verified SceneGrid Console compatibility contract
 │   └── COMPATIBILITY-VERIFICATION.md     # External JSON schema, ConsistencyChecker, and TypeScript checks
 ├── tools/
 │   └── compat-verify/                    # External Node.js compatibility harness (verify.mjs)
 └── crates/
     ├── studio-core/                      # Pure Rust core (no Slint, no MCP transport)
-    ├── studio-mcp/                       # Future MCP adapter boundary (depends only on studio-core)
+    ├── studio-mcp/                       # Stdio JSON-RPC 2.0 MCP server (binary: studio-mcp, depends only on studio-core)
     └── studio-desktop/                   # Slint desktop shell (binary: scenegrid-studio)
 ```
 
@@ -80,6 +81,14 @@ Launch the desktop application:
 ```sh
 cargo run -p scenegrid-studio
 ```
+
+Run the stdio JSON-RPC 2.0 MCP server (pure Rust, no Slint dependency):
+
+```sh
+cargo run -p studio-mcp --bin studio-mcp -- --workspace /path/to/audio-project
+```
+
+See [docs/MCP-SERVER.md](./docs/MCP-SERVER.md) for MCP client configuration, protocol details, and the 35-tool catalog.
 
 ---
 

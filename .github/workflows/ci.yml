@@ -251,6 +251,99 @@ jobs:
           EOF
           "${tsc_bin}" -p "${export_root}/tsconfig.registry.json"
 
+      - name: Build studio-mcp and export M3 project over stdio JSON-RPC
+        shell: bash
+        run: |
+          cargo build -p studio-mcp --bin studio-mcp --locked
+          mcp_ws="${RUNNER_TEMP}/compat-mcp-ws"
+          rm -rf "${mcp_ws}"
+          mkdir -p "${mcp_ws}"
+          cp -R "${RUNNER_TEMP}/compat-exports/_work/m3-mixing-and-events/." "${mcp_ws}/"
+
+          cat <<'EOF' | target/debug/studio-mcp --workspace "${mcp_ws}" > "${mcp_ws}/responses.jsonl" 2> "${mcp_ws}/stderr.log"
+          {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci-compat-verify","version":"1.0.0"}}}
+          {"jsonrpc":"2.0","method":"notifications/initialized"}
+          {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"open_project_file","arguments":{"path":"project.studio.json"}}}
+          {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"preflight_diagnostics","arguments":{}}}
+          {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"update_export_config","arguments":{"packaging_mode":"combined_json","asset_base_url":"assets","emit_bank_id":false,"emit_cli_handoff":false,"emit_registry_augmentation":false,"export_output_dir":"out/combined","ram_quota_mb":32.0,"global_voice_limit":24}}}
+          {"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"export_wav_package","arguments":{}}}
+          {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"update_export_config","arguments":{"packaging_mode":"split_json","asset_base_url":"assets","emit_bank_id":false,"emit_cli_handoff":false,"emit_registry_augmentation":false,"export_output_dir":"out/split","ram_quota_mb":32.0,"global_voice_limit":24}}}
+          {"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"export_wav_package","arguments":{}}}
+          {"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"update_export_config","arguments":{"packaging_mode":"es_type_script_barrel","asset_base_url":"assets","emit_bank_id":false,"emit_cli_handoff":false,"emit_registry_augmentation":false,"export_output_dir":"out/ts-barrel","ram_quota_mb":32.0,"global_voice_limit":24}}}
+          {"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"export_wav_package","arguments":{}}}
+          {"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"update_export_config","arguments":{"packaging_mode":"es_type_script_barrel","asset_base_url":"assets","emit_bank_id":false,"emit_cli_handoff":false,"emit_registry_augmentation":true,"export_output_dir":"out/ts-barrel-registry","ram_quota_mb":32.0,"global_voice_limit":24}}}
+          {"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"export_wav_package","arguments":{}}}
+          EOF
+
+          test ! -s "${mcp_ws}/stderr.log"
+          node -e '
+            const fs = require("node:fs");
+            const lines = fs.readFileSync(process.argv[1], "utf8").trim().split(/\r?\n/);
+            if (lines.length !== 11) throw new Error(`Expected 11 responses, got ${lines.length}`);
+            for (const line of lines) {
+              const msg = JSON.parse(line);
+              if (msg.jsonrpc !== "2.0") throw new Error(`Invalid jsonrpc: ${line}`);
+              if (msg.error) throw new Error(`JSON-RPC error: ${line}`);
+              if (msg.id >= 2) {
+                if (msg.result?.isError !== false) throw new Error(`Tool call failed: ${line}`);
+                if (msg.id === 3) {
+                  const diag = JSON.parse(msg.result.content[0].text);
+                  if (!diag.is_valid || diag.error_count !== 0 || diag.warning_count !== 0) {
+                    throw new Error(`Unexpected preflight diagnostics: ${msg.result.content[0].text}`);
+                  }
+                }
+              }
+            }
+          ' "${mcp_ws}/responses.jsonl"
+
+      - name: Verify live studio-mcp exports against pinned Console
+        shell: bash
+        run: |
+          mcp_ws="${RUNNER_TEMP}/compat-mcp-ws"
+          console_root="$(pwd)/.compat-upstream"
+          tsc_bin="${console_root}/node_modules/.bin/tsc"
+
+          node tools/compat-verify/verify.mjs \
+            --console-dir .compat-upstream \
+            --fail-on-warnings \
+            --package-dir "${mcp_ws}/out/combined"
+          node tools/compat-verify/verify.mjs \
+            --console-dir .compat-upstream \
+            --fail-on-warnings \
+            --package-dir "${mcp_ws}/out/split"
+
+          "${tsc_bin}" \
+            --noEmit \
+            --strict \
+            --target ES2022 \
+            --module ESNext \
+            --moduleResolution bundler \
+            --resolveJsonModule \
+            --skipLibCheck \
+            "${mcp_ws}/out/ts-barrel/index.ts"
+
+          cat > "${mcp_ws}/tsconfig.registry.json" <<EOF
+          {
+            "compilerOptions": {
+              "noEmit": true,
+              "strict": true,
+              "target": "ES2022",
+              "module": "ESNext",
+              "moduleResolution": "bundler",
+              "resolveJsonModule": true,
+              "skipLibCheck": true,
+              "paths": {
+                "@scene-grid/engine": ["${console_root}/packages/engine/dist/src/index.d.ts"],
+                "@scene-grid/shared": ["${console_root}/packages/shared/dist/src/index.d.ts"]
+              }
+            },
+            "files": [
+              "${mcp_ws}/out/ts-barrel-registry/index.ts"
+            ]
+          }
+          EOF
+          "${tsc_bin}" -p "${mcp_ws}/tsconfig.registry.json"
+
   ci:
     name: CI
     runs-on: ubuntu-latest

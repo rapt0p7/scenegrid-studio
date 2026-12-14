@@ -16,8 +16,8 @@ Cargo enforces dependency direction at compile time across three workspace crate
 ```text
   ┌──────────────────────────┐        ┌──────────────────────────┐
   │     studio-desktop       │        │        studio-mcp        │
-  │  (binary: scenegrid-     │        │   (future MCP adapter    │
-  │   studio, Slint UI)      │        │    & tool bindings)      │
+  │  (binary: scenegrid-     │        │  (binary: studio-mcp,    │
+  │   studio, Slint UI)      │        │   stdio JSON-RPC 2.0)    │
   └────────────┬─────────────┘        └────────────┬─────────────┘
                │                                   │
                └───────────────┬───────────────────┘
@@ -50,10 +50,10 @@ Cargo enforces dependency direction at compile time across three workspace crate
    - Implements the Milestone 1 preflight validator (41 typed `DiagnosticCode` variants across 8 `EntityType`s), pure-Rust 8/16/24/32-bit integer PCM & `WAVE_FORMAT_EXTENSIBLE` integer PCM WAV parser, decoded 32-bit float PCM MiB calculator, dry-run planner, and atomic package exporter (Combined JSON, Split JSON, and ES/TypeScript Barrel + optional `aliases.json`).
    - External Draft-07 JSON Schema and `ConsistencyChecker` verification remain decoupled in `tools/compat-verify/verify.mjs`.
 
-3. **`crates/studio-mcp` (`studio-mcp`)**
+3. **`crates/studio-mcp` (`studio-mcp` library & binary)**
    - Depends **only** on `studio-core`, `serde`, and `serde_json`—never on `slint` or `scenegrid-studio`.
-   - Provides full M1–M3 `StudioCore` parity through `McpAdapter` (`src/lib.rs`), a strict `WorkspaceBoundary` (`src/boundary.rs`), a deterministic Draft-07 tool schema catalog (`list_tools()` in `src/schema.rs`), and `McpToolDispatcher::call_tool()` (`src/dispatcher.rs`).
-   - Contains no networking, stdio JSON-RPC server, or active MCP transport yet (`McpAdapter::transport_status()` reports `"Not implemented (adapter boundary only)"`).
+   - Provides full M1–M3 `StudioCore` parity through `McpAdapter` (`src/lib.rs`), a strict `WorkspaceBoundary` (`src/boundary.rs`), a deterministic Draft-07 tool schema catalog (`list_tools()` in `src/schema.rs` covering 35 tools), `McpToolDispatcher::call_tool()` (`src/dispatcher.rs`), JSON-RPC 2.0 protocol framing (`src/protocol.rs`), and the active stdio server loop (`McpStdioServer` in `src/server.rs`, `studio-mcp` binary in `src/main.rs`).
+   - `McpAdapter::transport_status()` and `McpToolDispatcher::transport_status()` report `"Active (stdio JSON-RPC 2.0 MCP server)"`. See [`docs/MCP-SERVER.md`](./MCP-SERVER.md) for usage, protocol framing, and client configuration.
 
 4. **`crates/studio-desktop` (`scenegrid-studio` binary)**
    - Thin Slint `1.19` desktop shell (`build.rs`, `slint-project.json`, `ui/main.slint`, `ui/types.slint`, `src/main.rs`, `src/controller.rs`, `src/dialogs.rs`).
@@ -68,7 +68,7 @@ Cargo enforces dependency direction at compile time across three workspace crate
 Every authoring action—whether triggered by a user clicking in the Slint UI or by an AI/automation client calling an MCP tool—must invoke the **same** `studio-core` operation.
 
 - UI callbacks translate Slint events into `StudioCore` calls and project the returned data into Slint globals/models.
-- Future MCP handlers will translate tool arguments into the exact same `StudioCore` calls and serialize the returned data as tool responses.
+- MCP handlers (`McpToolDispatcher` / `McpStdioServer`) translate tool arguments into the exact same `StudioCore` calls and serialize the returned data as MCP tool responses.
 - Neither adapter may reimplement validation, state mutation, or export logic independently.
 
 ---
@@ -81,5 +81,4 @@ The following capabilities remain outside the current Milestone 1 implementation
 - Bus filters/reverb/sidechain, composite sounds (Container, Layered, SmartLoop, Switch, Scatterer), leaf ducking/tail/spatial, RTPC parameters/curves, Music FSM, and expanded event action types
 - Chunked `.ogg` streaming (`IStreamManifest`) and FFmpeg codec ladders
 - Audio playback backends / live DSP preview (owned by SceneGrid Console)
-- Active MCP server transport / JSON-RPC framing
-- Undo/redo history and non-Windows (Linux/macOS) file Open/Save dialogs
+- Non-Windows (Linux/macOS) file Open/Save dialogs

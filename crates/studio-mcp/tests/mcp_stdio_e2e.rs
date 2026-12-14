@@ -1,0 +1,961 @@
+//! Real-process end-to-end tests spawning the compiled `studio-mcp` binary over OS
+//! `stdin`/`stdout`/`stderr` pipes, verifying M1–M3 authoring, undo/redo, workspace
+//! containment, CLI error handling, and byte-for-byte parity with direct `StudioCore`.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{Map, Value, json};
+
+use studio_core::StudioCore;
+use studio_core::operations::{
+    BankUpsertInput, BiquadFilterType, BusFilterConfig, BusSidechainConfig, BusUpsertInput,
+    DuckingTarget, EventActionInput, ExportConfigUpdate, LeafSoundUpsertInput, PackagingModeOption,
+    ProjectMetadataUpdate, SnapshotBusOverrideInput, SnapshotFilterOverride, SnapshotSendOverride,
+    SoundDuckingConfig, SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting,
+    WavAssetUpsertInput,
+};
+use studio_mcp::{SERVER_NAME, SERVER_VERSION};
+
+static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDirGuard {
+    path: PathBuf,
+}
+
+impl TempDirGuard {
+    fn new(label: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let seq = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "scenegrid-mcp-e2e-{label}-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn write_pcm_wav(path: &Path, frames: u32, channels: u16, sample_rate: u32) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).unwrap();
+    }
+    let data_bytes = frames * u32::from(channels) * 2;
+    let byte_rate = sample_rate * u32::from(channels) * 2;
+    let block_align = channels * 2;
+
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&channels.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&byte_rate.to_le_bytes());
+    wav.extend_from_slice(&block_align.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+    wav.resize(wav.len() + data_bytes as usize, 0u8);
+    fs::write(path, wav).unwrap();
+}
+
+fn collect_relative_files(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(base: &Path, current: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in fs::read_dir(current).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if path.is_dir() {
+                walk(base, &path, out);
+            } else {
+                let rel = path
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.insert(rel, fs::read(&path).unwrap());
+            }
+        }
+    }
+
+    let mut out = BTreeMap::new();
+    walk(root, root, &mut out);
+    out
+}
+
+struct McpChildSession {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+    stderr: ChildStderr,
+}
+
+impl McpChildSession {
+    fn spawn(workspace_dir: &Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_studio-mcp"))
+            .arg("--workspace")
+            .arg(workspace_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("failed to spawn studio-mcp binary");
+
+        let stdin = child.stdin.take().expect("child stdin must be piped");
+        let stdout = BufReader::new(child.stdout.take().expect("child stdout must be piped"));
+        let stderr = child.stderr.take().expect("child stderr must be piped");
+
+        Self {
+            child,
+            stdin: Some(stdin),
+            stdout,
+            stderr,
+        }
+    }
+
+    fn write_json_line(&mut self, frame: &Value) {
+        let line = serde_json::to_string(frame).unwrap();
+        let stdin = self.stdin.as_mut().expect("child stdin already closed");
+        stdin.write_all(line.as_bytes()).unwrap();
+        stdin.write_all(b"\n").unwrap();
+        stdin.flush().unwrap();
+    }
+
+    fn send_request(&mut self, id: Value, method: &str, params: Option<Value>) -> Value {
+        let mut frame = Map::new();
+        frame.insert("jsonrpc".to_string(), json!("2.0"));
+        frame.insert("id".to_string(), id.clone());
+        frame.insert("method".to_string(), json!(method));
+        if let Some(params) = params {
+            frame.insert("params".to_string(), params);
+        }
+        self.write_json_line(&Value::Object(frame));
+
+        let mut line = String::new();
+        let bytes_read = self.stdout.read_line(&mut line).unwrap();
+        assert!(
+            bytes_read > 0,
+            "studio-mcp closed stdout unexpectedly before responding to '{method}' (id={id})"
+        );
+        assert!(
+            line.ends_with('\n'),
+            "stdout JSON-RPC frame must end with newline: {line:?}"
+        );
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        let resp: Value = serde_json::from_str(trimmed)
+            .unwrap_or_else(|err| panic!("non-JSON stdout line ({err}): {trimmed:?}"));
+        assert_eq!(resp["jsonrpc"], json!("2.0"));
+        assert_eq!(resp["id"], id);
+        resp
+    }
+
+    fn send_notification(&mut self, method: &str, params: Option<Value>) {
+        let mut frame = Map::new();
+        frame.insert("jsonrpc".to_string(), json!("2.0"));
+        frame.insert("method".to_string(), json!(method));
+        if let Some(params) = params {
+            frame.insert("params".to_string(), params);
+        }
+        self.write_json_line(&Value::Object(frame));
+    }
+
+    fn call_tool_ok(&mut self, id: i64, name: &str, arguments: Value) -> Value {
+        let resp = self.send_request(
+            json!(id),
+            "tools/call",
+            Some(json!({ "name": name, "arguments": arguments })),
+        );
+        assert!(
+            resp.get("error").is_none(),
+            "tool '{name}' returned JSON-RPC error: {resp}"
+        );
+        let result = &resp["result"];
+        assert_eq!(
+            result["isError"],
+            json!(false),
+            "tool '{name}' unexpectedly returned isError=true: {result}"
+        );
+        let content = result["content"].as_array().unwrap();
+        assert_eq!(content.len(), 1);
+        assert_eq!(content[0]["type"], json!("text"));
+        serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    fn call_tool_err(&mut self, id: i64, name: &str, arguments: Value) -> Value {
+        let resp = self.send_request(
+            json!(id),
+            "tools/call",
+            Some(json!({ "name": name, "arguments": arguments })),
+        );
+        assert!(
+            resp.get("error").is_none(),
+            "tool '{name}' returned JSON-RPC error instead of isError=true: {resp}"
+        );
+        let result = &resp["result"];
+        assert_eq!(
+            result["isError"],
+            json!(true),
+            "tool '{name}' expected isError=true: {result}"
+        );
+        let content = result["content"].as_array().unwrap();
+        assert_eq!(content.len(), 1);
+        assert_eq!(content[0]["type"], json!("text"));
+        serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    fn finish(mut self) -> (ExitStatus, String) {
+        drop(self.stdin.take());
+
+        let mut trailing_stdout = Vec::new();
+        self.stdout.read_to_end(&mut trailing_stdout).unwrap();
+        assert!(
+            trailing_stdout.is_empty(),
+            "unexpected trailing stdout after EOF: {}",
+            String::from_utf8_lossy(&trailing_stdout)
+        );
+
+        let mut stderr_bytes = Vec::new();
+        self.stderr.read_to_end(&mut stderr_bytes).unwrap();
+        let stderr_text = String::from_utf8(stderr_bytes)
+            .expect("studio-mcp stderr must be valid UTF-8 on shutdown");
+
+        let status = self.child.wait().unwrap();
+        (status, stderr_text)
+    }
+}
+
+#[test]
+fn stdio_e2e_full_m1_to_m3_authoring_undo_redo_and_byte_parity_with_studio_core() {
+    let ws_parent = TempDirGuard::new("stdio-parent");
+    let ws_mcp = ws_parent.path.join("workspace");
+    fs::create_dir_all(&ws_mcp).unwrap();
+    let ws_core = TempDirGuard::new("stdio-core");
+
+    for root in [&ws_mcp, &ws_core.path] {
+        write_pcm_wav(&root.join("audio/footstep.wav"), 24_000, 1, 48_000);
+        write_pcm_wav(&root.join("audio/footstep_tail.wav"), 12_000, 1, 48_000);
+        write_pcm_wav(&root.join("audio/bgm_loop.wav"), 48_000, 2, 48_000);
+    }
+
+    let mut session = McpChildSession::spawn(&ws_mcp);
+
+    // 1) MCP lifecycle: initialize -> notifications/initialized -> ping -> tools/list
+    let init = session.send_request(
+        json!(1),
+        "initialize",
+        Some(json!({
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "stdio-e2e", "version": "1.0.0" }
+        })),
+    );
+    assert!(init.get("error").is_none());
+    assert_eq!(init["result"]["protocolVersion"], json!("2025-03-26"));
+    assert_eq!(
+        init["result"]["capabilities"],
+        json!({ "tools": { "listChanged": false } })
+    );
+    assert_eq!(
+        init["result"]["serverInfo"],
+        json!({ "name": SERVER_NAME, "version": SERVER_VERSION })
+    );
+
+    session.send_notification("notifications/initialized", None);
+
+    let ping = session.send_request(json!(2), "ping", None);
+    assert!(ping.get("error").is_none());
+    assert_eq!(ping["result"], json!({}));
+
+    let tools_list = session.send_request(json!(3), "tools/list", None);
+    assert!(tools_list.get("error").is_none());
+    let tools = tools_list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 35);
+    for tool in tools {
+        let obj = tool.as_object().unwrap();
+        assert!(
+            obj.contains_key("inputSchema"),
+            "tool '{}' missing camelCase inputSchema",
+            obj["name"]
+        );
+        assert!(
+            !obj.contains_key("input_schema"),
+            "tool '{}' leaked snake_case input_schema",
+            obj["name"]
+        );
+    }
+
+    // 2) Author a full M1–M3 project via stdio tools/call
+    let mut next_id = 10i64;
+    let mut id = || {
+        let current = next_id;
+        next_id += 1;
+        current
+    };
+
+    session.call_tool_ok(
+        id(),
+        "create_project",
+        json!({ "project_name": "stdio-e2e-m3" }),
+    );
+    session.call_tool_ok(
+        id(),
+        "update_project_metadata",
+        json!({
+            "project_name": "stdio-e2e-m3",
+            "target_console_version": "0.3.0",
+            "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+            "source_wav_dir": "audio",
+            "export_output_dir": "out_combined"
+        }),
+    );
+
+    // Buses (biquad lowpass, reverb aux, sidechain receiver, multiple sends)
+    session.call_tool_ok(
+        id(),
+        "upsert_bus",
+        json!({
+            "id": "master",
+            "gain": 1.0,
+            "sidechain": { "enabled": true }
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "upsert_bus",
+        json!({
+            "id": "reverb_aux",
+            "gain": 0.7,
+            "send_target": "master",
+            "send_gain": 1.0,
+            "filter": { "type": "reverb", "reverbTime": 1.8, "reverbDecay": 0.6 }
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "upsert_bus",
+        json!({
+            "id": "sfx",
+            "gain": 0.85,
+            "send_target": "master",
+            "send_gain": 1.0,
+            "filter": { "type": "lowpass", "frequency": 3800.0, "Q": 0.75 }
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "upsert_bus",
+        json!({
+            "id": "sfx",
+            "gain": 0.85,
+            "send_target": "reverb_aux",
+            "send_gain": 0.3,
+            "filter": { "type": "lowpass", "frequency": 3800.0, "Q": 0.75 }
+        }),
+    );
+
+    // WAV asset + leaf sounds (ducking, tail, spatial, hasPanner)
+    session.call_tool_ok(
+        id(),
+        "upsert_wav_asset",
+        json!({
+            "stem": "footstep_tail",
+            "source_path": "audio/footstep_tail.wav"
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "upsert_leaf_sound",
+        json!({
+            "id": "footstep_tail",
+            "bus_id": "sfx",
+            "asset_stem": "footstep_tail",
+            "has_panner": true
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "upsert_leaf_sound",
+        json!({
+            "id": "footstep",
+            "bus_id": "sfx",
+            "source_path": "audio/footstep.wav",
+            "manifest_priority_high": true,
+            "pitch_var": 0.05,
+            "volume_var": 0.1,
+            "voice_priority": 8.0,
+            "voice_virtualization": "virtualize",
+            "ducking": { "target": "master", "intensity": 0.4 },
+            "tail": "footstep_tail",
+            "spatial": {
+                "distance_model": "inverse",
+                "panning_model": "HRTF",
+                "ref_distance": 1.5,
+                "max_distance": 45.0,
+                "rolloff_factor": 1.25
+            }
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "upsert_leaf_sound",
+        json!({
+            "id": "bgm_loop",
+            "bus_id": "master",
+            "source_path": "audio/bgm_loop.wav",
+            "is_loop": true,
+            "chunk_is_looping": true,
+            "spatial": false
+        }),
+    );
+
+    // Bank + assignment
+    session.call_tool_ok(
+        id(),
+        "upsert_bank",
+        json!({
+            "id": "core",
+            "sounds": ["footstep", "footstep_tail"]
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "assign_sound_to_bank",
+        json!({
+            "bank_id": "core",
+            "sound_id": "bgm_loop"
+        }),
+    );
+
+    // Snapshot filter + sends overrides
+    session.call_tool_ok(
+        id(),
+        "upsert_snapshot_bus_override",
+        json!({
+            "snapshot_id": "combat_focus",
+            "bus_id": "sfx",
+            "gain": 0.5,
+            "filter": { "type": "highpass", "frequency": 220.0, "Q": 0.9 },
+            "sends": { "reverb_aux": null, "master": 0.6 }
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "upsert_snapshot_bus_override",
+        json!({
+            "snapshot_id": "combat_focus",
+            "bus_id": "reverb_aux",
+            "gain": 0.4,
+            "filter": null,
+            "sends": { "master": 0.5 }
+        }),
+    );
+
+    // Multi-action M3 events (delay, probability, tags)
+    session.call_tool_ok(
+        id(),
+        "append_event_action",
+        json!({
+            "event_id": "start_encounter",
+            "action_type": "load_bank",
+            "target": "core"
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "append_event_action",
+        json!({
+            "event_id": "start_encounter",
+            "action_type": "play",
+            "target": "footstep",
+            "delay": 25.0,
+            "probability": 0.85,
+            "tags": ["combat", "foley"]
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "append_event_action",
+        json!({
+            "event_id": "start_encounter",
+            "action_type": "set_mixer_state",
+            "snapshot_name": "combat_focus",
+            "delay": 50.0
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "append_event_action",
+        json!({
+            "event_id": "stop_encounter",
+            "action_type": "cancel_pending",
+            "target_tags": ["foley"]
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "append_event_action",
+        json!({
+            "event_id": "stop_encounter",
+            "action_type": "stop",
+            "target": "bgm_loop",
+            "allow_tail": true,
+            "fade_out": 0.25
+        }),
+    );
+
+    // Undo + Redo over stdio
+    let undone = session.call_tool_ok(id(), "undo", json!({}));
+    assert_eq!(undone["history"]["can_redo"], json!(true));
+    let snap_undone = session.call_tool_ok(id(), "get_project_snapshot", json!({}));
+    let stop_after_undo = snap_undone["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == "stop_encounter")
+        .unwrap();
+    assert_eq!(stop_after_undo["actions"].as_array().unwrap().len(), 1);
+
+    let redone = session.call_tool_ok(id(), "redo", json!({}));
+    assert_eq!(redone["history"]["can_undo"], json!(true));
+    let snap_redone = session.call_tool_ok(id(), "get_project_snapshot", json!({}));
+    let stop_after_redo = snap_redone["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == "stop_encounter")
+        .unwrap();
+    assert_eq!(stop_after_redo["actions"].as_array().unwrap().len(), 2);
+
+    // Workspace-escape attempts over stdio must return isError=true and write zero external files
+    let escape_target = ws_parent.path.join("escape.studio.json");
+    let escape_save = session.call_tool_err(
+        id(),
+        "save_project_file",
+        json!({ "path": "../escape.studio.json" }),
+    );
+    assert_eq!(escape_save["error_kind"], json!("path_outside_workspace"));
+    assert!(!escape_target.exists());
+
+    let escape_open = session.call_tool_err(
+        id(),
+        "open_project_file",
+        json!({ "path": "../escape.studio.json" }),
+    );
+    assert_eq!(escape_open["error_kind"], json!("path_outside_workspace"));
+
+    // Save -> Close -> Open -> Preflight
+    let saved = session.call_tool_ok(
+        id(),
+        "save_project_file",
+        json!({ "path": "project.studio.json" }),
+    );
+    assert_eq!(saved["history"]["is_dirty_from_saved"], json!(false));
+
+    let closed = session.call_tool_ok(id(), "close_project", json!({}));
+    assert_eq!(closed["had_active_project"], json!(true));
+
+    session.call_tool_ok(
+        id(),
+        "open_project_file",
+        json!({ "path": "project.studio.json" }),
+    );
+
+    let diag = session.call_tool_ok(id(), "preflight_diagnostics", json!({}));
+    assert_eq!(diag["is_valid"], json!(true));
+    assert_eq!(diag["error_count"], json!(0));
+    assert_eq!(diag["warning_count"], json!(0));
+    assert_eq!(diag["diagnostics"], json!([]));
+
+    // 3) Build the exact same project directly via StudioCore for byte-for-byte parity
+    let mut core = StudioCore::new();
+    core.create_project("stdio-e2e-m3");
+    core.set_project_dir(&ws_core.path);
+    core.update_project_metadata(ProjectMetadataUpdate {
+        project_name: "stdio-e2e-m3".to_string(),
+        target_console_version: "0.3.0".to_string(),
+        target_console_commit: Some("7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5".to_string()),
+        source_wav_dir: Some("audio".to_string()),
+        export_output_dir: Some("out_combined".to_string()),
+    })
+    .unwrap();
+
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "master".to_string(),
+        gain: 1.0,
+        send_target: None,
+        send_gain: None,
+        filter: None,
+        sidechain: Some(BusSidechainConfig { enabled: true }),
+    })
+    .unwrap();
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "reverb_aux".to_string(),
+        gain: 0.7,
+        send_target: Some("master".to_string()),
+        send_gain: Some(1.0),
+        filter: Some(BusFilterConfig::reverb(Some(1.8), Some(0.6))),
+        sidechain: None,
+    })
+    .unwrap();
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "sfx".to_string(),
+        gain: 0.85,
+        send_target: Some("master".to_string()),
+        send_gain: Some(1.0),
+        filter: Some(BusFilterConfig::biquad(
+            BiquadFilterType::Lowpass,
+            3800.0,
+            Some(0.75),
+        )),
+        sidechain: None,
+    })
+    .unwrap();
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "sfx".to_string(),
+        gain: 0.85,
+        send_target: Some("reverb_aux".to_string()),
+        send_gain: Some(0.3),
+        filter: Some(BusFilterConfig::biquad(
+            BiquadFilterType::Lowpass,
+            3800.0,
+            Some(0.75),
+        )),
+        sidechain: None,
+    })
+    .unwrap();
+
+    core.upsert_wav_asset_from_input(WavAssetUpsertInput {
+        stem: "footstep_tail".to_string(),
+        source_path: "audio/footstep_tail.wav".to_string(),
+    })
+    .unwrap();
+    core.upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+        id: "footstep_tail".to_string(),
+        bus_id: "sfx".to_string(),
+        asset_stem: Some("footstep_tail".to_string()),
+        source_path: None,
+        bank_id: None,
+        manifest_priority_high: false,
+        is_loop: false,
+        pitch_var: None,
+        volume_var: None,
+        random_offset: None,
+        voice_priority: None,
+        voice_virtualization: None,
+        chunk_is_looping: false,
+        ducking: None,
+        tail: None,
+        spatial: None,
+        has_panner: Some(true),
+    })
+    .unwrap();
+    core.upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+        id: "footstep".to_string(),
+        bus_id: "sfx".to_string(),
+        asset_stem: None,
+        source_path: Some("audio/footstep.wav".to_string()),
+        bank_id: None,
+        manifest_priority_high: true,
+        is_loop: false,
+        pitch_var: Some(0.05),
+        volume_var: Some(0.1),
+        random_offset: None,
+        voice_priority: Some(8.0),
+        voice_virtualization: Some("virtualize".to_string()),
+        chunk_is_looping: false,
+        ducking: Some(SoundDuckingConfig {
+            target: Some(DuckingTarget::Single("master".to_string())),
+            intensity: Some(0.4),
+        }),
+        tail: Some("footstep_tail".to_string()),
+        spatial: Some(SpatialSetting::Config(SpatialConfig {
+            distance_model: Some(SpatialDistanceModel::Inverse),
+            panning_model: Some(SpatialPanningModel::Hrtf),
+            ref_distance: Some(1.5),
+            max_distance: Some(45.0),
+            rolloff_factor: Some(1.25),
+        })),
+        has_panner: None,
+    })
+    .unwrap();
+    core.upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+        id: "bgm_loop".to_string(),
+        bus_id: "master".to_string(),
+        asset_stem: None,
+        source_path: Some("audio/bgm_loop.wav".to_string()),
+        bank_id: None,
+        manifest_priority_high: false,
+        is_loop: true,
+        pitch_var: None,
+        volume_var: None,
+        random_offset: None,
+        voice_priority: None,
+        voice_virtualization: None,
+        chunk_is_looping: true,
+        ducking: None,
+        tail: None,
+        spatial: Some(SpatialSetting::Bool(false)),
+        has_panner: None,
+    })
+    .unwrap();
+
+    core.upsert_bank_from_input(BankUpsertInput {
+        id: "core".to_string(),
+        sounds: vec!["footstep".to_string(), "footstep_tail".to_string()],
+    })
+    .unwrap();
+    core.assign_sound_to_bank("core", "bgm_loop").unwrap();
+
+    let mut sfx_sends = BTreeMap::new();
+    sfx_sends.insert("master".to_string(), SnapshotSendOverride::Set(0.6));
+    sfx_sends.insert("reverb_aux".to_string(), SnapshotSendOverride::Remove);
+    core.upsert_snapshot_bus_override(SnapshotBusOverrideInput {
+        snapshot_id: "combat_focus".to_string(),
+        bus_id: "sfx".to_string(),
+        gain: 0.5,
+        filter: SnapshotFilterOverride::Set(BusFilterConfig::biquad(
+            BiquadFilterType::Highpass,
+            220.0,
+            Some(0.9),
+        )),
+        sends: sfx_sends,
+    })
+    .unwrap();
+
+    let mut reverb_sends = BTreeMap::new();
+    reverb_sends.insert("master".to_string(), SnapshotSendOverride::Set(0.5));
+    core.upsert_snapshot_bus_override(SnapshotBusOverrideInput {
+        snapshot_id: "combat_focus".to_string(),
+        bus_id: "reverb_aux".to_string(),
+        gain: 0.4,
+        filter: SnapshotFilterOverride::Clear,
+        sends: reverb_sends,
+    })
+    .unwrap();
+
+    core.append_event_action(EventActionInput {
+        event_id: "start_encounter".to_string(),
+        action_type: "load_bank".to_string(),
+        target: "core".to_string(),
+        ..Default::default()
+    })
+    .unwrap();
+    core.append_event_action(EventActionInput {
+        event_id: "start_encounter".to_string(),
+        action_type: "play".to_string(),
+        target: "footstep".to_string(),
+        delay: Some(25.0),
+        probability: Some(0.85),
+        tags: vec!["combat".to_string(), "foley".to_string()],
+        ..Default::default()
+    })
+    .unwrap();
+    core.append_event_action(EventActionInput {
+        event_id: "start_encounter".to_string(),
+        action_type: "set_mixer_state".to_string(),
+        snapshot_name: Some("combat_focus".to_string()),
+        delay: Some(50.0),
+        ..Default::default()
+    })
+    .unwrap();
+    core.append_event_action(EventActionInput {
+        event_id: "stop_encounter".to_string(),
+        action_type: "cancel_pending".to_string(),
+        target_tags: vec!["foley".to_string()],
+        ..Default::default()
+    })
+    .unwrap();
+    core.append_event_action(EventActionInput {
+        event_id: "stop_encounter".to_string(),
+        action_type: "stop".to_string(),
+        target: "bgm_loop".to_string(),
+        allow_tail: true,
+        fade_out: Some(0.25),
+        ..Default::default()
+    })
+    .unwrap();
+
+    // 4) Plan and export Combined JSON, Split JSON, standalone TS Barrel, and SceneGridRegistry TS Barrel
+    let modes = [
+        (
+            "combined_json",
+            PackagingModeOption::CombinedJson,
+            false,
+            "out_combined",
+        ),
+        (
+            "split_json",
+            PackagingModeOption::SplitJson,
+            false,
+            "out_split",
+        ),
+        (
+            "es_type_script_barrel",
+            PackagingModeOption::EsTypeScriptBarrel,
+            false,
+            "out_ts_standalone",
+        ),
+        (
+            "es_type_script_barrel",
+            PackagingModeOption::EsTypeScriptBarrel,
+            true,
+            "out_ts_registry",
+        ),
+    ];
+
+    for (mode_str, mode_opt, reg_aug, out_dir) in modes {
+        session.call_tool_ok(
+            id(),
+            "update_export_config",
+            json!({
+                "packaging_mode": mode_str,
+                "asset_base_url": "assets",
+                "emit_bank_id": false,
+                "emit_cli_handoff": true,
+                "emit_registry_augmentation": reg_aug,
+                "export_output_dir": out_dir,
+                "ram_quota_mb": 32.0,
+                "global_voice_limit": 24,
+                "seed": 42
+            }),
+        );
+        core.update_export_config(ExportConfigUpdate {
+            packaging_mode: mode_opt,
+            asset_base_url: "assets".to_string(),
+            emit_bank_id: false,
+            emit_cli_handoff: true,
+            emit_registry_augmentation: reg_aug,
+            export_output_dir: Some(out_dir.to_string()),
+            ram_quota_mb: Some(32.0),
+            global_voice_limit: Some(24),
+            seed: Some(42),
+        })
+        .unwrap();
+
+        session.call_tool_ok(
+            id(),
+            "save_project_file",
+            json!({ "path": "project.studio.json" }),
+        );
+        core.save_project_file(ws_core.path.join("project.studio.json"))
+            .unwrap();
+
+        let mcp_studio_bytes = fs::read(ws_mcp.join("project.studio.json")).unwrap();
+        let core_studio_bytes = fs::read(ws_core.path.join("project.studio.json")).unwrap();
+        assert_eq!(
+            mcp_studio_bytes, core_studio_bytes,
+            "saved .studio.json differed for mode '{out_dir}'"
+        );
+
+        let plan = session.call_tool_ok(id(), "plan_wav_package_export", json!({}));
+        assert_eq!(plan["emit_registry_augmentation"], json!(reg_aug));
+        assert!(!plan["planned_files"].as_array().unwrap().is_empty());
+        assert!(
+            !ws_mcp.join(out_dir).exists(),
+            "plan_wav_package_export must not create '{out_dir}'"
+        );
+
+        let exported = session.call_tool_ok(id(), "export_wav_package", json!({}));
+        assert_eq!(exported["emit_registry_augmentation"], json!(reg_aug));
+        core.export_wav_package(ws_core.path.join(out_dir)).unwrap();
+
+        let mcp_files = collect_relative_files(&ws_mcp.join(out_dir));
+        let core_files = collect_relative_files(&ws_core.path.join(out_dir));
+        assert_eq!(
+            mcp_files, core_files,
+            "exported package bytes differed for '{out_dir}'"
+        );
+
+        if mode_opt == PackagingModeOption::EsTypeScriptBarrel {
+            let index_ts = String::from_utf8(mcp_files["index.ts"].clone()).unwrap();
+            if reg_aug {
+                assert!(index_ts.contains("export interface SceneGridRegistry"));
+            } else {
+                assert!(!index_ts.contains("SceneGridRegistry"));
+            }
+        }
+    }
+
+    // 5) Closing stdin terminates cleanly with exit code 0 and empty stderr
+    let (status, stderr) = session.finish();
+    assert_eq!(status.code(), Some(0), "stderr: {stderr}");
+    assert!(
+        stderr.is_empty(),
+        "expected empty stderr on happy path, got: {stderr:?}"
+    );
+}
+
+#[test]
+fn stdio_e2e_cli_error_handling_and_help_version() {
+    let temp = TempDirGuard::new("cli-flags");
+    let missing_dir = temp.path.join("does-not-exist");
+    let regular_file = temp.path.join("not-a-dir.txt");
+    fs::write(&regular_file, "hello").unwrap();
+
+    for args in [
+        vec![
+            "--workspace".to_string(),
+            missing_dir.to_string_lossy().into_owned(),
+        ],
+        vec![
+            "--workspace".to_string(),
+            regular_file.to_string_lossy().into_owned(),
+        ],
+        vec!["--unknown-flag".to_string()],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_studio-mcp"))
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success(),
+            "expected non-zero exit for args {args:?}"
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "expected empty stdout on CLI error for {args:?}, got: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(
+            !output.stderr.is_empty(),
+            "expected non-empty stderr on CLI error for {args:?}"
+        );
+    }
+
+    let help = Command::new(env!("CARGO_BIN_EXE_studio-mcp"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    assert!(help.stderr.is_empty());
+    let help_stdout = String::from_utf8(help.stdout).unwrap();
+    assert!(help_stdout.contains(SERVER_NAME));
+    assert!(help_stdout.contains("--workspace"));
+
+    let version = Command::new(env!("CARGO_BIN_EXE_studio-mcp"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(version.status.success());
+    assert!(version.stderr.is_empty());
+    let version_stdout = String::from_utf8(version.stdout).unwrap();
+    assert_eq!(
+        version_stdout.trim(),
+        format!("{SERVER_NAME} {SERVER_VERSION}")
+    );
+}
