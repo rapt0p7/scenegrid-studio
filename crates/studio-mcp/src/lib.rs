@@ -1,10 +1,10 @@
-//! Boundary crate for Model Context Protocol (MCP) integration.
+//! Boundary crate and stdio JSON-RPC 2.0 server for Model Context Protocol (MCP) integration.
 //!
 //! Provides full M1–M3 `StudioCore` parity via [`McpAdapter`], a strict [`WorkspaceBoundary`],
-//! a deterministic typed tool catalog ([`list_tools`]), and [`McpToolDispatcher`] for JSON tool
-//! invocation. Stdio JSON-RPC server transport remains deferred to M4.2 (`transport_status()`
-//! reports `"Not implemented (adapter boundary only)"`). This crate depends only on `studio-core`,
-//! `serde`, and `serde_json` (never on Slint or `scenegrid-studio`).
+//! a deterministic typed tool catalog ([`list_tools`]), [`McpToolDispatcher`] for JSON tool
+//! invocation, and [`McpStdioServer`] for newline-delimited stdio JSON-RPC 2.0 MCP transport
+//! (`studio-mcp` binary). This crate depends only on `studio-core`, `serde`, and `serde_json`
+//! (never on Slint or `scenegrid-studio`).
 
 use std::path::{Path, PathBuf};
 
@@ -28,12 +28,22 @@ use studio_core::scenegrid::validation::ValidationReport;
 pub mod boundary;
 pub mod dispatcher;
 pub mod error;
+pub mod protocol;
 pub mod schema;
+pub mod server;
 
 pub use boundary::WorkspaceBoundary;
 pub use dispatcher::McpToolDispatcher;
 pub use error::McpToolError;
+pub use protocol::{
+    ERROR_INVALID_PARAMS, ERROR_INVALID_REQUEST, ERROR_METHOD_NOT_FOUND, ERROR_PARSE,
+    ERROR_SERVER_NOT_INITIALIZED, JSONRPC_VERSION, JsonRpcError, JsonRpcId, JsonRpcMessage,
+    JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, McpCallToolResult, McpTextContent,
+    PROTOCOL_VERSION_2024_11_05, PROTOCOL_VERSION_LATEST, SERVER_NAME, SERVER_VERSION,
+    SUPPORTED_PROTOCOL_VERSIONS, negotiate_protocol_version,
+};
 pub use schema::{McpToolDefinition, list_tools};
+pub use server::McpStdioServer;
 
 /// Adapter boundary through which MCP tool handlers call `StudioCore`.
 pub struct McpAdapter<'a> {
@@ -387,7 +397,7 @@ impl<'a> McpAdapter<'a> {
 
     /// Reports the current MCP transport state.
     pub const fn transport_status() -> &'static str {
-        "Not implemented (adapter boundary only)"
+        "Active (stdio JSON-RPC 2.0 MCP server)"
     }
 }
 
@@ -412,7 +422,7 @@ mod tests {
         assert_eq!(core.application_status().refresh_count, 1);
         assert_eq!(
             McpAdapter::transport_status(),
-            "Not implemented (adapter boundary only)"
+            "Active (stdio JSON-RPC 2.0 MCP server)"
         );
     }
 

@@ -190,7 +190,7 @@ fn full_m1_to_m3_roundtrip_via_call_tool_and_undo_redo() {
     let mut dispatcher = McpToolDispatcher::new(&ws.path).unwrap();
     assert_eq!(
         McpToolDispatcher::transport_status(),
-        "Not implemented (adapter boundary only)"
+        "Active (stdio JSON-RPC 2.0 MCP server)"
     );
 
     let status = dispatcher
