@@ -4,7 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Future MCP integration boundary delegating directly to studio-core"
+description = "MCP adapter, typed tool catalog, and workspace path guard delegating directly to studio-core"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 studio-core = { path = "../studio-core" }

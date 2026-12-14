@@ -51,9 +51,9 @@ Cargo enforces dependency direction at compile time across three workspace crate
    - External Draft-07 JSON Schema and `ConsistencyChecker` verification remain decoupled in `tools/compat-verify/verify.mjs`.
 
 3. **`crates/studio-mcp` (`studio-mcp`)**
-   - Depends **only** on `studio-core`—never on `slint` or `scenegrid-studio`.
-   - Provides `McpAdapter` (`src/lib.rs`) delegating lifecycle, validation, planning, and export operations to `StudioCore`.
-   - Contains no networking, JSON-RPC server, or active MCP transport yet (`McpAdapter::transport_status()` reports `"Not implemented (adapter boundary only)"`).
+   - Depends **only** on `studio-core`, `serde`, and `serde_json`—never on `slint` or `scenegrid-studio`.
+   - Provides full M1–M3 `StudioCore` parity through `McpAdapter` (`src/lib.rs`), a strict `WorkspaceBoundary` (`src/boundary.rs`), a deterministic Draft-07 tool schema catalog (`list_tools()` in `src/schema.rs`), and `McpToolDispatcher::call_tool()` (`src/dispatcher.rs`).
+   - Contains no networking, stdio JSON-RPC server, or active MCP transport yet (`McpAdapter::transport_status()` reports `"Not implemented (adapter boundary only)"`).
 
 4. **`crates/studio-desktop` (`scenegrid-studio` binary)**
    - Thin Slint `1.19` desktop shell (`build.rs`, `slint-project.json`, `ui/main.slint`, `ui/types.slint`, `src/main.rs`, `src/controller.rs`, `src/dialogs.rs`).

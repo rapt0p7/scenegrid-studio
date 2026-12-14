@@ -1,20 +1,41 @@
-//! Boundary crate for future Model Context Protocol (MCP) integration.
+//! Boundary crate for Model Context Protocol (MCP) integration.
 //!
-//! No MCP server, protocol framing, or network transport is implemented in this phase.
-//! This crate depends only on `studio-core` (never on Slint or `scenegrid-studio`) so
-//! future MCP tool handlers invoke the exact same application operations as the desktop UI.
+//! Provides full M1–M3 `StudioCore` parity via [`McpAdapter`], a strict [`WorkspaceBoundary`],
+//! a deterministic typed tool catalog ([`list_tools`]), and [`McpToolDispatcher`] for JSON tool
+//! invocation. Stdio JSON-RPC server transport remains deferred to M4.2 (`transport_status()`
+//! reports `"Not implemented (adapter boundary only)"`). This crate depends only on `studio-core`,
+//! `serde`, and `serde_json` (never on Slint or `scenegrid-studio`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use studio_core::StudioCore;
-use studio_core::operations::{ApplicationStatus, OperationError};
+use studio_core::operations::{
+    ApplicationStatus, BankUpsertInput, BusUpsertInput, DiagnosticView, EventAction,
+    EventActionInput, ExportConfigUpdate, ExportOutcomeView, ExportPlanPreview,
+    HistoryActionOutcome, HistoryStateView, LeafSoundUpsertInput, OperationError,
+    ProjectMetadataUpdate, ProjectSnapshotView, SnapshotBusGainInput, SnapshotBusOverrideInput,
+    WavAssetUpsertInput,
+};
 use studio_core::scenegrid::export::{
     ExportBundle, ValidatedWavAsset, WavAssetPlan, WavPackageExportPlan, WavPackageExportResult,
 };
-use studio_core::scenegrid::model::{ExportPackagingMode, StudioProject};
+use studio_core::scenegrid::model::{
+    BankConfig, BusConfig, EventConfig, ExportPackagingMode, ExportSettings, SnapshotConfig,
+    SoundConfig, StudioProject, WavAssetSpec,
+};
 use studio_core::scenegrid::validation::ValidationReport;
 
-/// Adapter boundary through which future MCP tool handlers will call `StudioCore`.
+pub mod boundary;
+pub mod dispatcher;
+pub mod error;
+pub mod schema;
+
+pub use boundary::WorkspaceBoundary;
+pub use dispatcher::McpToolDispatcher;
+pub use error::McpToolError;
+pub use schema::{McpToolDefinition, list_tools};
+
+/// Adapter boundary through which MCP tool handlers call `StudioCore`.
 pub struct McpAdapter<'a> {
     core: &'a mut StudioCore,
 }
@@ -30,7 +51,7 @@ impl<'a> McpAdapter<'a> {
         self.core.application_status()
     }
 
-    /// Invokes `StudioCore::refresh_status` on behalf of a future MCP tool call.
+    /// Invokes `StudioCore::refresh_status` on behalf of an MCP tool call.
     pub fn refresh_status(&mut self) -> ApplicationStatus {
         self.core.refresh_status()
     }
@@ -45,9 +66,237 @@ impl<'a> McpAdapter<'a> {
         self.core.open_project_from_str(json)
     }
 
+    /// Reads and opens a Studio project JSON file from disk via `StudioCore`.
+    pub fn open_project_file(
+        &mut self,
+        path: impl AsRef<Path>,
+    ) -> Result<&StudioProject, OperationError> {
+        self.core.open_project_file(path)
+    }
+
     /// Saves the active Studio project JSON via `StudioCore`.
     pub fn save_project_to_string(&self) -> Result<String, OperationError> {
         self.core.save_project_to_string()
+    }
+
+    /// Writes the active Studio project JSON file to disk via `StudioCore`.
+    pub fn save_project_file(&mut self, path: impl AsRef<Path>) -> Result<(), OperationError> {
+        self.core.save_project_file(path)
+    }
+
+    /// Saves the active project to its associated `.studio.json` file path via `StudioCore`.
+    pub fn save_active_project(&mut self) -> Result<PathBuf, OperationError> {
+        self.core.save_active_project()
+    }
+
+    /// Closes the currently open project via `StudioCore`.
+    pub fn close_project(&mut self) {
+        self.core.close_project();
+    }
+
+    /// Returns a read-only view of the currently open project, if any.
+    pub fn project(&self) -> Option<&StudioProject> {
+        self.core.project()
+    }
+
+    /// Returns the base directory used to resolve relative WAV asset source paths, if any.
+    pub fn project_dir(&self) -> Option<&Path> {
+        self.core.project_dir()
+    }
+
+    /// Overrides the base directory used to resolve relative WAV asset source paths.
+    pub fn set_project_dir(&mut self, dir: impl Into<PathBuf>) {
+        self.core.set_project_dir(dir);
+    }
+
+    /// Returns the currently loaded or saved `.studio.json` file path, if any.
+    pub fn project_file_path(&self) -> Option<&Path> {
+        self.core.project_file_path()
+    }
+
+    /// Returns a complete UI/MCP-neutral snapshot of the active project via `StudioCore`.
+    pub fn project_snapshot_view(&self) -> Result<ProjectSnapshotView, OperationError> {
+        self.core.project_snapshot_view()
+    }
+
+    /// Updates Studio project metadata via `StudioCore`.
+    pub fn update_project_metadata(
+        &mut self,
+        update: ProjectMetadataUpdate,
+    ) -> Result<(), OperationError> {
+        self.core.update_project_metadata(update)
+    }
+
+    /// Returns the active project's bounded undo/redo history state via `StudioCore`.
+    pub fn history_state(&self) -> HistoryStateView {
+        self.core.history_state()
+    }
+
+    /// Returns the configured maximum undo history depth via `StudioCore`.
+    pub const fn max_history_depth(&self) -> usize {
+        self.core.max_history_depth()
+    }
+
+    /// Undoes the most recent project mutation via `StudioCore`.
+    pub fn undo(&mut self) -> Result<HistoryActionOutcome, OperationError> {
+        self.core.undo()
+    }
+
+    /// Redoes the most recently undone project mutation via `StudioCore`.
+    pub fn redo(&mut self) -> Result<HistoryActionOutcome, OperationError> {
+        self.core.redo()
+    }
+
+    /// Creates or updates a bus via `StudioCore`.
+    pub fn upsert_bus_from_input(&mut self, input: BusUpsertInput) -> Result<(), OperationError> {
+        self.core.upsert_bus_from_input(input)
+    }
+
+    /// Removes an existing bus via `StudioCore`.
+    pub fn remove_bus(&mut self, id: &str) -> Result<BusConfig, OperationError> {
+        self.core.remove_bus(id)
+    }
+
+    /// Removes one send edge from an existing bus via `StudioCore`.
+    pub fn remove_bus_send(
+        &mut self,
+        bus_id: &str,
+        target_bus: &str,
+    ) -> Result<(), OperationError> {
+        self.core.remove_bus_send(bus_id, target_bus)
+    }
+
+    /// Creates or updates a leaf sound, optional WAV asset, and bank membership via `StudioCore`.
+    pub fn upsert_leaf_sound_from_input(
+        &mut self,
+        input: LeafSoundUpsertInput,
+    ) -> Result<(), OperationError> {
+        self.core.upsert_leaf_sound_from_input(input)
+    }
+
+    /// Removes an existing sound via `StudioCore`.
+    pub fn remove_sound(&mut self, id: &str) -> Result<SoundConfig, OperationError> {
+        self.core.remove_sound(id)
+    }
+
+    /// Registers or updates an authored WAV source asset reference via `StudioCore`.
+    pub fn upsert_wav_asset_from_input(
+        &mut self,
+        input: WavAssetUpsertInput,
+    ) -> Result<(), OperationError> {
+        self.core.upsert_wav_asset_from_input(input)
+    }
+
+    /// Removes an existing WAV asset reference via `StudioCore`.
+    pub fn remove_wav_asset(&mut self, stem: &str) -> Result<WavAssetSpec, OperationError> {
+        self.core.remove_wav_asset(stem)
+    }
+
+    /// Creates or updates a named bank via `StudioCore`.
+    pub fn upsert_bank_from_input(&mut self, input: BankUpsertInput) -> Result<(), OperationError> {
+        self.core.upsert_bank_from_input(input)
+    }
+
+    /// Removes an existing bank via `StudioCore`.
+    pub fn remove_bank(&mut self, id: &str) -> Result<BankConfig, OperationError> {
+        self.core.remove_bank(id)
+    }
+
+    /// Assigns an existing sound ID to an existing bank via `StudioCore`.
+    pub fn assign_sound_to_bank(
+        &mut self,
+        bank_id: &str,
+        sound_id: &str,
+    ) -> Result<(), OperationError> {
+        self.core.assign_sound_to_bank(bank_id, sound_id)
+    }
+
+    /// Creates or replaces a full snapshot bus override via `StudioCore`.
+    pub fn upsert_snapshot_bus_override(
+        &mut self,
+        input: SnapshotBusOverrideInput,
+    ) -> Result<(), OperationError> {
+        self.core.upsert_snapshot_bus_override(input)
+    }
+
+    /// Creates or updates a single bus gain inside a snapshot via `StudioCore`.
+    pub fn upsert_snapshot_bus_gain(
+        &mut self,
+        input: SnapshotBusGainInput,
+    ) -> Result<(), OperationError> {
+        self.core.upsert_snapshot_bus_gain(input)
+    }
+
+    /// Removes a single send override entry from an existing snapshot bus override via `StudioCore`.
+    pub fn remove_snapshot_bus_send(
+        &mut self,
+        snapshot_id: &str,
+        bus_id: &str,
+        target_bus: &str,
+    ) -> Result<(), OperationError> {
+        self.core
+            .remove_snapshot_bus_send(snapshot_id, bus_id, target_bus)
+    }
+
+    /// Removes one bus override from an existing snapshot via `StudioCore`.
+    pub fn remove_snapshot_bus_gain(
+        &mut self,
+        snapshot_id: &str,
+        bus_id: &str,
+    ) -> Result<(), OperationError> {
+        self.core.remove_snapshot_bus_gain(snapshot_id, bus_id)
+    }
+
+    /// Removes an existing snapshot via `StudioCore`.
+    pub fn remove_snapshot(&mut self, id: &str) -> Result<SnapshotConfig, OperationError> {
+        self.core.remove_snapshot(id)
+    }
+
+    /// Adds or replaces an event action via `StudioCore`'s single-action helper.
+    pub fn upsert_event_action(&mut self, input: EventActionInput) -> Result<(), OperationError> {
+        self.core.upsert_event_action(input)
+    }
+
+    /// Appends an action to an event via `StudioCore`, returning its zero-based index.
+    pub fn append_event_action(
+        &mut self,
+        input: EventActionInput,
+    ) -> Result<usize, OperationError> {
+        self.core.append_event_action(input)
+    }
+
+    /// Replaces the event action at `action_index` via `StudioCore`.
+    pub fn update_event_action_at(
+        &mut self,
+        action_index: usize,
+        input: EventActionInput,
+    ) -> Result<(), OperationError> {
+        self.core.update_event_action_at(action_index, input)
+    }
+
+    /// Removes the event action at `action_index` via `StudioCore`.
+    pub fn remove_event_action_at(
+        &mut self,
+        event_id: &str,
+        action_index: usize,
+    ) -> Result<EventAction, OperationError> {
+        self.core.remove_event_action_at(event_id, action_index)
+    }
+
+    /// Moves the event action at `action_index` one slot earlier or later via `StudioCore`.
+    pub fn move_event_action(
+        &mut self,
+        event_id: &str,
+        action_index: usize,
+        move_earlier: bool,
+    ) -> Result<Option<usize>, OperationError> {
+        self.core
+            .move_event_action(event_id, action_index, move_earlier)
+    }
+
+    /// Removes an existing event via `StudioCore`.
+    pub fn remove_event(&mut self, id: &str) -> Result<EventConfig, OperationError> {
+        self.core.remove_event(id)
     }
 
     /// Sets the export packaging mode via `StudioCore`.
@@ -58,9 +307,27 @@ impl<'a> McpAdapter<'a> {
         self.core.set_export_packaging_mode(mode)
     }
 
+    /// Replaces the export settings on the active project via `StudioCore`.
+    pub fn set_export_settings(&mut self, settings: ExportSettings) -> Result<(), OperationError> {
+        self.core.set_export_settings(settings)
+    }
+
+    /// Updates export packaging settings, runtime scalars, and destination directory via `StudioCore`.
+    pub fn update_export_config(
+        &mut self,
+        update: ExportConfigUpdate,
+    ) -> Result<(), OperationError> {
+        self.core.update_export_config(update)
+    }
+
     /// Runs Milestone 1 preflight validation via `StudioCore`.
     pub fn preflight_validate(&self) -> Result<ValidationReport, OperationError> {
         self.core.preflight_validate()
+    }
+
+    /// Runs preflight validation and returns structured `DiagnosticView` records via `StudioCore`.
+    pub fn preflight_diagnostics_view(&self) -> Result<Vec<DiagnosticView>, OperationError> {
+        self.core.preflight_diagnostics_view()
     }
 
     /// Plans deterministic WAV assets via `StudioCore`.
@@ -71,6 +338,14 @@ impl<'a> McpAdapter<'a> {
     /// Exports the active project via `StudioCore`.
     pub fn export_project(&self) -> Result<ExportBundle, OperationError> {
         self.core.export_project()
+    }
+
+    /// Validates, exports, and writes generated files (without copying WAVs) via `StudioCore`.
+    pub fn export_project_to_dir(
+        &self,
+        output_dir: impl AsRef<Path>,
+    ) -> Result<ExportBundle, OperationError> {
+        self.core.export_project_to_dir(output_dir)
     }
 
     /// Validates an authored WAV asset on disk via `StudioCore`.
@@ -86,12 +361,28 @@ impl<'a> McpAdapter<'a> {
         self.core.plan_wav_package_export(output_dir)
     }
 
+    /// Builds a dry-run WAV package export preview via `StudioCore`.
+    pub fn plan_wav_package_preview(
+        &self,
+        output_dir: impl AsRef<Path>,
+    ) -> Result<ExportPlanPreview, OperationError> {
+        self.core.plan_wav_package_preview(output_dir)
+    }
+
     /// Executes an atomic WAV package export via `StudioCore`.
     pub fn export_wav_package(
         &self,
         output_dir: impl AsRef<Path>,
     ) -> Result<WavPackageExportResult, OperationError> {
         self.core.export_wav_package(output_dir)
+    }
+
+    /// Executes preflight validation and transactional WAV package export via `StudioCore`.
+    pub fn export_wav_package_view(
+        &self,
+        output_dir: impl AsRef<Path>,
+    ) -> Result<ExportOutcomeView, OperationError> {
+        self.core.export_wav_package_view(output_dir)
     }
 
     /// Reports the current MCP transport state.

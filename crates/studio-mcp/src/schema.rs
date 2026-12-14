@@ -1,0 +1,862 @@
+//! Deterministic MCP tool catalog and Draft-07 / MCP-compatible JSON Schemas.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+/// Metadata and JSON Schema describing a single callable MCP tool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub input_schema: Value,
+}
+
+/// Returns the deterministic catalog of all M1–M3 MCP tools exposed by `studio-mcp`.
+pub fn list_tools() -> Vec<McpToolDefinition> {
+    vec![
+        // Lifecycle & Status (8)
+        tool(
+            "get_application_status",
+            "Returns application identity, Studio/Console boundary info, refresh counter, and MCP transport status.",
+            object_schema(
+                [(
+                    "refresh",
+                    json!({
+                        "type": "boolean",
+                        "default": false,
+                        "description": "When true, increments the status refresh counter before returning."
+                    }),
+                )],
+                &[],
+            ),
+        ),
+        tool(
+            "create_project",
+            "Creates a new active empty Studio project in memory and scopes relative asset paths to the workspace root.",
+            object_schema(
+                [(
+                    "project_name",
+                    string_schema("Human-readable project name stored in .studio.json metadata."),
+                )],
+                &["project_name"],
+            ),
+        ),
+        tool(
+            "open_project_file",
+            "Opens an existing .studio.json project file inside the workspace boundary and sets it active.",
+            object_schema(
+                [(
+                    "path",
+                    string_schema(
+                        "Workspace-relative or in-workspace path to the .studio.json file.",
+                    ),
+                )],
+                &["path"],
+            ),
+        ),
+        tool(
+            "save_project_file",
+            "Saves the active Studio project (including Studio-only metadata) to a .studio.json path inside the workspace boundary.",
+            object_schema(
+                [(
+                    "path",
+                    string_schema(
+                        "Workspace-relative or in-workspace target .studio.json file path.",
+                    ),
+                )],
+                &["path"],
+            ),
+        ),
+        tool(
+            "save_active_project",
+            "Saves the active Studio project back to its currently associated .studio.json file path inside the workspace boundary.",
+            empty_object_schema(),
+        ),
+        tool(
+            "close_project",
+            "Closes the currently active Studio project and clears its in-memory undo/redo history.",
+            empty_object_schema(),
+        ),
+        tool(
+            "get_project_snapshot",
+            "Returns the full read-only snapshot of the active project (summary, buses, sounds, banks, snapshots, events, assets, diagnostics).",
+            empty_object_schema(),
+        ),
+        tool(
+            "update_project_metadata",
+            "Updates Studio-only project metadata and workspace paths on the active project.",
+            object_schema(
+                [
+                    (
+                        "project_name",
+                        string_schema("Updated non-empty project name."),
+                    ),
+                    (
+                        "target_console_version",
+                        string_schema("Target @scene-grid/engine version string (e.g. '0.3.0')."),
+                    ),
+                    (
+                        "target_console_commit",
+                        nullable_string_schema("Optional pinned SceneGrid Console commit SHA."),
+                    ),
+                    (
+                        "source_wav_dir",
+                        nullable_string_schema(
+                            "Optional in-workspace directory used as default source WAV folder.",
+                        ),
+                    ),
+                    (
+                        "export_output_dir",
+                        nullable_string_schema(
+                            "Optional in-workspace default directory for WAV package exports.",
+                        ),
+                    ),
+                ],
+                &["project_name", "target_console_version"],
+            ),
+        ),
+        // History (M3.7a) (3)
+        tool(
+            "get_history_state",
+            "Returns the active project's bounded undo/redo stack summary, labels, revision, and dirty flag.",
+            empty_object_schema(),
+        ),
+        tool(
+            "undo",
+            "Undoes the most recent project mutation and returns the undone label plus updated history state.",
+            empty_object_schema(),
+        ),
+        tool(
+            "redo",
+            "Redoes the most recently undone project mutation and returns the redone label plus updated history state.",
+            empty_object_schema(),
+        ),
+        // Buses (M1 + M3.1) (3)
+        tool(
+            "upsert_bus",
+            "Creates or updates a mixer bus with explicit numeric gain, optional send edge, optional biquad/reverb filter, and optional sidechain receiver.",
+            object_schema(
+                [
+                    ("id", string_schema("Canonical BusId.")),
+                    ("gain", number_schema("Linear bus gain (>= 0).")),
+                    (
+                        "send_target",
+                        nullable_string_schema(
+                            "Optional destination BusId to add or update in sends.",
+                        ),
+                    ),
+                    (
+                        "send_gain",
+                        nullable_number_schema(
+                            "Send level for send_target (defaults to 1.0 when send_target is provided).",
+                        ),
+                    ),
+                    ("filter", nullable_bus_filter_schema()),
+                    (
+                        "sidechain",
+                        json!({
+                            "oneOf": [
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "enabled": { "type": "boolean" }
+                                    },
+                                    "required": ["enabled"],
+                                    "additionalProperties": false
+                                },
+                                { "type": "null" }
+                            ],
+                            "description": "Optional bus sidechain receiver toggle."
+                        }),
+                    ),
+                ],
+                &["id", "gain"],
+            ),
+        ),
+        tool(
+            "remove_bus",
+            "Removes an existing bus by BusId from the active project.",
+            object_schema(
+                [("id", string_schema("Existing BusId to remove."))],
+                &["id"],
+            ),
+        ),
+        tool(
+            "remove_bus_send",
+            "Removes a single send edge from an existing bus without removing the bus itself.",
+            object_schema(
+                [
+                    ("bus_id", string_schema("Source BusId.")),
+                    (
+                        "target_bus",
+                        string_schema("Target BusId to remove from sends."),
+                    ),
+                ],
+                &["bus_id", "target_bus"],
+            ),
+        ),
+        // Sounds & WAV Assets (M1 + M3.4a) (4)
+        tool(
+            "upsert_leaf_sound",
+            "Creates or updates a leaf sound, optional source WAV asset, single-bank membership, and M3.4a ducking/tail/spatial/hasPanner properties.",
+            object_schema(
+                [
+                    ("id", string_schema("Canonical SoundId.")),
+                    ("bus_id", string_schema("Existing target BusId.")),
+                    (
+                        "asset_stem",
+                        nullable_string_schema(
+                            "Single-dot WAV stem (defaults to sound id when omitted).",
+                        ),
+                    ),
+                    (
+                        "source_path",
+                        nullable_string_schema(
+                            "Optional in-workspace path to the source .wav file.",
+                        ),
+                    ),
+                    (
+                        "bank_id",
+                        nullable_string_schema("Optional BankId for single-bank assignment."),
+                    ),
+                    (
+                        "manifest_priority_high",
+                        bool_default_false(
+                            "When true, sets manifest priority to 'high' instead of 'low'.",
+                        ),
+                    ),
+                    (
+                        "is_loop",
+                        bool_default_false("Sets sound.isLoop when true."),
+                    ),
+                    (
+                        "pitch_var",
+                        nullable_number_schema("Optional playback pitch randomization range."),
+                    ),
+                    (
+                        "volume_var",
+                        nullable_number_schema("Optional playback volume randomization range."),
+                    ),
+                    (
+                        "random_offset",
+                        nullable_number_schema("Optional random start offset in seconds."),
+                    ),
+                    (
+                        "voice_priority",
+                        nullable_number_schema("Optional voice stealing priority."),
+                    ),
+                    (
+                        "voice_virtualization",
+                        json!({
+                            "enum": ["kill", "virtualize", null],
+                            "description": "Optional voice virtualization strategy ('kill' or 'virtualize')."
+                        }),
+                    ),
+                    (
+                        "chunk_is_looping",
+                        bool_default_false("Sets CLI alias metadata chunk_is_looping when true."),
+                    ),
+                    (
+                        "ducking",
+                        json!({
+                            "oneOf": [
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "target": {
+                                            "oneOf": [
+                                                { "type": "string" },
+                                                { "type": "array", "items": { "type": "string" } },
+                                                { "type": "null" }
+                                            ]
+                                        },
+                                        "intensity": { "type": ["number", "null"] }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                { "type": "null" }
+                            ],
+                            "description": "Optional sidechain ducking trigger targeting one or more buses."
+                        }),
+                    ),
+                    (
+                        "tail",
+                        nullable_string_schema("Optional tail asset/behavior tag."),
+                    ),
+                    (
+                        "spatial",
+                        json!({
+                            "oneOf": [
+                                { "type": "boolean" },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "distance_model": { "enum": ["linear", "inverse", "exponential", null] },
+                                        "panning_model": { "enum": ["HRTF", "equalpower", null] },
+                                        "ref_distance": { "type": ["number", "null"] },
+                                        "max_distance": { "type": ["number", "null"] },
+                                        "rolloff_factor": { "type": ["number", "null"] }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                { "type": "null" }
+                            ],
+                            "description": "Optional 3D spatialization boolean or structured ISpatialConfig."
+                        }),
+                    ),
+                    (
+                        "has_panner",
+                        json!({
+                            "type": ["boolean", "null"],
+                            "description": "Optional stereo panner toggle."
+                        }),
+                    ),
+                ],
+                &["id", "bus_id"],
+            ),
+        ),
+        tool(
+            "remove_sound",
+            "Removes an existing sound by SoundId from the active project.",
+            object_schema(
+                [("id", string_schema("Existing SoundId to remove."))],
+                &["id"],
+            ),
+        ),
+        tool(
+            "upsert_wav_asset",
+            "Registers or updates a WAV asset reference and inspects its PCM header if present on disk.",
+            object_schema(
+                [
+                    (
+                        "stem",
+                        string_schema("Single-dot asset stem (without .wav extension)."),
+                    ),
+                    (
+                        "source_path",
+                        string_schema("In-workspace path to the source .wav file."),
+                    ),
+                ],
+                &["stem", "source_path"],
+            ),
+        ),
+        tool(
+            "remove_wav_asset",
+            "Removes an existing WAV asset reference by stem from the active project.",
+            object_schema(
+                [("stem", string_schema("Existing asset stem to remove."))],
+                &["stem"],
+            ),
+        ),
+        // Banks (3)
+        tool(
+            "upsert_bank",
+            "Creates or updates a named sound bank with an ordered list of SoundIds.",
+            object_schema(
+                [
+                    ("id", string_schema("Canonical BankId.")),
+                    (
+                        "sounds",
+                        json!({
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "default": [],
+                            "description": "Ordered list of SoundIds assigned to this bank."
+                        }),
+                    ),
+                ],
+                &["id"],
+            ),
+        ),
+        tool(
+            "remove_bank",
+            "Removes an existing bank by BankId from the active project.",
+            object_schema(
+                [("id", string_schema("Existing BankId to remove."))],
+                &["id"],
+            ),
+        ),
+        tool(
+            "assign_sound_to_bank",
+            "Assigns an existing SoundId to an existing BankId if not already present.",
+            object_schema(
+                [
+                    ("bank_id", string_schema("Existing BankId.")),
+                    ("sound_id", string_schema("Existing SoundId.")),
+                ],
+                &["bank_id", "sound_id"],
+            ),
+        ),
+        // Snapshots (M1 + M2 + M3.3a) (5)
+        tool(
+            "upsert_snapshot_bus_override",
+            "Creates or replaces a full bus override (gain, tri-state filter, and sends) inside a mixer snapshot.",
+            object_schema(
+                [
+                    ("snapshot_id", string_schema("Canonical SnapshotId.")),
+                    ("bus_id", string_schema("Target BusId.")),
+                    ("gain", number_schema("Override linear bus gain.")),
+                    ("filter", bus_filter_override_schema()),
+                    (
+                        "sends",
+                        json!({
+                            "type": "object",
+                            "additionalProperties": { "type": ["number", "null"] },
+                            "description": "Map of target BusId to override send gain (number) or null to explicitly remove the send."
+                        }),
+                    ),
+                ],
+                &["snapshot_id", "bus_id", "gain"],
+            ),
+        ),
+        tool(
+            "upsert_snapshot_bus_gain",
+            "Creates or updates only a bus gain inside a snapshot while preserving existing filter and sends overrides.",
+            object_schema(
+                [
+                    ("snapshot_id", string_schema("Canonical SnapshotId.")),
+                    ("bus_id", string_schema("Target BusId.")),
+                    ("gain", number_schema("Override linear bus gain.")),
+                ],
+                &["snapshot_id", "bus_id", "gain"],
+            ),
+        ),
+        tool(
+            "remove_snapshot_bus_send",
+            "Removes a single send override entry from an existing snapshot bus override.",
+            object_schema(
+                [
+                    ("snapshot_id", string_schema("Existing SnapshotId.")),
+                    (
+                        "bus_id",
+                        string_schema("Existing BusId inside the snapshot."),
+                    ),
+                    (
+                        "target_bus",
+                        string_schema("Target BusId send override key to remove."),
+                    ),
+                ],
+                &["snapshot_id", "bus_id", "target_bus"],
+            ),
+        ),
+        tool(
+            "remove_snapshot_bus_gain",
+            "Removes an entire bus override entry from an existing snapshot without deleting the snapshot.",
+            object_schema(
+                [
+                    ("snapshot_id", string_schema("Existing SnapshotId.")),
+                    ("bus_id", string_schema("BusId override entry to remove.")),
+                ],
+                &["snapshot_id", "bus_id"],
+            ),
+        ),
+        tool(
+            "remove_snapshot",
+            "Removes an existing snapshot by SnapshotId from the active project.",
+            object_schema(
+                [("id", string_schema("Existing SnapshotId to remove."))],
+                &["id"],
+            ),
+        ),
+        // Events (M1 + M2 + M3.5a) (5)
+        tool(
+            "append_event_action",
+            "Appends an ordered M1+M3 event action to an existing or newly created event and returns its zero-based index.",
+            event_action_schema(false),
+        ),
+        tool(
+            "update_event_action_at",
+            "Replaces the event action at action_index inside an existing event without reordering other actions.",
+            event_action_schema(true),
+        ),
+        tool(
+            "remove_event_action_at",
+            "Removes the event action at action_index from an existing event while preserving remaining action order.",
+            object_schema(
+                [
+                    ("event_id", string_schema("Existing EventId.")),
+                    (
+                        "action_index",
+                        non_negative_int_schema("Zero-based action index to remove."),
+                    ),
+                ],
+                &["event_id", "action_index"],
+            ),
+        ),
+        tool(
+            "move_event_action",
+            "Moves the action at action_index one slot earlier or later inside an existing event.",
+            object_schema(
+                [
+                    ("event_id", string_schema("Existing EventId.")),
+                    (
+                        "action_index",
+                        non_negative_int_schema("Zero-based action index to move."),
+                    ),
+                    (
+                        "move_earlier",
+                        json!({
+                            "type": "boolean",
+                            "description": "True moves the action toward index 0; false moves it toward the end."
+                        }),
+                    ),
+                ],
+                &["event_id", "action_index", "move_earlier"],
+            ),
+        ),
+        tool(
+            "remove_event",
+            "Removes an existing event by EventId from the active project.",
+            object_schema(
+                [("id", string_schema("Existing EventId to remove."))],
+                &["id"],
+            ),
+        ),
+        // Validation & Export (M1 + M2 + M3.6) (4)
+        tool(
+            "preflight_diagnostics",
+            "Runs preflight validation (including source WAV inspection) and returns structured diagnostics plus error/warning counts.",
+            empty_object_schema(),
+        ),
+        tool(
+            "update_export_config",
+            "Updates packaging mode, asset base URL, runtime scalars, CLI hand-off, TypeScript registry augmentation, and default export directory.",
+            object_schema(
+                [
+                    (
+                        "packaging_mode",
+                        json!({
+                            "type": "string",
+                            "enum": ["combined_json", "split_json", "es_type_script_barrel"],
+                            "description": "Target export package layout."
+                        }),
+                    ),
+                    (
+                        "asset_base_url",
+                        string_schema(
+                            "Forward-slash base URL for exported WAV assets (e.g. 'assets').",
+                        ),
+                    ),
+                    (
+                        "emit_bank_id",
+                        bool_default_false(
+                            "Emit redundant 'id' field inside exported bank objects.",
+                        ),
+                    ),
+                    (
+                        "emit_cli_handoff",
+                        bool_default_false("Emit aliases.json CLI hand-off metadata."),
+                    ),
+                    (
+                        "emit_registry_augmentation",
+                        bool_default_false(
+                            "Emit opt-in SceneGridRegistry augmentation in TypeScript barrel index.ts.",
+                        ),
+                    ),
+                    (
+                        "export_output_dir",
+                        nullable_string_schema("Optional default in-workspace export directory."),
+                    ),
+                    (
+                        "ram_quota_mb",
+                        nullable_number_schema(
+                            "Optional decoded float32 PCM RAM quota in MiB (> 0).",
+                        ),
+                    ),
+                    (
+                        "global_voice_limit",
+                        json!({
+                            "type": ["integer", "null"],
+                            "minimum": 1,
+                            "description": "Optional maximum concurrent voice limit (>= 1)."
+                        }),
+                    ),
+                    (
+                        "seed",
+                        json!({
+                            "type": ["integer", "null"],
+                            "minimum": 0,
+                            "description": "Optional deterministic PRNG seed."
+                        }),
+                    ),
+                ],
+                &["packaging_mode", "asset_base_url"],
+            ),
+        ),
+        tool(
+            "plan_wav_package_export",
+            "Validates the active project and returns a dry-run WAV package export plan without writing files.",
+            object_schema(
+                [(
+                    "output_dir",
+                    nullable_string_schema(
+                        "Optional in-workspace export destination directory (falls back to configured export_output_dir).",
+                    ),
+                )],
+                &[],
+            ),
+        ),
+        tool(
+            "export_wav_package",
+            "Validates the active project and atomically exports the SceneGrid package and copied WAV assets inside the workspace boundary.",
+            object_schema(
+                [(
+                    "output_dir",
+                    nullable_string_schema(
+                        "Optional in-workspace export destination directory (falls back to configured export_output_dir).",
+                    ),
+                )],
+                &[],
+            ),
+        ),
+    ]
+}
+
+fn tool(name: &str, description: &str, input_schema: Value) -> McpToolDefinition {
+    McpToolDefinition {
+        name: name.to_string(),
+        description: description.to_string(),
+        input_schema,
+    }
+}
+
+fn empty_object_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+    })
+}
+
+fn object_schema<const N: usize>(properties: [(&str, Value); N], required: &[&str]) -> Value {
+    let mut props = Map::new();
+    for (key, value) in properties {
+        props.insert(key.to_string(), value);
+    }
+    let req: Vec<Value> = required
+        .iter()
+        .map(|name| Value::String((*name).to_string()))
+        .collect();
+    json!({
+        "type": "object",
+        "properties": props,
+        "required": req,
+        "additionalProperties": false
+    })
+}
+
+fn string_schema(description: &str) -> Value {
+    json!({
+        "type": "string",
+        "description": description
+    })
+}
+
+fn nullable_string_schema(description: &str) -> Value {
+    json!({
+        "type": ["string", "null"],
+        "description": description
+    })
+}
+
+fn number_schema(description: &str) -> Value {
+    json!({
+        "type": "number",
+        "description": description
+    })
+}
+
+fn nullable_number_schema(description: &str) -> Value {
+    json!({
+        "type": ["number", "null"],
+        "description": description
+    })
+}
+
+fn bool_default_false(description: &str) -> Value {
+    json!({
+        "type": "boolean",
+        "default": false,
+        "description": description
+    })
+}
+
+fn non_negative_int_schema(description: &str) -> Value {
+    json!({
+        "type": "integer",
+        "minimum": 0,
+        "description": description
+    })
+}
+
+fn biquad_filter_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "type": {
+                "type": "string",
+                "enum": [
+                    "lowpass",
+                    "highpass",
+                    "bandpass",
+                    "lowshelf",
+                    "highshelf",
+                    "peaking",
+                    "notch",
+                    "allpass"
+                ]
+            },
+            "frequency": { "type": "number" },
+            "Q": { "type": ["number", "null"] }
+        },
+        "required": ["type", "frequency"],
+        "additionalProperties": false
+    })
+}
+
+fn reverb_filter_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "type": { "const": "reverb" },
+            "reverbTime": { "type": ["number", "null"] },
+            "reverbDecay": { "type": ["number", "null"] }
+        },
+        "required": ["type"],
+        "additionalProperties": false
+    })
+}
+
+fn nullable_bus_filter_schema() -> Value {
+    json!({
+        "oneOf": [
+            biquad_filter_schema(),
+            reverb_filter_schema(),
+            { "type": "null" }
+        ],
+        "description": "Optional bus biquad or reverb filter."
+    })
+}
+
+fn bus_filter_override_schema() -> Value {
+    json!({
+        "oneOf": [
+            biquad_filter_schema(),
+            reverb_filter_schema(),
+            { "type": "null" }
+        ],
+        "description": "Omit to inherit base bus filter, pass null to explicitly clear/bypass, or supply a filter object to override."
+    })
+}
+
+fn event_action_schema(include_action_index: bool) -> Value {
+    let mut props = Map::new();
+    props.insert("event_id".to_string(), string_schema("Canonical EventId."));
+    if include_action_index {
+        props.insert(
+            "action_index".to_string(),
+            non_negative_int_schema("Zero-based index of the existing event action to replace."),
+        );
+    }
+    props.insert(
+        "action_type".to_string(),
+        json!({
+            "type": "string",
+            "enum": [
+                "play",
+                "stop",
+                "pause",
+                "resume",
+                "set_mixer_state",
+                "add_mixer_modifier",
+                "remove_mixer_modifier",
+                "trigger_event",
+                "load_bank",
+                "unload_bank",
+                "cancel_pending"
+            ],
+            "description": "M1/M3 SceneGrid event action type."
+        }),
+    );
+    props.insert(
+        "target".to_string(),
+        json!({
+            "type": "string",
+            "default": "",
+            "description": "Target SoundId, EventId, or BankId depending on action_type."
+        }),
+    );
+    props.insert(
+        "allow_tail".to_string(),
+        bool_default_false("For 'stop' actions: allow sound tail to ring out."),
+    );
+    props.insert(
+        "fade_out".to_string(),
+        nullable_number_schema("For 'stop' actions: optional fade-out duration in seconds (>= 0)."),
+    );
+    props.insert(
+        "snapshot_name".to_string(),
+        nullable_string_schema("Target SnapshotId for 'set_mixer_state' or 'add_mixer_modifier'."),
+    );
+    props.insert(
+        "modifier_id".to_string(),
+        nullable_string_schema(
+            "Dynamic modifier layer ID for 'add_mixer_modifier' or 'remove_mixer_modifier'.",
+        ),
+    );
+    props.insert(
+        "priority".to_string(),
+        nullable_number_schema("Optional modifier stack priority for 'add_mixer_modifier'."),
+    );
+    props.insert(
+        "target_tags".to_string(),
+        json!({
+            "type": "array",
+            "items": { "type": "string" },
+            "default": [],
+            "description": "Target action tags for 'cancel_pending'."
+        }),
+    );
+    props.insert(
+        "stop_active_voices".to_string(),
+        json!({
+            "type": ["boolean", "null"],
+            "description": "Optional active-voice stop flag for 'cancel_pending'."
+        }),
+    );
+    props.insert(
+        "delay".to_string(),
+        nullable_number_schema("Optional action delay in milliseconds (>= 0)."),
+    );
+    props.insert(
+        "probability".to_string(),
+        nullable_number_schema("Optional trigger probability in 0.0..=1.0."),
+    );
+    props.insert(
+        "tags".to_string(),
+        json!({
+            "type": "array",
+            "items": { "type": "string" },
+            "default": [],
+            "description": "Optional action tags matched by 'cancel_pending'."
+        }),
+    );
+
+    let required: Vec<Value> = if include_action_index {
+        vec![
+            json!("event_id"),
+            json!("action_index"),
+            json!("action_type"),
+        ]
+    } else {
+        vec![json!("event_id"), json!("action_type")]
+    };
+
+    json!({
+        "type": "object",
+        "properties": props,
+        "required": required,
+        "additionalProperties": false
+    })
+}
