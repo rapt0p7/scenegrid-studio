@@ -132,7 +132,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
             "Redoes the most recently undone project mutation and returns the redone label plus updated history state.",
             empty_object_schema(),
         ),
-        // Buses (M1 + M3.1) (3)
+        // Buses (M1 + M3.1 + M5.1) (4)
         tool(
             "upsert_bus",
             "Creates or updates a mixer bus with explicit numeric gain, optional send edge, optional biquad/reverb filter, and optional sidechain receiver.",
@@ -175,6 +175,11 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
             ),
         ),
         tool(
+            "rename_bus",
+            "Atomically renames an existing bus and updates every bus send, sound, ducking, and snapshot reference.",
+            rename_entity_schema("bus", "BusId"),
+        ),
+        tool(
             "remove_bus",
             "Removes an existing bus by BusId from the active project.",
             object_schema(
@@ -196,7 +201,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
                 &["bus_id", "target_bus"],
             ),
         ),
-        // Sounds & WAV Assets (M1 + M3.4a) (4)
+        // Sounds & WAV Assets (M1 + M3.4a + M5.1) (5)
         tool(
             "upsert_leaf_sound",
             "Creates or updates a leaf sound, optional source WAV asset, single-bank membership, and M3.4a ducking/tail/spatial/hasPanner properties.",
@@ -317,6 +322,11 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
             ),
         ),
         tool(
+            "rename_sound",
+            "Atomically renames an existing sound and updates every tail, bank membership, and event action reference.",
+            rename_entity_schema("sound", "SoundId"),
+        ),
+        tool(
             "remove_sound",
             "Removes an existing sound by SoundId from the active project.",
             object_schema(
@@ -349,7 +359,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
                 &["stem"],
             ),
         ),
-        // Banks (3)
+        // Banks (M1 + M5.1) (4)
         tool(
             "upsert_bank",
             "Creates or updates a named sound bank with an ordered list of SoundIds.",
@@ -370,6 +380,11 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
             ),
         ),
         tool(
+            "rename_bank",
+            "Atomically renames an existing bank and updates optional bank id plus load_bank/unload_bank event actions.",
+            rename_entity_schema("bank", "BankId"),
+        ),
+        tool(
             "remove_bank",
             "Removes an existing bank by BankId from the active project.",
             object_schema(
@@ -388,7 +403,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
                 &["bank_id", "sound_id"],
             ),
         ),
-        // Snapshots (M1 + M2 + M3.3a) (5)
+        // Snapshots (M1 + M2 + M3.3a + M5.1) (6)
         tool(
             "upsert_snapshot_bus_override",
             "Creates or replaces a full bus override (gain, tri-state filter, and sends) inside a mixer snapshot.",
@@ -452,6 +467,11 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
             ),
         ),
         tool(
+            "rename_snapshot",
+            "Atomically renames an existing snapshot and updates set_mixer_state and add_mixer_modifier event actions.",
+            rename_entity_schema("snapshot", "SnapshotId"),
+        ),
+        tool(
             "remove_snapshot",
             "Removes an existing snapshot by SnapshotId from the active project.",
             object_schema(
@@ -459,7 +479,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
                 &["id"],
             ),
         ),
-        // Events (M1 + M2 + M3.5a) (5)
+        // Events (M1 + M2 + M3.5a + M5.1) (6)
         tool(
             "append_event_action",
             "Appends an ordered M1+M3 event action to an existing or newly created event and returns its zero-based index.",
@@ -504,6 +524,11 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
                 ],
                 &["event_id", "action_index", "move_earlier"],
             ),
+        ),
+        tool(
+            "rename_event",
+            "Atomically renames an existing event and updates all trigger_event action references across events.",
+            rename_entity_schema("event", "EventId"),
         ),
         tool(
             "remove_event",
@@ -652,6 +677,24 @@ fn string_schema(description: &str) -> Value {
         "type": "string",
         "description": description
     })
+}
+
+fn rename_entity_schema(entity_label: &str, id_label: &str) -> Value {
+    object_schema(
+        [
+            (
+                "old_id",
+                string_schema(&format!(
+                    "Existing {id_label} of the {entity_label} to rename."
+                )),
+            ),
+            (
+                "new_id",
+                string_schema(&format!("New non-empty {id_label} for the {entity_label}.")),
+            ),
+        ],
+        &["old_id", "new_id"],
+    )
 }
 
 fn nullable_string_schema(description: &str) -> Value {

@@ -395,6 +395,17 @@ pub struct HistoryActionOutcome {
     pub history: HistoryStateView,
 }
 
+/// Refactoring summary returned after an atomic entity rename in `StudioCore`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameEntityOutcome {
+    pub entity_type: EntityType,
+    pub old_id: String,
+    pub new_id: String,
+    pub changed: bool,
+    pub updated_references: usize,
+    pub updated_locations: Vec<String>,
+}
+
 /// Read-only view of the active project's bounded undo/redo history state.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryStateView {

@@ -13,8 +13,8 @@ use studio_core::operations::{
     ApplicationStatus, BankUpsertInput, BusUpsertInput, DiagnosticView, EventAction,
     EventActionInput, ExportConfigUpdate, ExportOutcomeView, ExportPlanPreview,
     HistoryActionOutcome, HistoryStateView, LeafSoundUpsertInput, OperationError,
-    ProjectMetadataUpdate, ProjectSnapshotView, SnapshotBusGainInput, SnapshotBusOverrideInput,
-    WavAssetUpsertInput,
+    ProjectMetadataUpdate, ProjectSnapshotView, RenameEntityOutcome, SnapshotBusGainInput,
+    SnapshotBusOverrideInput, WavAssetUpsertInput,
 };
 use studio_core::scenegrid::export::{
     ExportBundle, ValidatedWavAsset, WavAssetPlan, WavPackageExportPlan, WavPackageExportResult,
@@ -167,6 +167,15 @@ impl<'a> McpAdapter<'a> {
         self.core.remove_bus(id)
     }
 
+    /// Atomically renames a bus and updates all cross-references via `StudioCore`.
+    pub fn rename_bus(
+        &mut self,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<RenameEntityOutcome, OperationError> {
+        self.core.rename_bus(old_id, new_id)
+    }
+
     /// Removes one send edge from an existing bus via `StudioCore`.
     pub fn remove_bus_send(
         &mut self,
@@ -187,6 +196,15 @@ impl<'a> McpAdapter<'a> {
     /// Removes an existing sound via `StudioCore`.
     pub fn remove_sound(&mut self, id: &str) -> Result<SoundConfig, OperationError> {
         self.core.remove_sound(id)
+    }
+
+    /// Atomically renames a sound and updates all cross-references via `StudioCore`.
+    pub fn rename_sound(
+        &mut self,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<RenameEntityOutcome, OperationError> {
+        self.core.rename_sound(old_id, new_id)
     }
 
     /// Registers or updates an authored WAV source asset reference via `StudioCore`.
@@ -210,6 +228,15 @@ impl<'a> McpAdapter<'a> {
     /// Removes an existing bank via `StudioCore`.
     pub fn remove_bank(&mut self, id: &str) -> Result<BankConfig, OperationError> {
         self.core.remove_bank(id)
+    }
+
+    /// Atomically renames a bank and updates all cross-references via `StudioCore`.
+    pub fn rename_bank(
+        &mut self,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<RenameEntityOutcome, OperationError> {
+        self.core.rename_bank(old_id, new_id)
     }
 
     /// Assigns an existing sound ID to an existing bank via `StudioCore`.
@@ -262,6 +289,15 @@ impl<'a> McpAdapter<'a> {
         self.core.remove_snapshot(id)
     }
 
+    /// Atomically renames a snapshot and updates all cross-references via `StudioCore`.
+    pub fn rename_snapshot(
+        &mut self,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<RenameEntityOutcome, OperationError> {
+        self.core.rename_snapshot(old_id, new_id)
+    }
+
     /// Adds or replaces an event action via `StudioCore`'s single-action helper.
     pub fn upsert_event_action(&mut self, input: EventActionInput) -> Result<(), OperationError> {
         self.core.upsert_event_action(input)
@@ -307,6 +343,15 @@ impl<'a> McpAdapter<'a> {
     /// Removes an existing event via `StudioCore`.
     pub fn remove_event(&mut self, id: &str) -> Result<EventConfig, OperationError> {
         self.core.remove_event(id)
+    }
+
+    /// Atomically renames an event and updates all cross-references via `StudioCore`.
+    pub fn rename_event(
+        &mut self,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<RenameEntityOutcome, OperationError> {
+        self.core.rename_event(old_id, new_id)
     }
 
     /// Sets the export packaging mode via `StudioCore`.

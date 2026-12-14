@@ -10,10 +10,10 @@ use serde_json::{Map, Value, json};
 use studio_core::StudioCore;
 use studio_core::operations::{
     ApplicationStatus, BankUpsertInput, BusFilterConfig, BusSidechainConfig, BusUpsertInput,
-    EventActionInput, ExportConfigUpdate, LeafSoundUpsertInput, OperationError,
-    PackagingModeOption, ProjectMetadataUpdate, SnapshotBusGainInput, SnapshotBusOverrideInput,
-    SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig, SpatialSetting,
-    WavAssetUpsertInput,
+    EventActionInput, ExportConfigUpdate, HistoryStateView, LeafSoundUpsertInput, OperationError,
+    PackagingModeOption, ProjectMetadataUpdate, RenameEntityOutcome, SnapshotBusGainInput,
+    SnapshotBusOverrideInput, SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig,
+    SpatialSetting, WavAssetUpsertInput,
 };
 use studio_core::scenegrid::CompatibilityStatus;
 
@@ -177,7 +177,7 @@ impl McpToolDispatcher {
                 to_json_value(self.core.redo()?)
             }
 
-            // Buses (M1 + M3.1)
+            // Buses (M1 + M3.1 + M5.1)
             "upsert_bus" => {
                 let args: BusUpsertInputArgs = parse_args(name, arguments)?;
                 let id = args.id.trim().to_string();
@@ -193,6 +193,11 @@ impl McpToolDispatcher {
                     "id": id,
                     "history": self.core.history_state(),
                 }))
+            }
+            "rename_bus" => {
+                let args: RenameEntityArgs = parse_args(name, arguments)?;
+                let outcome = self.core.rename_bus(&args.old_id, &args.new_id)?;
+                Ok(rename_outcome_json(outcome, self.core.history_state()))
             }
             "remove_bus" => {
                 let args: IdArg = parse_args(name, arguments)?;
@@ -252,6 +257,11 @@ impl McpToolDispatcher {
                     "history": self.core.history_state(),
                 }))
             }
+            "rename_sound" => {
+                let args: RenameEntityArgs = parse_args(name, arguments)?;
+                let outcome = self.core.rename_sound(&args.old_id, &args.new_id)?;
+                Ok(rename_outcome_json(outcome, self.core.history_state()))
+            }
             "remove_sound" => {
                 let args: IdArg = parse_args(name, arguments)?;
                 let removed = self.core.remove_sound(&args.id)?;
@@ -301,6 +311,11 @@ impl McpToolDispatcher {
                     "id": id,
                     "history": self.core.history_state(),
                 }))
+            }
+            "rename_bank" => {
+                let args: RenameEntityArgs = parse_args(name, arguments)?;
+                let outcome = self.core.rename_bank(&args.old_id, &args.new_id)?;
+                Ok(rename_outcome_json(outcome, self.core.history_state()))
             }
             "remove_bank" => {
                 let args: IdArg = parse_args(name, arguments)?;
@@ -380,6 +395,11 @@ impl McpToolDispatcher {
                     "history": self.core.history_state(),
                 }))
             }
+            "rename_snapshot" => {
+                let args: RenameEntityArgs = parse_args(name, arguments)?;
+                let outcome = self.core.rename_snapshot(&args.old_id, &args.new_id)?;
+                Ok(rename_outcome_json(outcome, self.core.history_state()))
+            }
             "remove_snapshot" => {
                 let args: IdArg = parse_args(name, arguments)?;
                 let removed = self.core.remove_snapshot(&args.id)?;
@@ -438,6 +458,11 @@ impl McpToolDispatcher {
                     "new_index": new_index,
                     "history": self.core.history_state(),
                 }))
+            }
+            "rename_event" => {
+                let args: RenameEntityArgs = parse_args(name, arguments)?;
+                let outcome = self.core.rename_event(&args.old_id, &args.new_id)?;
+                Ok(rename_outcome_json(outcome, self.core.history_state()))
             }
             "remove_event" => {
                 let args: IdArg = parse_args(name, arguments)?;
@@ -588,6 +613,18 @@ fn to_json_value<T: Serialize>(value: T) -> Result<Value, McpToolError> {
     serde_json::to_value(value).map_err(|err| OperationError::Serialization(err.to_string()).into())
 }
 
+fn rename_outcome_json(outcome: RenameEntityOutcome, history: HistoryStateView) -> Value {
+    json!({
+        "entity_type": outcome.entity_type,
+        "old_id": outcome.old_id,
+        "new_id": outcome.new_id,
+        "changed": outcome.changed,
+        "updated_references": outcome.updated_references,
+        "updated_locations": outcome.updated_locations,
+        "history": history,
+    })
+}
+
 #[derive(Serialize)]
 struct ApplicationStatusView {
     name: &'static str,
@@ -661,6 +698,13 @@ struct PathArg {
 #[serde(deny_unknown_fields)]
 struct IdArg {
     id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameEntityArgs {
+    old_id: String,
+    new_id: String,
 }
 
 #[derive(Deserialize)]

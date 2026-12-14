@@ -284,7 +284,7 @@ fn stdio_e2e_full_m1_to_m3_authoring_undo_redo_and_byte_parity_with_studio_core(
     let tools_list = session.send_request(json!(3), "tools/list", None);
     assert!(tools_list.get("error").is_none());
     let tools = tools_list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 35);
+    assert_eq!(tools.len(), 40);
     for tool in tools {
         let obj = tool.as_object().unwrap();
         assert!(
@@ -958,4 +958,182 @@ fn stdio_e2e_cli_error_handling_and_help_version() {
         version_stdout.trim(),
         format!("{SERVER_NAME} {SERVER_VERSION}")
     );
+}
+
+#[test]
+fn stdio_e2e_safe_rename_all_domains_undo_and_collision_error() {
+    let ws = TempDirGuard::new("stdio-safe-rename");
+    write_pcm_wav(&ws.path.join("audio/step.wav"), 12_000, 1, 48_000);
+    write_pcm_wav(&ws.path.join("audio/step_tail.wav"), 12_000, 1, 48_000);
+
+    let mut session = McpChildSession::spawn(&ws.path);
+    session.send_request(
+        json!(1),
+        "initialize",
+        Some(json!({ "protocolVersion": "2025-03-26" })),
+    );
+    session.send_notification("notifications/initialized", None);
+
+    let mut next_id = 10i64;
+    let mut id = || {
+        let current = next_id;
+        next_id += 1;
+        current
+    };
+
+    session.call_tool_ok(
+        id(),
+        "create_project",
+        json!({ "project_name": "stdio-rename" }),
+    );
+    session.call_tool_ok(
+        id(),
+        "upsert_bus",
+        json!({ "id": "master", "gain": 1.0, "sidechain": { "enabled": true } }),
+    );
+    session.call_tool_ok(
+        id(),
+        "upsert_bus",
+        json!({
+            "id": "sfx",
+            "gain": 0.9,
+            "send_target": "master",
+            "send_gain": 1.0,
+            "sidechain": { "enabled": true }
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "upsert_leaf_sound",
+        json!({
+            "id": "step_tail",
+            "bus_id": "sfx",
+            "source_path": "audio/step_tail.wav",
+            "bank_id": "core"
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "upsert_leaf_sound",
+        json!({
+            "id": "step",
+            "bus_id": "sfx",
+            "source_path": "audio/step.wav",
+            "bank_id": "core",
+            "ducking": { "target": "sfx", "intensity": 0.5 },
+            "tail": "step_tail"
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "upsert_snapshot_bus_override",
+        json!({
+            "snapshot_id": "paused",
+            "bus_id": "sfx",
+            "gain": 0.4,
+            "sends": { "master": 0.6 }
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "append_event_action",
+        json!({
+            "event_id": "play_step",
+            "action_type": "load_bank",
+            "target": "core"
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "append_event_action",
+        json!({
+            "event_id": "play_step",
+            "action_type": "play",
+            "target": "step"
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "append_event_action",
+        json!({
+            "event_id": "play_step",
+            "action_type": "set_mixer_state",
+            "snapshot_name": "paused"
+        }),
+    );
+    session.call_tool_ok(
+        id(),
+        "append_event_action",
+        json!({
+            "event_id": "entry_evt",
+            "action_type": "trigger_event",
+            "target": "play_step"
+        }),
+    );
+
+    let pre_snapshot = session.call_tool_ok(id(), "get_project_snapshot", json!({}));
+
+    let r_bus = session.call_tool_ok(
+        id(),
+        "rename_bus",
+        json!({ "old_id": "sfx", "new_id": "combat_sfx" }),
+    );
+    assert_eq!(r_bus["changed"], json!(true));
+    assert_eq!(r_bus["updated_references"], json!(4));
+
+    let r_sound = session.call_tool_ok(
+        id(),
+        "rename_sound",
+        json!({ "old_id": "step", "new_id": "combat_step" }),
+    );
+    assert_eq!(r_sound["changed"], json!(true));
+    assert_eq!(r_sound["updated_references"], json!(2));
+
+    let r_bank = session.call_tool_ok(
+        id(),
+        "rename_bank",
+        json!({ "old_id": "core", "new_id": "combat_bank" }),
+    );
+    assert_eq!(r_bank["changed"], json!(true));
+    assert_eq!(r_bank["updated_references"], json!(1));
+
+    let r_snap = session.call_tool_ok(
+        id(),
+        "rename_snapshot",
+        json!({ "old_id": "paused", "new_id": "combat_paused" }),
+    );
+    assert_eq!(r_snap["changed"], json!(true));
+    assert_eq!(r_snap["updated_references"], json!(1));
+
+    let r_evt = session.call_tool_ok(
+        id(),
+        "rename_event",
+        json!({ "old_id": "play_step", "new_id": "combat_play_step" }),
+    );
+    assert_eq!(r_evt["changed"], json!(true));
+    assert_eq!(r_evt["updated_references"], json!(1));
+
+    let diag = session.call_tool_ok(id(), "preflight_diagnostics", json!({}));
+    assert_eq!(diag["is_valid"], json!(true));
+    assert_eq!(diag["error_count"], json!(0));
+    assert_eq!(diag["warning_count"], json!(0));
+
+    // Collision returns isError: true with error_kind: "operation_error"
+    let collision_err = session.call_tool_err(
+        id(),
+        "rename_bus",
+        json!({ "old_id": "combat_sfx", "new_id": "master" }),
+    );
+    assert_eq!(collision_err["error_kind"], json!("operation_error"));
+
+    // Undo all 5 renames and verify snapshot matches pre-rename state
+    for _ in 0..5 {
+        session.call_tool_ok(id(), "undo", json!({}));
+    }
+    let restored_snapshot = session.call_tool_ok(id(), "get_project_snapshot", json!({}));
+    assert_eq!(restored_snapshot, pre_snapshot);
+
+    let (status, stderr) = session.finish();
+    assert_eq!(status.code(), Some(0), "stderr: {stderr}");
+    assert!(stderr.is_empty(), "expected empty stderr, got: {stderr:?}");
 }

@@ -107,24 +107,29 @@ fn list_tools_catalog_is_complete_unique_deterministic_and_dispatchable() {
         "undo",
         "redo",
         "upsert_bus",
+        "rename_bus",
         "remove_bus",
         "remove_bus_send",
         "upsert_leaf_sound",
+        "rename_sound",
         "remove_sound",
         "upsert_wav_asset",
         "remove_wav_asset",
         "upsert_bank",
+        "rename_bank",
         "remove_bank",
         "assign_sound_to_bank",
         "upsert_snapshot_bus_override",
         "upsert_snapshot_bus_gain",
         "remove_snapshot_bus_send",
         "remove_snapshot_bus_gain",
+        "rename_snapshot",
         "remove_snapshot",
         "append_event_action",
         "update_event_action_at",
         "remove_event_action_at",
         "move_event_action",
+        "rename_event",
         "remove_event",
         "preflight_diagnostics",
         "update_export_config",
@@ -1164,4 +1169,193 @@ fn error_handling_for_unknown_tools_malformed_args_history_and_missing_project()
         dispatcher.call_tool("redo", json!({})),
         Err(McpToolError::Operation(OperationError::NothingToRedo))
     );
+}
+
+#[test]
+fn safe_rename_tools_refactor_all_domains_support_undo_redo_and_reject_collisions() {
+    let ws = TempDirGuard::new("safe-rename-mcp");
+    write_pcm_wav(&ws.path.join("audio/step.wav"), 12_000, 1, 48_000);
+    write_pcm_wav(&ws.path.join("audio/step_tail.wav"), 12_000, 1, 48_000);
+
+    let mut dispatcher = McpToolDispatcher::new(&ws.path).unwrap();
+    dispatcher
+        .call_tool("create_project", json!({ "project_name": "mcp-rename" }))
+        .unwrap();
+    dispatcher
+        .call_tool(
+            "upsert_bus",
+            json!({ "id": "master", "gain": 1.0, "sidechain": { "enabled": true } }),
+        )
+        .unwrap();
+    dispatcher
+        .call_tool(
+            "upsert_bus",
+            json!({
+                "id": "sfx",
+                "gain": 0.9,
+                "send_target": "master",
+                "send_gain": 1.0,
+                "sidechain": { "enabled": true }
+            }),
+        )
+        .unwrap();
+    dispatcher
+        .call_tool(
+            "upsert_leaf_sound",
+            json!({
+                "id": "step_tail",
+                "bus_id": "sfx",
+                "source_path": "audio/step_tail.wav",
+                "bank_id": "core"
+            }),
+        )
+        .unwrap();
+    dispatcher
+        .call_tool(
+            "upsert_leaf_sound",
+            json!({
+                "id": "step",
+                "bus_id": "sfx",
+                "source_path": "audio/step.wav",
+                "bank_id": "core",
+                "ducking": { "target": ["sfx", "master"], "intensity": 1.0 },
+                "tail": "step_tail"
+            }),
+        )
+        .unwrap();
+    dispatcher
+        .call_tool(
+            "upsert_snapshot_bus_override",
+            json!({
+                "snapshot_id": "paused",
+                "bus_id": "sfx",
+                "gain": 0.35,
+                "sends": { "master": 0.5 }
+            }),
+        )
+        .unwrap();
+    dispatcher
+        .call_tool(
+            "append_event_action",
+            json!({
+                "event_id": "play_step",
+                "action_type": "load_bank",
+                "target": "core"
+            }),
+        )
+        .unwrap();
+    dispatcher
+        .call_tool(
+            "append_event_action",
+            json!({
+                "event_id": "play_step",
+                "action_type": "play",
+                "target": "step"
+            }),
+        )
+        .unwrap();
+    dispatcher
+        .call_tool(
+            "append_event_action",
+            json!({
+                "event_id": "play_step",
+                "action_type": "set_mixer_state",
+                "snapshot_name": "paused"
+            }),
+        )
+        .unwrap();
+    dispatcher
+        .call_tool(
+            "append_event_action",
+            json!({
+                "event_id": "entry_evt",
+                "action_type": "trigger_event",
+                "target": "play_step"
+            }),
+        )
+        .unwrap();
+
+    // 1. Rename all 5 domains via call_tool
+    let r_bus = dispatcher
+        .call_tool("rename_bus", json!({ "old_id": "sfx", "new_id": "fx" }))
+        .unwrap();
+    assert_eq!(r_bus["entity_type"], json!("bus"));
+    assert_eq!(r_bus["changed"], json!(true));
+    assert_eq!(r_bus["updated_references"], json!(4));
+
+    let r_sound = dispatcher
+        .call_tool(
+            "rename_sound",
+            json!({ "old_id": "step", "new_id": "footstep_sfx" }),
+        )
+        .unwrap();
+    assert_eq!(r_sound["entity_type"], json!("sound"));
+    assert_eq!(r_sound["changed"], json!(true));
+    assert_eq!(r_sound["updated_references"], json!(2));
+
+    let r_bank = dispatcher
+        .call_tool(
+            "rename_bank",
+            json!({ "old_id": "core", "new_id": "gameplay" }),
+        )
+        .unwrap();
+    assert_eq!(r_bank["entity_type"], json!("bank"));
+    assert_eq!(r_bank["changed"], json!(true));
+    assert_eq!(r_bank["updated_references"], json!(1));
+
+    let r_snap = dispatcher
+        .call_tool(
+            "rename_snapshot",
+            json!({ "old_id": "paused", "new_id": "pause_mix" }),
+        )
+        .unwrap();
+    assert_eq!(r_snap["entity_type"], json!("snapshot"));
+    assert_eq!(r_snap["changed"], json!(true));
+    assert_eq!(r_snap["updated_references"], json!(1));
+
+    let r_evt = dispatcher
+        .call_tool(
+            "rename_event",
+            json!({ "old_id": "play_step", "new_id": "trigger_step" }),
+        )
+        .unwrap();
+    assert_eq!(r_evt["entity_type"], json!("event"));
+    assert_eq!(r_evt["changed"], json!(true));
+    assert_eq!(r_evt["updated_references"], json!(1));
+
+    let diag = dispatcher
+        .call_tool("preflight_diagnostics", json!({}))
+        .unwrap();
+    assert_eq!(diag["is_valid"], json!(true));
+    assert_eq!(diag["error_count"], json!(0));
+    assert_eq!(diag["warning_count"], json!(0));
+
+    // 2. Undo + no-op preserves redo stack + redo
+    dispatcher.call_tool("undo", json!({})).unwrap();
+    let noop = dispatcher
+        .call_tool("rename_bus", json!({ "old_id": "fx", "new_id": "fx" }))
+        .unwrap();
+    assert_eq!(noop["changed"], json!(false));
+    assert_eq!(noop["history"]["can_redo"], json!(true));
+    dispatcher.call_tool("redo", json!({})).unwrap();
+
+    // 3. Collision returns EntityAlreadyExists
+    assert_matches!(
+        dispatcher.call_tool("rename_bus", json!({ "old_id": "fx", "new_id": "master" })),
+        Err(McpToolError::Operation(
+            OperationError::EntityAlreadyExists { .. }
+        ))
+    );
+
+    // 4. Verify McpAdapter parity for all 5 rename methods
+    let mut adapter = dispatcher.adapter();
+    let adapter_out = adapter
+        .rename_event("trigger_step", "play_step_v2")
+        .unwrap();
+    assert!(adapter_out.changed);
+    assert_eq!(adapter_out.updated_references, 1);
+    let _ = adapter.rename_snapshot("pause_mix", "pause_v2").unwrap();
+    let _ = adapter.rename_bank("gameplay", "gameplay_v2").unwrap();
+    let _ = adapter.rename_sound("footstep_sfx", "step_v2").unwrap();
+    let _ = adapter.rename_bus("fx", "fx_v2").unwrap();
 }

@@ -16,8 +16,8 @@ use operations::{
     DiagnosticView, EventActionInput, EventActionView, EventView, ExportConfigUpdate,
     ExportOutcomeView, ExportPlanPreview, HistoryActionOutcome, HistoryStateView,
     LeafSoundUpsertInput, OperationError, ProjectMetadataUpdate, ProjectSnapshotView,
-    ProjectSummaryView, SnapshotBusGainInput, SnapshotBusOverrideInput, SnapshotBusOverrideView,
-    SnapshotView, SoundView, WavAssetUpsertInput, diagnostics_to_views,
+    ProjectSummaryView, RenameEntityOutcome, SnapshotBusGainInput, SnapshotBusOverrideInput,
+    SnapshotBusOverrideView, SnapshotView, SoundView, WavAssetUpsertInput, diagnostics_to_views,
 };
 use scenegrid::export::{
     self, ExportBundle, ValidatedWavAsset, WavAssetPlan, WavPackageExportPlan,
@@ -361,6 +361,101 @@ impl StudioCore {
         })
     }
 
+    /// Atomically renames a bus and updates every bus send, sound, ducking, and snapshot reference.
+    pub fn rename_bus(
+        &mut self,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<RenameEntityOutcome, OperationError> {
+        let project = self.project_ref()?;
+        let (old_id, new_id) = validate_rename_ids(EntityType::Bus, old_id, new_id)?;
+        if !project.buses.contains_key(old_id) {
+            return Err(OperationError::EntityNotFound {
+                entity_type: EntityType::Bus,
+                id: old_id.to_string(),
+            });
+        }
+        if old_id == new_id {
+            return Ok(noop_rename_outcome(EntityType::Bus, old_id));
+        }
+        if project.buses.contains_key(new_id) {
+            return Err(OperationError::EntityAlreadyExists {
+                entity_type: EntityType::Bus,
+                id: new_id.to_string(),
+            });
+        }
+
+        let label = format!("Rename bus '{old_id}' -> '{new_id}'");
+        self.mutate_project(label, |project| {
+            let bus = project
+                .buses
+                .remove(old_id)
+                .expect("bus existence verified above");
+            project.buses.insert(new_id.to_string(), bus);
+
+            let mut updated_locations = Vec::new();
+
+            for (bus_id, bus) in &mut project.buses {
+                if let Some(send_gain) = bus.sends.remove(old_id) {
+                    bus.sends.insert(new_id.to_string(), send_gain);
+                    updated_locations.push(format!("buses.{bus_id}.sends.{new_id}"));
+                }
+            }
+
+            for (sound_id, sound) in &mut project.sounds {
+                if sound.bus_id == old_id {
+                    sound.bus_id = new_id.to_string();
+                    updated_locations.push(format!("sounds.{sound_id}.bus_id"));
+                }
+                if let Some(ducking) = sound.ducking.as_mut()
+                    && let Some(target) = ducking.target.as_mut()
+                {
+                    match target {
+                        DuckingTarget::Single(bus_ref) => {
+                            if bus_ref == old_id {
+                                *bus_ref = new_id.to_string();
+                                updated_locations.push(format!("sounds.{sound_id}.ducking.target"));
+                            }
+                        }
+                        DuckingTarget::Multiple(bus_refs) => {
+                            for (idx, bus_ref) in bus_refs.iter_mut().enumerate() {
+                                if bus_ref == old_id {
+                                    *bus_ref = new_id.to_string();
+                                    updated_locations
+                                        .push(format!("sounds.{sound_id}.ducking.target[{idx}]"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (snapshot_id, snapshot) in &mut project.snapshots {
+                if let Some(bus_override) = snapshot.buses.remove(old_id) {
+                    snapshot.buses.insert(new_id.to_string(), bus_override);
+                    updated_locations.push(format!("snapshots.{snapshot_id}.buses.{new_id}"));
+                }
+                for (bus_id, bus_override) in &mut snapshot.buses {
+                    if let Some(send_override) = bus_override.sends.remove(old_id) {
+                        bus_override.sends.insert(new_id.to_string(), send_override);
+                        updated_locations.push(format!(
+                            "snapshots.{snapshot_id}.buses.{bus_id}.sends.{new_id}"
+                        ));
+                    }
+                }
+            }
+
+            Ok(RenameEntityOutcome {
+                entity_type: EntityType::Bus,
+                old_id: old_id.to_string(),
+                new_id: new_id.to_string(),
+                changed: true,
+                updated_references: updated_locations.len(),
+                updated_locations,
+            })
+        })
+    }
+
     /// Adds a new sound to the active project (rejects duplicate `SoundId`).
     pub fn add_sound(
         &mut self,
@@ -411,6 +506,112 @@ impl StudioCore {
         })
     }
 
+    /// Atomically renames a sound and updates every tail, bank membership, and event action reference.
+    pub fn rename_sound(
+        &mut self,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<RenameEntityOutcome, OperationError> {
+        let project = self.project_ref()?;
+        let (old_id, new_id) = validate_rename_ids(EntityType::Sound, old_id, new_id)?;
+        if !project.sounds.contains_key(old_id) {
+            return Err(OperationError::EntityNotFound {
+                entity_type: EntityType::Sound,
+                id: old_id.to_string(),
+            });
+        }
+        if old_id == new_id {
+            return Ok(noop_rename_outcome(EntityType::Sound, old_id));
+        }
+        if project.sounds.contains_key(new_id) {
+            return Err(OperationError::EntityAlreadyExists {
+                entity_type: EntityType::Sound,
+                id: new_id.to_string(),
+            });
+        }
+
+        let label = format!("Rename sound '{old_id}' -> '{new_id}'");
+        self.mutate_project(label, |project| {
+            let mut sound = project
+                .sounds
+                .remove(old_id)
+                .expect("sound existence verified above");
+            sound.explicit_stem_mapping = sound.asset_stem != new_id;
+            project.sounds.insert(new_id.to_string(), sound);
+
+            let mut updated_locations = Vec::new();
+
+            for (sound_id, sound) in &mut project.sounds {
+                if sound.tail.as_deref() == Some(old_id) {
+                    sound.tail = Some(new_id.to_string());
+                    updated_locations.push(format!("sounds.{sound_id}.tail"));
+                }
+            }
+
+            for (bank_id, bank) in &mut project.banks {
+                if bank.sounds.iter().any(|s| s == old_id) {
+                    let mut rebuilt = Vec::with_capacity(bank.sounds.len());
+                    let mut saw_new_id = false;
+                    for (idx, entry) in bank.sounds.iter().enumerate() {
+                        if entry == old_id {
+                            updated_locations.push(format!("banks.{bank_id}.sounds[{idx}]"));
+                            if !saw_new_id {
+                                rebuilt.push(new_id.to_string());
+                                saw_new_id = true;
+                            }
+                        } else if entry == new_id {
+                            if !saw_new_id {
+                                rebuilt.push(entry.clone());
+                                saw_new_id = true;
+                            }
+                        } else {
+                            rebuilt.push(entry.clone());
+                        }
+                    }
+                    bank.sounds = rebuilt;
+                }
+            }
+
+            for (event_id, event) in &mut project.events {
+                for (idx, action) in event.actions.iter_mut().enumerate() {
+                    match &mut action.kind {
+                        EventActionKind::Play { target }
+                        | EventActionKind::Stop { target, .. }
+                        | EventActionKind::Pause { target }
+                        | EventActionKind::Resume { target } => {
+                            if target == old_id {
+                                *target = new_id.to_string();
+                                updated_locations
+                                    .push(format!("events.{event_id}.actions[{idx}].target"));
+                            }
+                        }
+                        EventActionKind::SetMixerState { .. }
+                        | EventActionKind::AddMixerModifier { .. }
+                        | EventActionKind::RemoveMixerModifier { .. }
+                        | EventActionKind::TriggerEvent { .. }
+                        | EventActionKind::LoadBank { .. }
+                        | EventActionKind::UnloadBank { .. }
+                        | EventActionKind::CancelPending { .. }
+                        | EventActionKind::SetRtpc { .. }
+                        | EventActionKind::StartLoop { .. }
+                        | EventActionKind::StopLoop { .. }
+                        | EventActionKind::MusicTransition { .. }
+                        | EventActionKind::PlayStinger { .. } => {}
+                    }
+                }
+            }
+
+            Ok(RenameEntityOutcome {
+                entity_type: EntityType::Sound,
+                old_id: old_id.to_string(),
+                new_id: new_id.to_string(),
+                changed: true,
+                updated_references: updated_locations.len(),
+                updated_locations,
+            })
+        })
+    }
+
     /// Adds a new named bank to the active project.
     pub fn add_bank(
         &mut self,
@@ -457,6 +658,83 @@ impl StudioCore {
                     entity_type: EntityType::Bank,
                     id: id.to_string(),
                 })
+        })
+    }
+
+    /// Atomically renames a bank and updates its optional declared `id` plus `load_bank`/`unload_bank` event actions.
+    pub fn rename_bank(
+        &mut self,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<RenameEntityOutcome, OperationError> {
+        let project = self.project_ref()?;
+        let (old_id, new_id) = validate_rename_ids(EntityType::Bank, old_id, new_id)?;
+        if !project.banks.contains_key(old_id) {
+            return Err(OperationError::EntityNotFound {
+                entity_type: EntityType::Bank,
+                id: old_id.to_string(),
+            });
+        }
+        if old_id == new_id {
+            return Ok(noop_rename_outcome(EntityType::Bank, old_id));
+        }
+        if project.banks.contains_key(new_id) {
+            return Err(OperationError::EntityAlreadyExists {
+                entity_type: EntityType::Bank,
+                id: new_id.to_string(),
+            });
+        }
+
+        let label = format!("Rename bank '{old_id}' -> '{new_id}'");
+        self.mutate_project(label, |project| {
+            let mut bank = project
+                .banks
+                .remove(old_id)
+                .expect("bank existence verified above");
+            let mut updated_locations = Vec::new();
+            if bank.id.as_deref() == Some(old_id) {
+                bank.id = Some(new_id.to_string());
+                updated_locations.push(format!("banks.{new_id}.id"));
+            }
+            project.banks.insert(new_id.to_string(), bank);
+
+            for (event_id, event) in &mut project.events {
+                for (idx, action) in event.actions.iter_mut().enumerate() {
+                    match &mut action.kind {
+                        EventActionKind::LoadBank { target }
+                        | EventActionKind::UnloadBank { target } => {
+                            if target == old_id {
+                                *target = new_id.to_string();
+                                updated_locations
+                                    .push(format!("events.{event_id}.actions[{idx}].target"));
+                            }
+                        }
+                        EventActionKind::Play { .. }
+                        | EventActionKind::Stop { .. }
+                        | EventActionKind::Pause { .. }
+                        | EventActionKind::Resume { .. }
+                        | EventActionKind::SetMixerState { .. }
+                        | EventActionKind::AddMixerModifier { .. }
+                        | EventActionKind::RemoveMixerModifier { .. }
+                        | EventActionKind::TriggerEvent { .. }
+                        | EventActionKind::CancelPending { .. }
+                        | EventActionKind::SetRtpc { .. }
+                        | EventActionKind::StartLoop { .. }
+                        | EventActionKind::StopLoop { .. }
+                        | EventActionKind::MusicTransition { .. }
+                        | EventActionKind::PlayStinger { .. } => {}
+                    }
+                }
+            }
+
+            Ok(RenameEntityOutcome {
+                entity_type: EntityType::Bank,
+                old_id: old_id.to_string(),
+                new_id: new_id.to_string(),
+                changed: true,
+                updated_references: updated_locations.len(),
+                updated_locations,
+            })
         })
     }
 
@@ -543,6 +821,79 @@ impl StudioCore {
         })
     }
 
+    /// Atomically renames a snapshot and updates `set_mixer_state` / `add_mixer_modifier` event actions.
+    pub fn rename_snapshot(
+        &mut self,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<RenameEntityOutcome, OperationError> {
+        let project = self.project_ref()?;
+        let (old_id, new_id) = validate_rename_ids(EntityType::Snapshot, old_id, new_id)?;
+        if !project.snapshots.contains_key(old_id) {
+            return Err(OperationError::EntityNotFound {
+                entity_type: EntityType::Snapshot,
+                id: old_id.to_string(),
+            });
+        }
+        if old_id == new_id {
+            return Ok(noop_rename_outcome(EntityType::Snapshot, old_id));
+        }
+        if project.snapshots.contains_key(new_id) {
+            return Err(OperationError::EntityAlreadyExists {
+                entity_type: EntityType::Snapshot,
+                id: new_id.to_string(),
+            });
+        }
+
+        let label = format!("Rename snapshot '{old_id}' -> '{new_id}'");
+        self.mutate_project(label, |project| {
+            let snapshot = project
+                .snapshots
+                .remove(old_id)
+                .expect("snapshot existence verified above");
+            project.snapshots.insert(new_id.to_string(), snapshot);
+
+            let mut updated_locations = Vec::new();
+            for (event_id, event) in &mut project.events {
+                for (idx, action) in event.actions.iter_mut().enumerate() {
+                    match &mut action.kind {
+                        EventActionKind::SetMixerState { snapshot_name }
+                        | EventActionKind::AddMixerModifier { snapshot_name, .. } => {
+                            if snapshot_name == old_id {
+                                *snapshot_name = new_id.to_string();
+                                updated_locations
+                                    .push(format!("events.{event_id}.actions[{idx}].snapshotName"));
+                            }
+                        }
+                        EventActionKind::Play { .. }
+                        | EventActionKind::Stop { .. }
+                        | EventActionKind::Pause { .. }
+                        | EventActionKind::Resume { .. }
+                        | EventActionKind::RemoveMixerModifier { .. }
+                        | EventActionKind::TriggerEvent { .. }
+                        | EventActionKind::LoadBank { .. }
+                        | EventActionKind::UnloadBank { .. }
+                        | EventActionKind::CancelPending { .. }
+                        | EventActionKind::SetRtpc { .. }
+                        | EventActionKind::StartLoop { .. }
+                        | EventActionKind::StopLoop { .. }
+                        | EventActionKind::MusicTransition { .. }
+                        | EventActionKind::PlayStinger { .. } => {}
+                    }
+                }
+            }
+
+            Ok(RenameEntityOutcome {
+                entity_type: EntityType::Snapshot,
+                old_id: old_id.to_string(),
+                new_id: new_id.to_string(),
+                changed: true,
+                updated_references: updated_locations.len(),
+                updated_locations,
+            })
+        })
+    }
+
     /// Adds a new event to the active project.
     pub fn add_event(
         &mut self,
@@ -590,6 +941,79 @@ impl StudioCore {
                     entity_type: EntityType::Event,
                     id: id.to_string(),
                 })
+        })
+    }
+
+    /// Atomically renames an event and updates all `trigger_event` action references across events.
+    pub fn rename_event(
+        &mut self,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<RenameEntityOutcome, OperationError> {
+        let project = self.project_ref()?;
+        let (old_id, new_id) = validate_rename_ids(EntityType::Event, old_id, new_id)?;
+        if !project.events.contains_key(old_id) {
+            return Err(OperationError::EntityNotFound {
+                entity_type: EntityType::Event,
+                id: old_id.to_string(),
+            });
+        }
+        if old_id == new_id {
+            return Ok(noop_rename_outcome(EntityType::Event, old_id));
+        }
+        if project.events.contains_key(new_id) {
+            return Err(OperationError::EntityAlreadyExists {
+                entity_type: EntityType::Event,
+                id: new_id.to_string(),
+            });
+        }
+
+        let label = format!("Rename event '{old_id}' -> '{new_id}'");
+        self.mutate_project(label, |project| {
+            let event = project
+                .events
+                .remove(old_id)
+                .expect("event existence verified above");
+            project.events.insert(new_id.to_string(), event);
+
+            let mut updated_locations = Vec::new();
+            for (event_id, event) in &mut project.events {
+                for (idx, action) in event.actions.iter_mut().enumerate() {
+                    match &mut action.kind {
+                        EventActionKind::TriggerEvent { target } => {
+                            if target == old_id {
+                                *target = new_id.to_string();
+                                updated_locations
+                                    .push(format!("events.{event_id}.actions[{idx}].target"));
+                            }
+                        }
+                        EventActionKind::Play { .. }
+                        | EventActionKind::Stop { .. }
+                        | EventActionKind::Pause { .. }
+                        | EventActionKind::Resume { .. }
+                        | EventActionKind::SetMixerState { .. }
+                        | EventActionKind::AddMixerModifier { .. }
+                        | EventActionKind::RemoveMixerModifier { .. }
+                        | EventActionKind::LoadBank { .. }
+                        | EventActionKind::UnloadBank { .. }
+                        | EventActionKind::CancelPending { .. }
+                        | EventActionKind::SetRtpc { .. }
+                        | EventActionKind::StartLoop { .. }
+                        | EventActionKind::StopLoop { .. }
+                        | EventActionKind::MusicTransition { .. }
+                        | EventActionKind::PlayStinger { .. } => {}
+                    }
+                }
+            }
+
+            Ok(RenameEntityOutcome {
+                entity_type: EntityType::Event,
+                old_id: old_id.to_string(),
+                new_id: new_id.to_string(),
+                changed: true,
+                updated_references: updated_locations.len(),
+                updated_locations,
+            })
         })
     }
 
@@ -2279,6 +2703,39 @@ fn ensure_non_empty_id(entity_type: EntityType, id: &str) -> Result<(), Operatio
         });
     }
     Ok(())
+}
+
+fn validate_rename_ids<'a>(
+    entity_type: EntityType,
+    raw_old_id: &'a str,
+    raw_new_id: &'a str,
+) -> Result<(&'a str, &'a str), OperationError> {
+    let old_id = raw_old_id.trim();
+    if old_id.is_empty() {
+        return Err(OperationError::InvalidIdentifier {
+            entity_type,
+            id: raw_old_id.to_string(),
+        });
+    }
+    let new_id = raw_new_id.trim();
+    if new_id.is_empty() || new_id.chars().any(char::is_control) {
+        return Err(OperationError::InvalidIdentifier {
+            entity_type,
+            id: raw_new_id.to_string(),
+        });
+    }
+    Ok((old_id, new_id))
+}
+
+fn noop_rename_outcome(entity_type: EntityType, id: &str) -> RenameEntityOutcome {
+    RenameEntityOutcome {
+        entity_type,
+        old_id: id.to_string(),
+        new_id: id.to_string(),
+        changed: false,
+        updated_references: 0,
+        updated_locations: Vec::new(),
+    }
 }
 
 fn normalize_user_file_path(path: &Path) -> Result<PathBuf, OperationError> {
