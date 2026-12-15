@@ -2293,6 +2293,13 @@ export component MainWindow inherits Window {
                                                     border: AppState.project-file-path != "" ? Theme.success-border : Theme.warning-border;
                                                 }
 
+                                                BadgePill {
+                                                    label: AppState.mcp-binary-resolved ? "BINARY FOUND" : "BINARY NOT FOUND";
+                                                    fg: AppState.mcp-binary-resolved ? Theme.success : Theme.warning;
+                                                    bg: AppState.mcp-binary-resolved ? Theme.success-subtle : Theme.warning-subtle;
+                                                    border: AppState.mcp-binary-resolved ? Theme.success-border : Theme.warning-border;
+                                                }
+
                                                 Rectangle { horizontal-stretch: 1; }
 
                                                 StudioButton {
@@ -2313,6 +2320,36 @@ export component MainWindow inherits Window {
                                                 color: Theme.text-muted;
                                                 font-size: Theme.font-sm;
                                                 wrap: word-wrap;
+                                            }
+
+                                            if !AppState.mcp-binary-resolved : Rectangle {
+                                                background: Theme.warning-subtle;
+                                                border-color: Theme.warning-border;
+                                                border-width: 1px;
+                                                border-radius: Theme.radius-sm;
+
+                                                HorizontalLayout {
+                                                    padding-left: Theme.space-sm;
+                                                    padding-right: Theme.space-sm;
+                                                    padding-top: Theme.space-xs;
+                                                    padding-bottom: Theme.space-xs;
+                                                    spacing: Theme.space-xs;
+                                                    cross-axis-alignment: center;
+
+                                                    LucideIcon {
+                                                        icon: IconSet.TriangleAlert;
+                                                        size: Theme.icon-xs;
+                                                        stroke: Theme.warning;
+                                                    }
+
+                                                    Text {
+                                                        text: "Sibling studio-mcp binary not found — run 'cargo build -p studio-mcp' or set 'command' to its full path.";
+                                                        color: Theme.warning;
+                                                        font-size: Theme.font-sm;
+                                                        wrap: word-wrap;
+                                                        horizontal-stretch: 1;
+                                                    }
+                                                }
                                             }
 
                                             Rectangle {

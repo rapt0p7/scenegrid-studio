@@ -4866,8 +4866,23 @@ impl DesktopController {
         }
     }
 
+    pub fn mcp_config_state(&self) -> (String, bool) {
+        let current_exe = std::env::current_exe().ok();
+        let (command, resolved) = resolve_mcp_command_from_exe(current_exe.as_deref());
+        (
+            format_mcp_config_snippet(&command, self.project_dir()),
+            resolved,
+        )
+    }
+
+    #[cfg(test)]
     pub fn mcp_config_snippet(&self) -> String {
-        format_mcp_config_snippet(self.project_dir())
+        self.mcp_config_state().0
+    }
+
+    #[cfg(test)]
+    pub fn mcp_binary_resolved(&self) -> bool {
+        self.mcp_config_state().1
     }
 
     pub fn notify_mcp_snippet_copied(&mut self) {
@@ -5527,14 +5542,52 @@ pub fn json_escape_string(raw: &str) -> String {
     out
 }
 
-pub fn format_mcp_config_snippet(project_dir: Option<&Path>) -> String {
+const MCP_FALLBACK_COMMAND: &str = "studio-mcp";
+const MCP_BINARY_NAME: &str = if cfg!(windows) {
+    "studio-mcp.exe"
+} else {
+    "studio-mcp"
+};
+
+fn strip_windows_verbatim_prefix(path: &str) -> String {
+    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = path.strip_prefix(r"\\?\") {
+        stripped.to_string()
+    } else {
+        path.to_string()
+    }
+}
+
+pub fn resolve_mcp_command_from_exe(current_exe: Option<&Path>) -> (String, bool) {
+    if let Some(dir) = current_exe.and_then(Path::parent)
+        && !dir.is_empty()
+    {
+        let candidate = dir.join(MCP_BINARY_NAME);
+        if candidate.is_file() {
+            return (
+                strip_windows_verbatim_prefix(&candidate.to_string_lossy()),
+                true,
+            );
+        }
+    }
+    (MCP_FALLBACK_COMMAND.to_string(), false)
+}
+
+pub fn format_mcp_config_snippet(command: &str, project_dir: Option<&Path>) -> String {
+    let command = if command.trim().is_empty() {
+        MCP_FALLBACK_COMMAND
+    } else {
+        command
+    };
     let workspace = match project_dir {
         Some(dir) if !dir.is_empty() => dir.to_string_lossy().into_owned(),
         _ => "<project-dir>".to_string(),
     };
+    let escaped_command = json_escape_string(command);
     let escaped_workspace = json_escape_string(&workspace);
     format!(
-        "{{\n  \"mcpServers\": {{\n    \"scenegrid-studio\": {{\n      \"command\": \"studio-mcp\",\n      \"args\": [\"--workspace\", \"{escaped_workspace}\"]\n    }}\n  }}\n}}"
+        "{{\n  \"mcpServers\": {{\n    \"scenegrid-studio\": {{\n      \"command\": \"{escaped_command}\",\n      \"args\": [\"--workspace\", \"{escaped_workspace}\"]\n    }}\n  }}\n}}"
     )
 }
 
@@ -14053,9 +14106,8 @@ mod tests {
 
     #[test]
     fn mcp_config_snippet_and_navigation_shortcuts_behave_cleanly() {
-        let unsaved = DesktopController::new();
         assert_eq!(
-            unsaved.mcp_config_snippet(),
+            format_mcp_config_snippet("studio-mcp", None),
             concat!(
                 "{\n",
                 "  \"mcpServers\": {\n",
@@ -14068,10 +14120,39 @@ mod tests {
             )
         );
 
-        let win_snippet =
-            format_mcp_config_snippet(Some(Path::new(r#"C:\Audio\My "Game" Project"#)));
+        let unsaved = DesktopController::new();
+        let (expected_cmd, expected_resolved) =
+            resolve_mcp_command_from_exe(std::env::current_exe().ok().as_deref());
+        let expected_snippet = format_mcp_config_snippet(&expected_cmd, None);
+        assert_eq!(
+            unsaved.mcp_config_state(),
+            (expected_snippet.clone(), expected_resolved)
+        );
+        assert_eq!(unsaved.mcp_config_snippet(), expected_snippet);
+        assert_eq!(unsaved.mcp_binary_resolved(), expected_resolved);
+
+        let win_snippet = format_mcp_config_snippet(
+            r#"C:\Audio Tools\My "Studio"\studio-mcp.exe"#,
+            Some(Path::new(r#"C:\Audio\My "Game" Project"#)),
+        );
         assert_eq!(
             win_snippet,
+            concat!(
+                "{\n",
+                "  \"mcpServers\": {\n",
+                "    \"scenegrid-studio\": {\n",
+                "      \"command\": \"C:\\\\Audio Tools\\\\My \\\"Studio\\\"\\\\studio-mcp.exe\",\n",
+                "      \"args\": [\"--workspace\", \"C:\\\\Audio\\\\My \\\"Game\\\" Project\"]\n",
+                "    }\n",
+                "  }\n",
+                "}"
+            )
+        );
+        assert_eq!(
+            format_mcp_config_snippet(
+                "studio-mcp",
+                Some(Path::new(r#"C:\Audio\My "Game" Project"#))
+            ),
             concat!(
                 "{\n",
                 "  \"mcpServers\": {\n",
@@ -14108,5 +14189,79 @@ mod tests {
         ctrl.toggle_mixer_subview();
         assert_eq!(ctrl.active_tab, TAB_BUSES);
         assert_eq!(ctrl.mixer_subview_mode, MIXER_SUBVIEW_CONSOLE);
+    }
+
+    #[test]
+    fn resolve_mcp_command_from_exe_handles_sibling_binary_fallback_and_verbatim_prefix() {
+        let root = temp_dir("mcp-resolver");
+        let fake_exe = root.join(if cfg!(windows) {
+            "scenegrid-studio.exe"
+        } else {
+            "scenegrid-studio"
+        });
+        let sibling = root.join(MCP_BINARY_NAME);
+
+        // Fallback when current_exe is missing, has no parent, or sibling binary does not exist.
+        assert_eq!(
+            resolve_mcp_command_from_exe(None),
+            ("studio-mcp".to_string(), false)
+        );
+        assert_eq!(
+            resolve_mcp_command_from_exe(Some(Path::new("scenegrid-studio"))),
+            ("studio-mcp".to_string(), false)
+        );
+        assert_eq!(
+            resolve_mcp_command_from_exe(Some(&fake_exe)),
+            ("studio-mcp".to_string(), false)
+        );
+
+        // A directory matching the binary name must not be treated as a binary file.
+        fs::create_dir_all(&sibling).unwrap();
+        assert_eq!(
+            resolve_mcp_command_from_exe(Some(&fake_exe)),
+            ("studio-mcp".to_string(), false)
+        );
+        fs::remove_dir(&sibling).unwrap();
+
+        // When the sibling binary file exists, resolve its full path without Windows verbatim prefix.
+        fs::write(&sibling, b"").unwrap();
+        let (resolved_cmd, resolved) = resolve_mcp_command_from_exe(Some(&fake_exe));
+        assert!(resolved);
+        assert!(!resolved_cmd.starts_with(r"\\?\"));
+        let expected_path = strip_windows_verbatim_prefix(&sibling.to_string_lossy());
+        assert_eq!(resolved_cmd, expected_path);
+
+        let snippet = format_mcp_config_snippet(&resolved_cmd, Some(&root));
+        let expected_escaped_cmd = json_escape_string(&resolved_cmd);
+        let expected_escaped_ws = json_escape_string(&root.to_string_lossy());
+        assert!(snippet.contains(&format!("\"command\": \"{expected_escaped_cmd}\"")));
+        assert!(snippet.contains(&format!(
+            "\"args\": [\"--workspace\", \"{expected_escaped_ws}\"]"
+        )));
+
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\C:\target\debug\studio-mcp.exe"),
+            r"C:\target\debug\studio-mcp.exe"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\studio-mcp.exe"),
+            r"\\server\share\studio-mcp.exe"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix("/usr/local/bin/studio-mcp"),
+            "/usr/local/bin/studio-mcp"
+        );
+
+        #[cfg(windows)]
+        {
+            let canonical_root = fs::canonicalize(&root).unwrap();
+            let verbatim_exe = canonical_root.join("scenegrid-studio.exe");
+            let (win_cmd, win_resolved) = resolve_mcp_command_from_exe(Some(&verbatim_exe));
+            assert!(win_resolved);
+            assert!(!win_cmd.starts_with(r"\\?\"));
+            assert!(win_cmd.ends_with("studio-mcp.exe"));
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

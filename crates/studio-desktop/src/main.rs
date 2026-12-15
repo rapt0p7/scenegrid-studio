@@ -86,7 +86,9 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_target_console_version(ctrl.target_console_version_input.clone().into());
     state.set_target_console_commit(ctrl.target_console_commit_input.clone().into());
     state.set_source_wav_dir(ctrl.source_wav_dir_input.clone().into());
-    state.set_mcp_config_snippet(ctrl.mcp_config_snippet().into());
+    let (mcp_snippet, mcp_binary_resolved) = ctrl.mcp_config_state();
+    state.set_mcp_config_snippet(mcp_snippet.into());
+    state.set_mcp_binary_resolved(mcp_binary_resolved);
 
     state.set_status_banner(ctrl.status_banner.clone().into());
     state.set_status_is_error(ctrl.status_is_error);
