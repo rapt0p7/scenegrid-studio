@@ -1,4 +1,5 @@
-import { Button, LineEdit } from "std-widgets.slint";
+import { ComboBox } from "std-widgets.slint";
+import { Icon, IconSet, LucideIcon } from "icons.slint";
 import { Theme } from "theme.slint";
 
 export component BadgePill inherits Rectangle {
@@ -11,18 +12,445 @@ export component BadgePill inherits Rectangle {
     border-color: root.border;
     border-width: 1px;
     border-radius: Theme.radius-badge;
-    height: 18px;
+    height: Theme.badge-height;
+    preferred-width: pill-layout.preferred-width;
+    min-width: pill-layout.min-width;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
 
-    HorizontalLayout {
+    pill-layout := HorizontalLayout {
         padding-left: 5px;
         padding-right: 5px;
+        cross-axis-alignment: center;
 
         Text {
             text: root.label;
             color: root.fg;
+            font-family: Theme.font-mono;
             font-size: Theme.font-xs;
             font-weight: 700;
+            letter-spacing: 0.4px;
             vertical-alignment: center;
+        }
+    }
+}
+
+export component StudioButton inherits Rectangle {
+    in property <string> label;
+    in property <Icon> icon;
+    in property <string> variant: "default";
+    in property <bool> enabled: true;
+    in property <bool> compact: false;
+    callback clicked();
+
+    private property <bool> is-primary: root.variant == "primary";
+    private property <bool> is-danger: root.variant == "danger";
+    private property <bool> is-ghost: root.variant == "ghost";
+
+    private property <color> bg-color: !root.enabled
+        ? (root.is-primary ? Theme.accent-subtle : (root.is-ghost ? transparent : Theme.bg-panel))
+        : (touch.pressed
+            ? (root.is-primary ? Theme.accent-border : (root.is-danger ? Theme.error-chip : Theme.bg-hover))
+            : (touch.has-hover
+                ? (root.is-primary ? Theme.accent-hover : (root.is-danger ? Theme.error-row : Theme.bg-active))
+                : (root.is-primary ? Theme.accent : (root.is-danger ? Theme.error-subtle : (root.is-ghost ? transparent : Theme.bg-surface-elevated)))));
+
+    private property <color> border-col: !root.enabled
+        ? (root.is-ghost ? transparent : Theme.border-subtle)
+        : (focus-scope.has-focus
+            ? Theme.border-focus
+            : (root.is-primary
+                ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
+                : (root.is-danger
+                    ? (touch.has-hover ? Theme.error : Theme.error-border)
+                    : (root.is-ghost
+                        ? (touch.has-hover ? Theme.border-default : transparent)
+                        : (touch.has-hover ? Theme.border-strong : Theme.border-default)))));
+
+    private property <color> fg-color: !root.enabled
+        ? Theme.text-muted
+        : (root.is-primary
+            ? Theme.text-on-accent
+            : (root.is-danger
+                ? Theme.error
+                : (root.is-ghost
+                    ? (touch.has-hover ? Theme.text-primary : Theme.text-secondary)
+                    : Theme.text-primary)));
+
+    height: root.compact ? Theme.button-sm-height : Theme.button-height;
+    preferred-width: btn-layout.preferred-width;
+    min-width: btn-layout.min-width;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    background: root.bg-color;
+    border-color: root.border-col;
+    border-width: 1px;
+    border-radius: Theme.radius-sm;
+    forward-focus: focus-scope;
+
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.label;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        width: 0px;
+        enabled: root.enabled;
+
+        key-pressed(event) => {
+            if root.enabled && (event.text == Key.Space || event.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if root.enabled {
+                root.clicked();
+            }
+        }
+    }
+
+    btn-layout := HorizontalLayout {
+        padding-left: root.compact ? 8px : 10px;
+        padding-right: root.compact ? 8px : 10px;
+        spacing: 5px;
+        alignment: center;
+        cross-axis-alignment: center;
+
+        if root.icon.paths.length > 0 : LucideIcon {
+            icon: root.icon;
+            size: root.compact ? Theme.icon-xs : Theme.icon-sm;
+            stroke: root.fg-color;
+            accessible-role: none;
+        }
+
+        if root.label != "" : Text {
+            text: root.label;
+            color: root.fg-color;
+            font-size: root.compact ? Theme.font-sm : Theme.font-md;
+            font-weight: 600;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <Icon> icon;
+    in property <length> box-size: 22px;
+    in property <length> icon-size: Theme.icon-sm;
+    in property <string> variant: "ghost";
+    in property <bool> enabled: true;
+    in property <string> accessible-text: "";
+    callback clicked();
+
+    private property <bool> is-accent: root.variant == "accent";
+    private property <bool> is-danger: root.variant == "danger";
+    private property <bool> is-default: root.variant == "default";
+
+    private property <color> bg-color: !root.enabled
+        ? transparent
+        : (touch.pressed
+            ? (root.is-accent ? Theme.accent-subtle : (root.is-danger ? Theme.error-chip : Theme.bg-hover))
+            : (touch.has-hover
+                ? (root.is-accent ? Theme.accent-subtle : (root.is-danger ? Theme.error-subtle : Theme.bg-active))
+                : (root.is-default ? Theme.bg-surface-elevated : transparent)));
+
+    private property <color> border-col: !root.enabled
+        ? transparent
+        : (touch.has-hover
+            ? (root.is-accent ? Theme.accent-border : (root.is-danger ? Theme.error-border : Theme.border-strong))
+            : (root.is-default ? Theme.border-default : transparent));
+
+    private property <color> fg-color: !root.enabled
+        ? Theme.text-muted
+        : (touch.has-hover
+            ? (root.is-accent ? Theme.accent : (root.is-danger ? Theme.error : Theme.text-primary))
+            : Theme.text-secondary);
+
+    width: root.box-size;
+    height: root.box-size;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    background: root.bg-color;
+    border-color: root.border-col;
+    border-width: 1px;
+    border-radius: Theme.radius-badge;
+
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.accessible-text;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if root.enabled {
+                root.clicked();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        cross-axis-alignment: center;
+
+        LucideIcon {
+            icon: root.icon;
+            size: root.icon-size;
+            stroke: root.fg-color;
+            accessible-role: none;
+        }
+    }
+}
+
+export component StudioLineEdit inherits Rectangle {
+    in-out property <string> text <=> text-input.text;
+    in property <string> placeholder-text: "";
+    in property <bool> enabled <=> text-input.enabled;
+    in property <bool> read-only <=> text-input.read-only;
+    in property <bool> monospace: false;
+    out property <bool> has-focus: text-input.has-focus;
+
+    callback edited(string);
+    callback accepted(string);
+
+    height: Theme.control-height;
+    min-width: 48px;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    background: root.enabled ? Theme.bg-input : Theme.bg-panel;
+    border-color: root.has-focus ? Theme.border-focus : Theme.border-default;
+    border-width: 1px;
+    border-radius: Theme.radius-sm;
+    forward-focus: text-input;
+
+    accessible-role: AccessibleRole.text-input;
+    accessible-enabled: root.enabled;
+    accessible-value <=> text;
+    accessible-placeholder-text: root.placeholder-text;
+    accessible-read-only: root.read-only;
+    accessible-action-set-value(v) => {
+        text = v;
+        root.edited(v);
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-sm;
+        padding-right: Theme.space-sm;
+
+        clip-box := Rectangle {
+            horizontal-stretch: 1;
+            clip: true;
+
+            if root.text == "" && text-input.preedit-text == "" : Text {
+                width: 100%;
+                height: 100%;
+                text: root.placeholder-text;
+                color: Theme.text-muted;
+                font-family: root.monospace ? Theme.font-mono : Theme.font-sans;
+                font-size: Theme.font-md;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            ContextMenuArea {
+                enabled: root.enabled;
+
+                Menu {
+                    if !root.read-only : MenuItem {
+                        title: "Undo";
+                        activated => { text-input.undo(); }
+                    }
+                    if !root.read-only : MenuItem {
+                        title: "Redo";
+                        activated => { text-input.redo(); }
+                    }
+                    if !root.read-only : MenuSeparator {}
+                    if !root.read-only : MenuItem {
+                        title: "Cut";
+                        enabled: text-input.has-selection;
+                        activated => { text-input.cut(); }
+                    }
+                    MenuItem {
+                        title: "Copy";
+                        enabled: text-input.has-selection;
+                        activated => { text-input.copy(); }
+                    }
+                    if !root.read-only : MenuItem {
+                        title: "Paste";
+                        activated => { text-input.paste(); }
+                    }
+                    MenuItem {
+                        title: "Select All";
+                        enabled: !root.text.is-empty;
+                        activated => { text-input.select-all(); }
+                    }
+                }
+
+                text-input := TextInput {
+                    property <length> computed-x: 0px;
+
+                    x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.computed-x));
+                    width: max(parent.width - self.text-cursor-width, self.preferred-width);
+                    height: 100%;
+                    color: root.enabled ? Theme.text-primary : Theme.text-muted;
+                    font-family: root.monospace ? Theme.font-mono : Theme.font-sans;
+                    font-size: Theme.font-md;
+                    selection-background-color: Theme.accent;
+                    selection-foreground-color: Theme.text-on-accent;
+                    vertical-alignment: center;
+                    single-line: true;
+                    accessible-role: none;
+
+                    cursor-position-changed(cursor-position) => {
+                        if cursor-position.x + self.computed-x < 4px {
+                            self.computed-x = -cursor-position.x + 4px;
+                        } else if cursor-position.x + self.computed-x > parent.width - 8px - self.text-cursor-width {
+                            self.computed-x = parent.width - cursor-position.x - 8px - self.text-cursor-width;
+                        }
+                    }
+
+                    edited => {
+                        root.edited(self.text);
+                    }
+
+                    accepted => {
+                        root.accepted(self.text);
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component StudioComboBox inherits Rectangle {
+    in property <[string]> model <=> combo.model;
+    in-out property <int> current-index <=> combo.current-index;
+    in-out property <string> current-value <=> combo.current-value;
+    in property <bool> enabled <=> combo.enabled;
+    callback selected(string);
+
+    height: Theme.control-height;
+    min-width: 96px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+
+    combo := ComboBox {
+        width: 100%;
+        height: 100%;
+        selected(value) => {
+            root.selected(value);
+        }
+    }
+}
+
+export component StudioCheckBox inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in-out property <bool> checked: false;
+    callback toggled();
+
+    height: Theme.control-height;
+    preferred-width: chk-layout.preferred-width;
+    min-width: chk-layout.min-width;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    forward-focus: focus-scope;
+
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-enabled: root.enabled;
+    accessible-label: root.text;
+    accessible-checked <=> root.checked;
+    accessible-action-default => {
+        if root.enabled {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+
+    focus-scope := FocusScope {
+        x: 0;
+        width: 0px;
+        enabled: root.enabled;
+
+        key-pressed(event) => {
+            if root.enabled && (event.text == Key.Space || event.text == Key.Return) {
+                root.checked = !root.checked;
+                root.toggled();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if root.enabled {
+                root.checked = !root.checked;
+                root.toggled();
+            }
+        }
+    }
+
+    chk-layout := HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: Theme.radius-badge;
+            background: !root.enabled
+                ? Theme.bg-panel
+                : (root.checked ? Theme.accent : Theme.bg-input);
+            border-width: 1px;
+            border-color: focus-scope.has-focus
+                ? Theme.border-focus
+                : (root.checked
+                    ? Theme.accent
+                    : (touch.has-hover ? Theme.border-wire : Theme.border-strong));
+
+            if root.checked : HorizontalLayout {
+                alignment: center;
+                cross-axis-alignment: center;
+
+                LucideIcon {
+                    icon: IconSet.Check;
+                    size: Theme.icon-xs;
+                    stroke: root.enabled ? Theme.text-on-accent : Theme.text-muted;
+                    stroke-width: 2.5;
+                    accessible-role: none;
+                }
+            }
+        }
+
+        if root.text != "" : Text {
+            text: root.text;
+            color: root.enabled ? Theme.text-primary : Theme.text-muted;
+            font-size: Theme.font-md;
+            vertical-alignment: center;
+            accessible-role: none;
         }
     }
 }
@@ -70,7 +498,7 @@ export component SectionCard inherits Rectangle {
 
 export component SubPanel inherits Rectangle {
     background: Theme.bg-surface-elevated;
-    border-color: Theme.border-subtle;
+    border-color: Theme.border-default;
     border-width: 1px;
     border-radius: Theme.radius-md;
 
@@ -81,8 +509,11 @@ export component FieldLabel inherits Text {
     color: Theme.text-secondary;
     font-size: Theme.font-sm;
     font-weight: 600;
+    height: Theme.control-height;
     vertical-alignment: center;
-    width: 115px;
+    width: 112px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
 }
 
 export component FilterBar inherits HorizontalLayout {
@@ -94,8 +525,15 @@ export component FilterBar inherits HorizontalLayout {
     callback clear-clicked();
 
     spacing: Theme.space-sm;
+    cross-axis-alignment: center;
 
-    LineEdit {
+    LucideIcon {
+        icon: IconSet.Search;
+        size: Theme.icon-sm;
+        stroke: Theme.text-muted;
+    }
+
+    StudioLineEdit {
         horizontal-stretch: 1;
         placeholder-text: root.placeholder;
         text <=> root.query;
@@ -105,12 +543,17 @@ export component FilterBar inherits HorizontalLayout {
     if root.query != "" : Text {
         text: "Showing \{root.shown-count} / \{root.total-count}";
         color: Theme.text-secondary;
+        font-family: Theme.font-mono;
         font-size: Theme.font-sm;
         vertical-alignment: center;
+        horizontal-stretch: 0;
     }
 
-    if root.query != "" : Button {
-        text: "Clear";
+    if root.query != "" : StudioButton {
+        label: "Clear";
+        icon: IconSet.X;
+        compact: true;
+        variant: "ghost";
         clicked => { root.clear-clicked(); }
     }
 }

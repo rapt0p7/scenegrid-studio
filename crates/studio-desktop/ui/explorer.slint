@@ -1,10 +1,12 @@
-import { Button, LineEdit, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+import { Icon, IconSet, LucideIcon } from "icons.slint";
 import { Theme } from "theme.slint";
 import { AppState, AppActions, ExplorerEntityRow } from "types.slint";
-import { BadgePill } from "components.slint";
+import { BadgePill, IconButton, StudioButton, StudioLineEdit } from "components.slint";
 
 component TreeGroupHeader inherits Rectangle {
     in property <string> title;
+    in property <Icon> section-icon;
     in property <int> shown-count: 0;
     in property <int> total-count: -1;
     in property <bool> filtered: false;
@@ -17,7 +19,7 @@ component TreeGroupHeader inherits Rectangle {
     callback section-clicked();
     callback add-clicked();
 
-    height: 28px;
+    height: Theme.row-height;
     background: root.active ? Theme.bg-selected : (body-touch.has-hover ? Theme.bg-hover : transparent);
     border-color: root.active ? Theme.accent-border : transparent;
     border-width: 1px;
@@ -26,41 +28,24 @@ component TreeGroupHeader inherits Rectangle {
     HorizontalLayout {
         padding-left: Theme.space-xs;
         padding-right: Theme.space-xs;
-        spacing: 2px;
+        spacing: Theme.space-2xs;
+        cross-axis-alignment: center;
 
-        if root.collapsible : Rectangle {
-            width: 20px;
-            height: 24px;
-            border-radius: Theme.radius-badge;
-            background: chev-touch.has-hover ? Theme.bg-active : transparent;
-
-            chev-touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.toggle-clicked(); }
-            }
-
-            Text {
-                text: root.expanded ? "v" : ">";
-                color: Theme.text-muted;
-                font-size: Theme.font-xs;
-                font-weight: 700;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
+        if root.collapsible : IconButton {
+            box-size: 20px;
+            icon-size: Theme.icon-xs;
+            icon: root.expanded ? IconSet.ChevronDown : IconSet.ChevronRight;
+            variant: "ghost";
+            accessible-text: "Toggle \{root.title}";
+            clicked => { root.toggle-clicked(); }
         }
 
         if !root.collapsible : Rectangle {
             width: 20px;
-            height: 24px;
-
-            Text {
-                text: "*";
-                color: root.active ? Theme.accent : Theme.text-muted;
-                font-size: Theme.font-xs;
-                font-weight: 700;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
+            height: 20px;
+            horizontal-stretch: 0;
+            vertical-stretch: 0;
+            cross-axis-self-alignment: center;
         }
 
         Rectangle {
@@ -73,9 +58,16 @@ component TreeGroupHeader inherits Rectangle {
             }
 
             HorizontalLayout {
-                padding-left: 2px;
-                padding-right: 4px;
+                padding-left: Theme.space-2xs;
+                padding-right: Theme.space-xs;
                 spacing: Theme.space-xs;
+                cross-axis-alignment: center;
+
+                LucideIcon {
+                    icon: root.section-icon;
+                    size: Theme.icon-sm;
+                    stroke: root.active ? Theme.accent : Theme.text-muted;
+                }
 
                 Text {
                     text: root.title;
@@ -90,34 +82,22 @@ component TreeGroupHeader inherits Rectangle {
                 if root.total-count >= 0 : Text {
                     text: root.filtered ? "\{root.shown-count}/\{root.total-count}" : "\{root.total-count}";
                     color: root.active ? Theme.accent : Theme.text-muted;
+                    font-family: Theme.font-mono;
                     font-size: Theme.font-xs;
                     font-weight: 600;
                     vertical-alignment: center;
+                    horizontal-stretch: 0;
                 }
             }
         }
 
-        if root.show-add : Rectangle {
-            width: 22px;
-            height: 22px;
-            border-radius: Theme.radius-badge;
-            background: add-touch.has-hover ? Theme.accent-subtle : transparent;
-            border-color: add-touch.has-hover ? Theme.accent-border : transparent;
-            border-width: 1px;
-
-            add-touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.add-clicked(); }
-            }
-
-            Text {
-                text: "+";
-                color: add-touch.has-hover ? Theme.accent : Theme.text-secondary;
-                font-size: Theme.font-md;
-                font-weight: 700;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
+        if root.show-add : IconButton {
+            box-size: 22px;
+            icon-size: Theme.icon-sm;
+            icon: IconSet.Plus;
+            variant: "accent";
+            accessible-text: "New \{root.title}";
+            clicked => { root.add-clicked(); }
         }
     }
 }
@@ -126,7 +106,7 @@ component TreeEntityItem inherits Rectangle {
     in property <ExplorerEntityRow> item;
     callback clicked();
 
-    height: 24px;
+    height: Theme.entity-row-height;
     background: root.item.selected
         ? Theme.bg-selected
         : (item-touch.has-hover ? Theme.bg-hover : transparent);
@@ -140,9 +120,10 @@ component TreeEntityItem inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 22px;
+        padding-left: 26px;
         padding-right: 6px;
         spacing: Theme.space-xs;
+        cross-axis-alignment: center;
 
         Text {
             text: root.item.id;
@@ -156,9 +137,9 @@ component TreeEntityItem inherits Rectangle {
 
         if root.item.has-filter : BadgePill {
             label: "FX";
-            fg: Theme.override;
-            bg: Theme.override-subtle;
-            border: Theme.override-border;
+            fg: Theme.fx;
+            bg: Theme.fx-subtle;
+            border: Theme.fx-border;
         }
 
         if root.item.has-sidechain : BadgePill {
@@ -185,9 +166,11 @@ component TreeEntityItem inherits Rectangle {
         if root.item.subtitle != "" : Text {
             text: root.item.subtitle;
             color: Theme.text-muted;
+            font-family: Theme.font-mono;
             font-size: Theme.font-xs;
             vertical-alignment: center;
-            max-width: 68px;
+            horizontal-stretch: 0;
+            max-width: 64px;
             overflow: elide;
         }
     }
@@ -206,13 +189,14 @@ export component ProjectExplorer inherits Rectangle {
 
         HorizontalLayout {
             spacing: Theme.space-xs;
+            cross-axis-alignment: center;
 
             Text {
                 text: "PROJECT EXPLORER";
                 color: Theme.text-muted;
                 font-size: Theme.font-xs;
                 font-weight: 700;
-                letter-spacing: 0.6px;
+                letter-spacing: 0.8px;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
             }
@@ -220,16 +204,27 @@ export component ProjectExplorer inherits Rectangle {
 
         HorizontalLayout {
             spacing: Theme.space-xs;
+            cross-axis-alignment: center;
 
-            LineEdit {
+            LucideIcon {
+                icon: IconSet.Search;
+                size: Theme.icon-sm;
+                stroke: Theme.text-muted;
+            }
+
+            StudioLineEdit {
                 horizontal-stretch: 1;
                 placeholder-text: "Quick filter...";
                 text <=> AppState.explorer-filter;
                 edited(value) => { AppActions.set-explorer-filter(value); }
             }
 
-            if AppState.explorer-filter != "" : Button {
-                text: "Clear";
+            if AppState.explorer-filter != "" : IconButton {
+                box-size: 24px;
+                icon-size: Theme.icon-xs;
+                icon: IconSet.X;
+                variant: "ghost";
+                accessible-text: "Clear explorer filter";
                 clicked => { AppActions.clear-explorer-filter(); }
             }
         }
@@ -240,11 +235,12 @@ export component ProjectExplorer inherits Rectangle {
 
             VerticalLayout {
                 width: explorer-scroll.visible-width;
-                spacing: 2px;
+                spacing: Theme.space-2xs;
 
                 // 0: Mixer / Buses
                 TreeGroupHeader {
                     title: "Mixer / Buses";
+                    section-icon: IconSet.SlidersHorizontal;
                     shown-count: AppState.explorer-buses.length;
                     total-count: AppState.bus-count;
                     filtered: AppState.explorer-filter != "";
@@ -256,7 +252,7 @@ export component ProjectExplorer inherits Rectangle {
                 }
 
                 if AppState.explorer-buses-expanded : VerticalLayout {
-                    spacing: 2px;
+                    spacing: Theme.space-2xs;
                     for bus in AppState.explorer-buses : TreeEntityItem {
                         item: bus;
                         clicked => { AppActions.explorer-select-bus(bus.id); }
@@ -266,6 +262,7 @@ export component ProjectExplorer inherits Rectangle {
                 // 1: Sounds
                 TreeGroupHeader {
                     title: "Sounds";
+                    section-icon: IconSet.AudioWaveform;
                     shown-count: AppState.explorer-sounds.length;
                     total-count: AppState.sound-count;
                     filtered: AppState.explorer-filter != "";
@@ -277,7 +274,7 @@ export component ProjectExplorer inherits Rectangle {
                 }
 
                 if AppState.explorer-sounds-expanded : VerticalLayout {
-                    spacing: 2px;
+                    spacing: Theme.space-2xs;
                     for snd in AppState.explorer-sounds : TreeEntityItem {
                         item: snd;
                         clicked => { AppActions.explorer-select-sound(snd.id); }
@@ -287,6 +284,7 @@ export component ProjectExplorer inherits Rectangle {
                 // 2: Banks
                 TreeGroupHeader {
                     title: "Banks";
+                    section-icon: IconSet.Package;
                     shown-count: AppState.explorer-banks.length;
                     total-count: AppState.bank-count;
                     filtered: AppState.explorer-filter != "";
@@ -298,7 +296,7 @@ export component ProjectExplorer inherits Rectangle {
                 }
 
                 if AppState.explorer-banks-expanded : VerticalLayout {
-                    spacing: 2px;
+                    spacing: Theme.space-2xs;
                     for bank in AppState.explorer-banks : TreeEntityItem {
                         item: bank;
                         clicked => { AppActions.explorer-select-bank(bank.id); }
@@ -308,6 +306,7 @@ export component ProjectExplorer inherits Rectangle {
                 // 3: Snapshots
                 TreeGroupHeader {
                     title: "Snapshots";
+                    section-icon: IconSet.Layers;
                     shown-count: AppState.explorer-snapshots.length;
                     total-count: AppState.snapshot-count;
                     filtered: AppState.explorer-filter != "";
@@ -319,7 +318,7 @@ export component ProjectExplorer inherits Rectangle {
                 }
 
                 if AppState.explorer-snapshots-expanded : VerticalLayout {
-                    spacing: 2px;
+                    spacing: Theme.space-2xs;
                     for snap in AppState.explorer-snapshots : TreeEntityItem {
                         item: snap;
                         clicked => { AppActions.explorer-select-snapshot(snap.id); }
@@ -329,6 +328,7 @@ export component ProjectExplorer inherits Rectangle {
                 // 4: Events
                 TreeGroupHeader {
                     title: "Events";
+                    section-icon: IconSet.Zap;
                     shown-count: AppState.explorer-events.length;
                     total-count: AppState.event-count;
                     filtered: AppState.explorer-filter != "";
@@ -340,7 +340,7 @@ export component ProjectExplorer inherits Rectangle {
                 }
 
                 if AppState.explorer-events-expanded : VerticalLayout {
-                    spacing: 2px;
+                    spacing: Theme.space-2xs;
                     for evt in AppState.explorer-events : TreeEntityItem {
                         item: evt;
                         clicked => { AppActions.explorer-select-event(evt.id); }
@@ -350,6 +350,7 @@ export component ProjectExplorer inherits Rectangle {
                 // 5: Assets (WAV)
                 TreeGroupHeader {
                     title: "Assets (WAV)";
+                    section-icon: IconSet.FileAudio;
                     shown-count: AppState.explorer-assets.length;
                     total-count: AppState.asset-count;
                     filtered: AppState.explorer-filter != "";
@@ -361,7 +362,7 @@ export component ProjectExplorer inherits Rectangle {
                 }
 
                 if AppState.explorer-assets-expanded : VerticalLayout {
-                    spacing: 2px;
+                    spacing: Theme.space-2xs;
                     for asset in AppState.explorer-assets : TreeEntityItem {
                         item: asset;
                         clicked => { AppActions.explorer-select-asset(asset.id); }
@@ -371,6 +372,7 @@ export component ProjectExplorer inherits Rectangle {
                 // 6: Project & Export
                 TreeGroupHeader {
                     title: "Project & Export";
+                    section-icon: IconSet.FolderOutput;
                     total-count: -1;
                     active: AppState.active-tab == 6;
                     collapsible: false;
@@ -395,8 +397,10 @@ export component ProjectExplorer inherits Rectangle {
                 wrap: word-wrap;
             }
 
-            Button {
-                text: "Run Preflight";
+            StudioButton {
+                width: 100%;
+                label: "Run Preflight";
+                icon: IconSet.ShieldCheck;
                 clicked => { AppActions.run-preflight(); }
             }
         }

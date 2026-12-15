@@ -1,0 +1,12 @@
+import { Icon, IconDisplay, IconSet } from "@lucide";
+import { Theme } from "theme.slint";
+
+export { Icon, IconSet }
+
+export component LucideIcon inherits IconDisplay {
+    size: Theme.icon-sm;
+    stroke: Theme.text-secondary;
+    stroke-width: 2.0;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+}

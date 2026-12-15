@@ -1,11 +1,5 @@
-import {
-    Button,
-    CheckBox,
-    ComboBox,
-    LineEdit,
-    Palette,
-    ScrollView,
-} from "std-widgets.slint";
+import { Palette, ScrollView } from "std-widgets.slint";
+import { IconSet, LucideIcon } from "icons.slint";
 import { Theme } from "theme.slint";
 import { AppState, AppActions } from "types.slint";
 import {
@@ -13,6 +7,10 @@ import {
     FieldLabel,
     FilterBar,
     SectionCard,
+    StudioButton,
+    StudioCheckBox,
+    StudioComboBox,
+    StudioLineEdit,
     SubPanel,
 } from "components.slint";
 import { ProjectExplorer } from "explorer.slint";
@@ -38,6 +36,8 @@ export component MainWindow inherits Window {
     title: AppState.has-unsaved-changes
         ? "\{AppState.project-name} * — \{AppState.app-name}"
         : "\{AppState.project-name} — \{AppState.app-name}";
+    default-font-family: Theme.font-sans;
+    default-font-size: Theme.font-md;
     preferred-width: 1280px;
     preferred-height: 820px;
     min-width: 900px;
@@ -107,6 +107,7 @@ export component MainWindow inherits Window {
 
                     HorizontalLayout {
                         spacing: Theme.space-sm;
+                        cross-axis-alignment: center;
 
                         Text {
                             text: AppState.app-name;
@@ -114,6 +115,7 @@ export component MainWindow inherits Window {
                             font-size: Theme.font-lg;
                             font-weight: 700;
                             vertical-alignment: center;
+                            horizontal-stretch: 0;
                         }
 
                         Text {
@@ -121,6 +123,7 @@ export component MainWindow inherits Window {
                             color: Theme.text-muted;
                             font-size: Theme.font-md;
                             vertical-alignment: center;
+                            horizontal-stretch: 0;
                         }
 
                         Text {
@@ -140,41 +143,61 @@ export component MainWindow inherits Window {
                             border: Theme.warning-border;
                         }
 
-                        Button {
-                            text: "New";
+                        StudioButton {
+                            label: "New";
+                            icon: IconSet.FilePlus;
+                            compact: true;
                             clicked => { AppActions.new-project(); }
                         }
-                        Button {
-                            text: "Open";
+                        StudioButton {
+                            label: "Open";
+                            icon: IconSet.FolderOpen;
+                            compact: true;
                             clicked => { AppActions.open-project(); }
                         }
-                        Button {
-                            text: "Save";
+                        StudioButton {
+                            label: "Save";
+                            icon: IconSet.Save;
+                            compact: true;
+                            variant: AppState.has-unsaved-changes ? "primary" : "default";
                             clicked => { AppActions.save-project(); }
                         }
-                        Button {
-                            text: "Save As";
+                        StudioButton {
+                            label: "Save As";
+                            icon: IconSet.Save;
+                            compact: true;
                             clicked => { AppActions.save-project-as(); }
                         }
 
                         Rectangle {
                             width: 1px;
-                            background: Theme.border-subtle;
+                            height: 18px;
+                            horizontal-stretch: 0;
+                            vertical-stretch: 0;
+                            cross-axis-self-alignment: center;
+                            background: Theme.border-default;
                         }
 
-                        Button {
-                            text: "Undo";
+                        StudioButton {
+                            label: "Undo";
+                            icon: IconSet.Undo2;
+                            compact: true;
                             enabled: AppState.can-undo && AppState.unsaved-prompt-message == "";
                             clicked => { AppActions.undo(); }
                         }
-                        Button {
-                            text: "Redo";
+                        StudioButton {
+                            label: "Redo";
+                            icon: IconSet.Redo2;
+                            compact: true;
                             enabled: AppState.can-redo && AppState.unsaved-prompt-message == "";
                             clicked => { AppActions.redo(); }
                         }
 
                         Rectangle {
-                            height: 26px;
+                            height: Theme.button-sm-height;
+                            horizontal-stretch: 0;
+                            vertical-stretch: 0;
+                            cross-axis-self-alignment: center;
                             border-radius: Theme.radius-sm;
                             background: AppState.error-count > 0
                                 ? Theme.error-subtle
@@ -194,12 +217,25 @@ export component MainWindow inherits Window {
                             HorizontalLayout {
                                 padding-left: Theme.space-sm;
                                 padding-right: Theme.space-sm;
+                                spacing: Theme.space-xs;
+                                cross-axis-alignment: center;
+
+                                LucideIcon {
+                                    icon: AppState.error-count > 0
+                                        ? IconSet.CircleAlert
+                                        : (AppState.warning-count > 0 ? IconSet.TriangleAlert : IconSet.CircleCheck);
+                                    size: Theme.icon-xs;
+                                    stroke: AppState.error-count > 0
+                                        ? Theme.error
+                                        : (AppState.warning-count > 0 ? Theme.warning : Theme.success);
+                                }
 
                                 Text {
                                     text: "Diagnostics (\{AppState.error-count}E / \{AppState.warning-count}W)";
                                     color: AppState.error-count > 0
                                         ? Theme.error
                                         : (AppState.warning-count > 0 ? Theme.warning : Theme.success);
+                                    font-family: Theme.font-mono;
                                     font-size: Theme.font-sm;
                                     font-weight: 700;
                                     vertical-alignment: center;
@@ -210,10 +246,11 @@ export component MainWindow inherits Window {
 
                     HorizontalLayout {
                         spacing: Theme.space-sm;
+                        cross-axis-alignment: center;
 
                         Rectangle {
                             horizontal-stretch: 1;
-                            height: 22px;
+                            height: 24px;
                             background: AppState.status-is-error ? Theme.error-subtle : Theme.bg-input;
                             border-color: AppState.status-is-error ? Theme.error-border : Theme.border-subtle;
                             border-width: 1px;
@@ -222,6 +259,7 @@ export component MainWindow inherits Window {
                             HorizontalLayout {
                                 padding-left: Theme.space-sm;
                                 padding-right: Theme.space-sm;
+                                cross-axis-alignment: center;
 
                                 Text {
                                     text: AppState.status-banner;
@@ -243,8 +281,10 @@ export component MainWindow inherits Window {
                                         ? "Redo: \{AppState.redo-label}"
                                         : "History: clean"));
                             color: Theme.text-muted;
+                            font-family: Theme.font-mono;
                             font-size: Theme.font-xs;
                             vertical-alignment: center;
+                            horizontal-stretch: 0;
                             max-width: 240px;
                             overflow: elide;
                         }
@@ -252,8 +292,10 @@ export component MainWindow inherits Window {
                         Text {
                             text: "Ctrl+Z/Y | Ctrl+S";
                             color: Theme.text-muted;
+                            font-family: Theme.font-mono;
                             font-size: Theme.font-xs;
                             vertical-alignment: center;
+                            horizontal-stretch: 0;
                         }
                     }
                 }
@@ -274,13 +316,13 @@ export component MainWindow inherits Window {
                     border-width: 1px;
                     border-radius: Theme.radius-lg;
 
-                    inspector-scroll := ScrollView {
+                    workspace-scroll := ScrollView {
                         width: 100%;
                         height: 100%;
                         horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
 
                         VerticalLayout {
-                            width: inspector-scroll.visible-width;
+                            width: workspace-scroll.visible-width;
                             padding: Theme.space-md;
                             spacing: Theme.space-md;
 
@@ -291,19 +333,22 @@ export component MainWindow inherits Window {
 
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Bus ID"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
                                         placeholder-text: "master";
                                         text <=> AppState.bus-form-id;
                                     }
-                                    FieldLabel { text: "Gain"; width: 45px; }
-                                    LineEdit {
-                                        width: 85px;
+                                    FieldLabel { text: "Gain"; width: 42px; }
+                                    StudioLineEdit {
+                                        width: 82px;
+                                        horizontal-stretch: 0;
+                                        monospace: true;
                                         placeholder-text: "1.0";
                                         text <=> AppState.bus-form-gain;
                                     }
-                                    CheckBox {
+                                    StudioCheckBox {
                                         text: "Sidechain Enabled";
                                         checked <=> AppState.bus-form-sidechain-enabled;
                                     }
@@ -311,51 +356,65 @@ export component MainWindow inherits Window {
 
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Send Target Bus"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
                                         placeholder-text: "optional target bus ID";
                                         text <=> AppState.bus-form-send-target;
                                     }
-                                    FieldLabel { text: "Send Gain"; width: 70px; }
-                                    LineEdit {
-                                        width: 85px;
+                                    FieldLabel { text: "Send Gain"; width: 68px; }
+                                    StudioLineEdit {
+                                        width: 82px;
+                                        horizontal-stretch: 0;
+                                        monospace: true;
                                         placeholder-text: "0.5";
                                         text <=> AppState.bus-form-send-gain;
                                     }
-                                    Button {
-                                        text: "Remove Send";
+                                    StudioButton {
+                                        label: "Remove Send";
+                                        icon: IconSet.Trash2;
+                                        variant: "danger";
+                                        compact: true;
                                         clicked => { AppActions.remove-bus-send(AppState.bus-form-id, AppState.bus-form-send-target); }
                                     }
                                 }
 
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Filter Mode"; }
-                                    ComboBox {
+                                    StudioComboBox {
                                         width: 155px;
                                         model: ["none", "lowpass", "highpass", "bandpass", "lowshelf", "highshelf", "peaking", "notch", "allpass", "reverb"];
                                         current-index <=> AppState.bus-form-filter-type-index;
                                         selected(_) => { AppActions.bus-filter-type-changed(self.current-index); }
                                     }
                                     Rectangle { horizontal-stretch: 1; }
-                                    Button {
-                                        text: "Save Bus";
+                                    StudioButton {
+                                        label: "Save Bus";
+                                        icon: IconSet.Save;
+                                        variant: "primary";
                                         clicked => { AppActions.save-bus(); }
                                     }
                                 }
 
                                 if AppState.bus-form-filter-type-index >= 1 && AppState.bus-form-filter-type-index <= 8 : HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Frequency (Hz)"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         width: 120px;
+                                        horizontal-stretch: 0;
+                                        monospace: true;
                                         placeholder-text: "1000";
                                         text <=> AppState.bus-form-filter-frequency;
                                     }
                                     FieldLabel { text: "Q (opt)"; width: 55px; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         width: 110px;
+                                        horizontal-stretch: 0;
+                                        monospace: true;
                                         placeholder-text: "optional (> 0)";
                                         text <=> AppState.bus-form-filter-q;
                                     }
@@ -364,15 +423,20 @@ export component MainWindow inherits Window {
 
                                 if AppState.bus-form-filter-type-index == 9 : HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Reverb Time (s)"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         width: 120px;
+                                        horizontal-stretch: 0;
+                                        monospace: true;
                                         placeholder-text: "optional (default 2)";
                                         text <=> AppState.bus-form-filter-reverb-time;
                                     }
                                     FieldLabel { text: "Reverb Decay"; width: 90px; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         width: 120px;
+                                        horizontal-stretch: 0;
+                                        monospace: true;
                                         placeholder-text: "optional (default 2)";
                                         text <=> AppState.bus-form-filter-reverb-decay;
                                     }
@@ -411,6 +475,7 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         padding: Theme.space-sm;
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
 
                                         Text {
                                             text: "\{row.id}   |   gain: \{row.gain}   |   sends: \{row.sends-summary}   |   filter: \{row.filter-summary}   |   sidechain: \{row.sidechain-summary}";
@@ -423,9 +488,9 @@ export component MainWindow inherits Window {
 
                                         if row.has-filter : BadgePill {
                                             label: "FX";
-                                            fg: Theme.override;
-                                            bg: Theme.override-subtle;
-                                            border: Theme.override-border;
+                                            fg: Theme.fx;
+                                            bg: Theme.fx-subtle;
+                                            border: Theme.fx-border;
                                         }
 
                                         if row.has-sidechain : BadgePill {
@@ -435,12 +500,17 @@ export component MainWindow inherits Window {
                                             border: Theme.sidechain-border;
                                         }
 
-                                        Button {
-                                            text: "Edit";
+                                        StudioButton {
+                                            label: "Edit";
+                                            icon: IconSet.Pencil;
+                                            compact: true;
                                             clicked => { AppActions.select-bus(row.id); }
                                         }
-                                        Button {
-                                            text: "Remove";
+                                        StudioButton {
+                                            label: "Remove";
+                                            icon: IconSet.Trash2;
+                                            variant: "danger";
+                                            compact: true;
                                             clicked => { AppActions.remove-bus(row.id); }
                                         }
                                     }
@@ -454,15 +524,17 @@ export component MainWindow inherits Window {
 
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Sound ID"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
                                         placeholder-text: "ping";
                                         text <=> AppState.sound-form-id;
                                     }
                                     FieldLabel { text: "Bus ID"; width: 55px; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         width: 135px;
+                                        horizontal-stretch: 0;
                                         placeholder-text: "master";
                                         text <=> AppState.sound-form-bus-id;
                                     }
@@ -470,29 +542,35 @@ export component MainWindow inherits Window {
 
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "WAV Source Path"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
+                                        monospace: true;
                                         placeholder-text: "relative/to/project/raw/ping.wav or absolute";
                                         text <=> AppState.sound-form-source-path;
                                     }
-                                    Button {
-                                        text: "Browse WAV...";
+                                    StudioButton {
+                                        label: "Browse WAV...";
+                                        icon: IconSet.FolderOpen;
+                                        compact: true;
                                         clicked => { AppActions.browse-wav-for-sound(); }
                                     }
                                 }
 
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Asset Stem"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
                                         placeholder-text: "optional (defaults to sound ID)";
                                         text <=> AppState.sound-form-stem;
                                     }
                                     FieldLabel { text: "Bank ID"; width: 60px; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         width: 120px;
+                                        horizontal-stretch: 0;
                                         placeholder-text: "core";
                                         text <=> AppState.sound-form-bank-id;
                                     }
@@ -500,41 +578,59 @@ export component MainWindow inherits Window {
 
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Manifest Priority"; }
-                                    ComboBox {
+                                    StudioComboBox {
                                         width: 100px;
                                         model: ["low", "high"];
                                         current-index <=> AppState.sound-form-priority-index;
                                     }
-                                    CheckBox {
-                                        text: "Sound isLoop";
-                                        checked <=> AppState.sound-form-is-loop;
-                                    }
-                                    CheckBox {
-                                        text: "CLI Alias isLooping";
-                                        checked <=> AppState.sound-form-chunk-loop;
-                                    }
-                                    CheckBox {
-                                        text: "Stereo Panner";
-                                        checked <=> AppState.sound-form-has-panner;
+                                    FieldLabel { text: "Tail Sound ID"; width: 90px; }
+                                    StudioLineEdit {
+                                        horizontal-stretch: 1;
+                                        placeholder-text: "SoundId reference (e.g., gunshot_tail)";
+                                        text <=> AppState.sound-form-tail;
                                     }
                                 }
 
                                 HorizontalLayout {
+                                    spacing: Theme.space-md;
+                                    cross-axis-alignment: center;
+                                    FieldLabel { text: "Playback Flags"; }
+                                    StudioCheckBox {
+                                        text: "Sound isLoop";
+                                        checked <=> AppState.sound-form-is-loop;
+                                    }
+                                    StudioCheckBox {
+                                        text: "CLI Alias isLooping";
+                                        checked <=> AppState.sound-form-chunk-loop;
+                                    }
+                                    StudioCheckBox {
+                                        text: "Stereo Panner";
+                                        checked <=> AppState.sound-form-has-panner;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+
+                                HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Variation (opt)"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
+                                        monospace: true;
                                         placeholder-text: "pitchVar";
                                         text <=> AppState.sound-form-pitch-var;
                                     }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
+                                        monospace: true;
                                         placeholder-text: "volumeVar";
                                         text <=> AppState.sound-form-volume-var;
                                     }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
+                                        monospace: true;
                                         placeholder-text: "randomOffset";
                                         text <=> AppState.sound-form-random-offset;
                                     }
@@ -542,23 +638,21 @@ export component MainWindow inherits Window {
 
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Voice (opt)"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         width: 85px;
+                                        horizontal-stretch: 0;
+                                        monospace: true;
                                         placeholder-text: "priority";
                                         text <=> AppState.sound-form-voice-priority;
                                     }
-                                    ComboBox {
-                                        width: 110px;
+                                    StudioComboBox {
+                                        width: 120px;
                                         model: ["(none)", "kill", "virtualize"];
                                         current-index <=> AppState.sound-form-voice-virt-index;
                                     }
-                                    FieldLabel { text: "Tail Sound ID"; width: 90px; }
-                                    LineEdit {
-                                        horizontal-stretch: 1;
-                                        placeholder-text: "SoundId reference (e.g., gunshot_tail)";
-                                        text <=> AppState.sound-form-tail;
-                                    }
+                                    Rectangle { horizontal-stretch: 1; }
                                 }
 
                                 SubPanel {
@@ -568,6 +662,7 @@ export component MainWindow inherits Window {
 
                                         HorizontalLayout {
                                             spacing: Theme.space-md;
+                                            cross-axis-alignment: center;
                                             Text {
                                                 text: "Ducking";
                                                 color: Theme.text-primary;
@@ -575,7 +670,7 @@ export component MainWindow inherits Window {
                                                 font-weight: 700;
                                                 vertical-alignment: center;
                                             }
-                                            CheckBox {
+                                            StudioCheckBox {
                                                 text: "Enable Ducking";
                                                 checked <=> AppState.sound-form-ducking-enabled;
                                             }
@@ -586,8 +681,9 @@ export component MainWindow inherits Window {
                                             spacing: 6px;
                                             HorizontalLayout {
                                                 spacing: Theme.space-sm;
+                                                cross-axis-alignment: center;
                                                 FieldLabel { text: "Target Bus(es) (opt)"; width: 145px; }
-                                                LineEdit {
+                                                StudioLineEdit {
                                                     horizontal-stretch: 1;
                                                     placeholder-text: "blank = none; e.g., music or music, ambience";
                                                     text <=> AppState.sound-form-ducking-targets;
@@ -595,9 +691,12 @@ export component MainWindow inherits Window {
                                             }
                                             HorizontalLayout {
                                                 spacing: Theme.space-sm;
+                                                cross-axis-alignment: center;
                                                 FieldLabel { text: "Intensity (opt)"; width: 145px; }
-                                                LineEdit {
+                                                StudioLineEdit {
                                                     width: 140px;
+                                                    horizontal-stretch: 0;
+                                                    monospace: true;
                                                     placeholder-text: "default 1.0 (>= 0)";
                                                     text <=> AppState.sound-form-ducking-intensity;
                                                 }
@@ -614,6 +713,7 @@ export component MainWindow inherits Window {
 
                                         HorizontalLayout {
                                             spacing: Theme.space-sm;
+                                            cross-axis-alignment: center;
                                             Text {
                                                 text: "Spatial";
                                                 color: Theme.text-primary;
@@ -622,7 +722,7 @@ export component MainWindow inherits Window {
                                                 vertical-alignment: center;
                                             }
                                             FieldLabel { text: "Spatial Mode"; width: 85px; }
-                                            ComboBox {
+                                            StudioComboBox {
                                                 width: 170px;
                                                 model: ["none", "disabled (false)", "enabled (true)", "custom config"];
                                                 current-index <=> AppState.sound-form-spatial-mode-index;
@@ -635,14 +735,15 @@ export component MainWindow inherits Window {
                                             spacing: 6px;
                                             HorizontalLayout {
                                                 spacing: Theme.space-sm;
-                                                FieldLabel { text: "Distance Model"; width: 120px; }
-                                                ComboBox {
+                                                cross-axis-alignment: center;
+                                                FieldLabel { text: "Distance Model"; width: 112px; }
+                                                StudioComboBox {
                                                     width: 145px;
                                                     model: ["default (unset)", "linear", "inverse", "exponential"];
                                                     current-index <=> AppState.sound-form-spatial-distance-model-index;
                                                 }
-                                                FieldLabel { text: "Panning Model"; width: 100px; }
-                                                ComboBox {
+                                                FieldLabel { text: "Panning Model"; width: 96px; }
+                                                StudioComboBox {
                                                     width: 145px;
                                                     model: ["default (unset)", "HRTF", "equalpower"];
                                                     current-index <=> AppState.sound-form-spatial-panning-model-index;
@@ -651,15 +752,20 @@ export component MainWindow inherits Window {
                                             }
                                             HorizontalLayout {
                                                 spacing: Theme.space-sm;
-                                                FieldLabel { text: "Ref Distance (opt)"; width: 120px; }
-                                                LineEdit {
-                                                    width: 130px;
+                                                cross-axis-alignment: center;
+                                                FieldLabel { text: "Ref Distance (opt)"; width: 112px; }
+                                                StudioLineEdit {
+                                                    width: 135px;
+                                                    horizontal-stretch: 0;
+                                                    monospace: true;
                                                     placeholder-text: "default 1 (0.1..10000)";
                                                     text <=> AppState.sound-form-spatial-ref-distance;
                                                 }
-                                                FieldLabel { text: "Max Distance (opt)"; width: 120px; }
-                                                LineEdit {
-                                                    width: 130px;
+                                                FieldLabel { text: "Max Distance (opt)"; width: 116px; }
+                                                StudioLineEdit {
+                                                    width: 135px;
+                                                    horizontal-stretch: 0;
+                                                    monospace: true;
                                                     placeholder-text: "default 10000";
                                                     text <=> AppState.sound-form-spatial-max-distance;
                                                 }
@@ -667,9 +773,12 @@ export component MainWindow inherits Window {
                                             }
                                             HorizontalLayout {
                                                 spacing: Theme.space-sm;
-                                                FieldLabel { text: "Rolloff Factor (opt)"; width: 120px; }
-                                                LineEdit {
-                                                    width: 130px;
+                                                cross-axis-alignment: center;
+                                                FieldLabel { text: "Rolloff Factor (opt)"; width: 112px; }
+                                                StudioLineEdit {
+                                                    width: 135px;
+                                                    horizontal-stretch: 0;
+                                                    monospace: true;
                                                     placeholder-text: "default 1 (0..10)";
                                                     text <=> AppState.sound-form-spatial-rolloff-factor;
                                                 }
@@ -681,13 +790,18 @@ export component MainWindow inherits Window {
 
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     Rectangle { horizontal-stretch: 1; }
-                                    Button {
-                                        text: "Clear Form";
+                                    StudioButton {
+                                        label: "Clear Form";
+                                        icon: IconSet.X;
+                                        variant: "ghost";
                                         clicked => { AppActions.reset-sound-form(); }
                                     }
-                                    Button {
-                                        text: "Save Leaf Sound";
+                                    StudioButton {
+                                        label: "Save Leaf Sound";
+                                        icon: IconSet.Save;
+                                        variant: "primary";
                                         clicked => { AppActions.save-sound(); }
                                     }
                                 }
@@ -724,6 +838,7 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         padding: Theme.space-sm;
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
 
                                         VerticalLayout {
                                             alignment: center;
@@ -744,12 +859,17 @@ export component MainWindow inherits Window {
                                             }
                                         }
 
-                                        Button {
-                                            text: "Edit";
+                                        StudioButton {
+                                            label: "Edit";
+                                            icon: IconSet.Pencil;
+                                            compact: true;
                                             clicked => { AppActions.select-sound(row.id); }
                                         }
-                                        Button {
-                                            text: "Remove";
+                                        StudioButton {
+                                            label: "Remove";
+                                            icon: IconSet.Trash2;
+                                            variant: "danger";
+                                            compact: true;
                                             clicked => { AppActions.remove-sound(row.id); }
                                         }
                                     }
@@ -763,25 +883,29 @@ export component MainWindow inherits Window {
 
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Bank Name / Key"; }
-                                    LineEdit {
-                                        width: 155px;
+                                    StudioLineEdit {
+                                        width: 145px;
+                                        horizontal-stretch: 0;
                                         placeholder-text: "core";
                                         text <=> AppState.bank-form-id;
                                     }
-                                    FieldLabel { text: "Sound IDs"; width: 75px; }
-                                    LineEdit {
+                                    FieldLabel { text: "Sound IDs"; width: 70px; }
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
                                         placeholder-text: "comma-separated sound IDs";
                                         text <=> AppState.bank-form-sounds;
                                     }
-                                    Button {
-                                        text: "Save Bank";
+                                    StudioButton {
+                                        label: "Save Bank";
+                                        icon: IconSet.Save;
+                                        variant: "primary";
                                         clicked => { AppActions.save-bank(); }
                                     }
                                 }
 
-                                CheckBox {
+                                StudioCheckBox {
                                     text: "Emit optional `id` matching bank key in exported JSON";
                                     checked <=> AppState.emit-bank-id;
                                     toggled => { AppActions.apply-export-settings(); }
@@ -819,6 +943,7 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         padding: Theme.space-sm;
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
 
                                         Text {
                                             text: "\{row.id} (\{row.declared-id}) -> sounds: [\{row.sounds-summary}]";
@@ -828,12 +953,17 @@ export component MainWindow inherits Window {
                                             vertical-alignment: center;
                                             horizontal-stretch: 1;
                                         }
-                                        Button {
-                                            text: "Edit";
+                                        StudioButton {
+                                            label: "Edit";
+                                            icon: IconSet.Pencil;
+                                            compact: true;
                                             clicked => { AppActions.select-bank(row.id); }
                                         }
-                                        Button {
-                                            text: "Remove";
+                                        StudioButton {
+                                            label: "Remove";
+                                            icon: IconSet.Trash2;
+                                            variant: "danger";
+                                            compact: true;
                                             clicked => { AppActions.remove-bank(row.id); }
                                         }
                                     }
@@ -847,22 +977,26 @@ export component MainWindow inherits Window {
 
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Snapshot ID"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
                                         placeholder-text: "underwater";
                                         text <=> AppState.snap-form-id;
                                     }
                                     FieldLabel { text: "Bus ID"; width: 50px; }
-                                    LineEdit {
-                                        width: 130px;
+                                    StudioLineEdit {
+                                        width: 125px;
+                                        horizontal-stretch: 0;
                                         placeholder-text: "master";
                                         text <=> AppState.snap-form-bus-id;
                                         accepted => { AppActions.select-snapshot-bus-override(AppState.snap-form-id, AppState.snap-form-bus-id); }
                                     }
-                                    FieldLabel { text: "Gain"; width: 40px; }
-                                    LineEdit {
-                                        width: 80px;
+                                    FieldLabel { text: "Gain"; width: 38px; }
+                                    StudioLineEdit {
+                                        width: 78px;
+                                        horizontal-stretch: 0;
+                                        monospace: true;
                                         placeholder-text: "0.5";
                                         text <=> AppState.snap-form-gain;
                                     }
@@ -870,35 +1004,47 @@ export component MainWindow inherits Window {
 
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Filter Override"; }
-                                    ComboBox {
-                                        width: 155px;
+                                    StudioComboBox {
+                                        width: 160px;
                                         model: ["inherit", "clear (null)", "lowpass", "highpass", "bandpass", "lowshelf", "highshelf", "peaking", "notch", "allpass", "reverb"];
                                         current-index <=> AppState.snap-form-filter-type-index;
                                         selected(_) => { AppActions.snapshot-filter-type-changed(self.current-index); }
                                     }
                                     Rectangle { horizontal-stretch: 1; }
-                                    Button {
-                                        text: "Save Bus Override";
+                                    StudioButton {
+                                        label: "Save Bus Override";
+                                        icon: IconSet.Save;
+                                        variant: "primary";
+                                        compact: true;
                                         clicked => { AppActions.save-snapshot-bus-override(); }
                                     }
-                                    Button {
-                                        text: "Remove Bus Override";
+                                    StudioButton {
+                                        label: "Remove Bus Override";
+                                        icon: IconSet.Trash2;
+                                        variant: "danger";
+                                        compact: true;
                                         clicked => { AppActions.remove-snapshot-bus-gain(AppState.snap-form-id, AppState.snap-form-bus-id); }
                                     }
                                 }
 
                                 if AppState.snap-form-filter-type-index >= 2 && AppState.snap-form-filter-type-index <= 9 : HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Frequency (Hz)"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         width: 120px;
+                                        horizontal-stretch: 0;
+                                        monospace: true;
                                         placeholder-text: "1000";
                                         text <=> AppState.snap-form-filter-frequency;
                                     }
                                     FieldLabel { text: "Q (opt)"; width: 55px; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         width: 110px;
+                                        horizontal-stretch: 0;
+                                        monospace: true;
                                         placeholder-text: "optional (> 0)";
                                         text <=> AppState.snap-form-filter-q;
                                     }
@@ -907,15 +1053,20 @@ export component MainWindow inherits Window {
 
                                 if AppState.snap-form-filter-type-index == 10 : HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Reverb Time (s)"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         width: 120px;
+                                        horizontal-stretch: 0;
+                                        monospace: true;
                                         placeholder-text: "optional (default 2)";
                                         text <=> AppState.snap-form-filter-reverb-time;
                                     }
                                     FieldLabel { text: "Reverb Decay"; width: 90px; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         width: 120px;
+                                        horizontal-stretch: 0;
+                                        monospace: true;
                                         placeholder-text: "optional (default 2)";
                                         text <=> AppState.snap-form-filter-reverb-decay;
                                     }
@@ -946,12 +1097,14 @@ export component MainWindow inherits Window {
                                             border-radius: Theme.radius-sm;
 
                                             TouchArea {
+                                                mouse-cursor: pointer;
                                                 clicked => { AppActions.select-snapshot-bus-override(AppState.active-snapshot-id, bo.bus-id); }
                                             }
 
                                             HorizontalLayout {
                                                 padding: 6px;
                                                 spacing: Theme.space-sm;
+                                                cross-axis-alignment: center;
 
                                                 Text {
                                                     text: "\{bo.bus-id}   |   \{bo.summary}";
@@ -962,12 +1115,17 @@ export component MainWindow inherits Window {
                                                     vertical-alignment: center;
                                                     horizontal-stretch: 1;
                                                 }
-                                                Button {
-                                                    text: bo.selected ? "Editing" : "Edit";
+                                                StudioButton {
+                                                    label: bo.selected ? "Editing" : "Edit";
+                                                    icon: IconSet.Pencil;
+                                                    compact: true;
                                                     clicked => { AppActions.select-snapshot-bus-override(AppState.active-snapshot-id, bo.bus-id); }
                                                 }
-                                                Button {
-                                                    text: "Remove";
+                                                StudioButton {
+                                                    label: "Remove";
+                                                    icon: IconSet.Trash2;
+                                                    variant: "danger";
+                                                    compact: true;
                                                     clicked => { AppActions.remove-snapshot-bus-gain(AppState.active-snapshot-id, bo.bus-id); }
                                                 }
                                             }
@@ -996,14 +1154,15 @@ export component MainWindow inherits Window {
                                         }
                                         HorizontalLayout {
                                             spacing: Theme.space-sm;
+                                            cross-axis-alignment: center;
                                             FieldLabel { text: "Target Bus ID"; }
-                                            LineEdit {
+                                            StudioLineEdit {
                                                 horizontal-stretch: 1;
                                                 placeholder-text: "reverb_aux";
                                                 text <=> AppState.snap-form-send-target;
                                             }
                                             FieldLabel { text: "Send Mode"; width: 75px; }
-                                            ComboBox {
+                                            StudioComboBox {
                                                 width: 190px;
                                                 model: ["multiply (0..4)", "remove base send (null)"];
                                                 current-index <=> AppState.snap-form-send-mode-index;
@@ -1011,19 +1170,28 @@ export component MainWindow inherits Window {
                                         }
                                         HorizontalLayout {
                                             spacing: Theme.space-sm;
+                                            cross-axis-alignment: center;
                                             if AppState.snap-form-send-mode-index == 0 : FieldLabel { text: "Multiplier"; }
-                                            if AppState.snap-form-send-mode-index == 0 : LineEdit {
+                                            if AppState.snap-form-send-mode-index == 0 : StudioLineEdit {
                                                 width: 110px;
+                                                horizontal-stretch: 0;
+                                                monospace: true;
                                                 placeholder-text: "0.0..4.0";
                                                 text <=> AppState.snap-form-send-multiplier;
                                             }
                                             Rectangle { horizontal-stretch: 1; }
-                                            Button {
-                                                text: "Save Send Override";
+                                            StudioButton {
+                                                label: "Save Send Override";
+                                                icon: IconSet.Save;
+                                                variant: "primary";
+                                                compact: true;
                                                 clicked => { AppActions.save-snapshot-bus-send(); }
                                             }
-                                            Button {
-                                                text: "Delete Send Override";
+                                            StudioButton {
+                                                label: "Delete Send Override";
+                                                icon: IconSet.Trash2;
+                                                variant: "danger";
+                                                compact: true;
                                                 clicked => { AppActions.delete-snapshot-bus-send(AppState.snap-form-send-target); }
                                             }
                                         }
@@ -1040,12 +1208,14 @@ export component MainWindow inherits Window {
                                             border-radius: Theme.radius-sm;
 
                                             TouchArea {
+                                                mouse-cursor: pointer;
                                                 clicked => { AppActions.select-snapshot-bus-send(snd.target-bus); }
                                             }
 
                                             HorizontalLayout {
                                                 padding: 6px;
                                                 spacing: Theme.space-sm;
+                                                cross-axis-alignment: center;
 
                                                 Text {
                                                     text: "-> \{snd.target-bus}   |   \{snd.value-display}";
@@ -1056,12 +1226,17 @@ export component MainWindow inherits Window {
                                                     vertical-alignment: center;
                                                     horizontal-stretch: 1;
                                                 }
-                                                Button {
-                                                    text: snd.selected ? "Editing" : "Edit";
+                                                StudioButton {
+                                                    label: snd.selected ? "Editing" : "Edit";
+                                                    icon: IconSet.Pencil;
+                                                    compact: true;
                                                     clicked => { AppActions.select-snapshot-bus-send(snd.target-bus); }
                                                 }
-                                                Button {
-                                                    text: "Delete";
+                                                StudioButton {
+                                                    label: "Delete";
+                                                    icon: IconSet.Trash2;
+                                                    variant: "danger";
+                                                    compact: true;
                                                     clicked => { AppActions.delete-snapshot-bus-send(snd.target-bus); }
                                                 }
                                             }
@@ -1101,6 +1276,7 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         padding: Theme.space-sm;
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
 
                                         Text {
                                             text: "\{row.id} -> \{row.buses-summary}";
@@ -1110,12 +1286,17 @@ export component MainWindow inherits Window {
                                             vertical-alignment: center;
                                             horizontal-stretch: 1;
                                         }
-                                        Button {
-                                            text: "Edit";
+                                        StudioButton {
+                                            label: "Edit";
+                                            icon: IconSet.Pencil;
+                                            compact: true;
                                             clicked => { AppActions.select-snapshot(row.id); }
                                         }
-                                        Button {
-                                            text: "Remove";
+                                        StudioButton {
+                                            label: "Remove";
+                                            icon: IconSet.Trash2;
+                                            variant: "danger";
+                                            compact: true;
                                             clicked => { AppActions.remove-snapshot(row.id); }
                                         }
                                     }
@@ -1135,11 +1316,21 @@ export component MainWindow inherits Window {
 
                                     HorizontalLayout {
                                         padding: Theme.space-sm;
+                                        spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
+
+                                        LucideIcon {
+                                            icon: IconSet.TriangleAlert;
+                                            size: Theme.icon-sm;
+                                            stroke: Theme.warning;
+                                        }
+
                                         Text {
                                             text: AppState.event-form-deferred-notice;
                                             color: Theme.warning;
                                             font-size: Theme.font-sm;
                                             font-weight: 600;
+                                            horizontal-stretch: 1;
                                             wrap: word-wrap;
                                         }
                                     }
@@ -1147,14 +1338,15 @@ export component MainWindow inherits Window {
 
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Event ID"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
                                         placeholder-text: "play_ping";
                                         text <=> AppState.event-form-id;
                                     }
                                     FieldLabel { text: "Action Type"; width: 80px; }
-                                    ComboBox {
+                                    StudioComboBox {
                                         width: 195px;
                                         model: [
                                             "play",
@@ -1178,8 +1370,9 @@ export component MainWindow inherits Window {
                                     || AppState.event-form-action-index == 2
                                     || AppState.event-form-action-index == 3 : HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Target Sound ID"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
                                         placeholder-text: "ping";
                                         text <=> AppState.event-form-target;
@@ -1190,8 +1383,9 @@ export component MainWindow inherits Window {
                                     spacing: 6px;
                                     HorizontalLayout {
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
                                         FieldLabel { text: "Target Sound ID"; }
-                                        LineEdit {
+                                        StudioLineEdit {
                                             horizontal-stretch: 1;
                                             placeholder-text: "ping";
                                             text <=> AppState.event-form-target;
@@ -1199,14 +1393,17 @@ export component MainWindow inherits Window {
                                     }
                                     HorizontalLayout {
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
                                         FieldLabel { text: "Stop Options"; }
-                                        CheckBox {
+                                        StudioCheckBox {
                                             text: "Allow Tail";
                                             checked <=> AppState.event-form-allow-tail;
                                         }
                                         FieldLabel { text: "Fade Out (ms, opt)"; width: 120px; }
-                                        LineEdit {
+                                        StudioLineEdit {
                                             width: 110px;
+                                            horizontal-stretch: 0;
+                                            monospace: true;
                                             placeholder-text: "250";
                                             text <=> AppState.event-form-fade-out;
                                         }
@@ -1216,8 +1413,9 @@ export component MainWindow inherits Window {
 
                                 if AppState.event-form-action-index == 4 : HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Snapshot Name"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
                                         placeholder-text: "underwater";
                                         text <=> AppState.event-form-snapshot-name;
@@ -1228,14 +1426,15 @@ export component MainWindow inherits Window {
                                     spacing: 6px;
                                     HorizontalLayout {
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
                                         FieldLabel { text: "Snapshot Name"; }
-                                        LineEdit {
+                                        StudioLineEdit {
                                             horizontal-stretch: 1;
                                             placeholder-text: "underwater";
                                             text <=> AppState.event-form-snapshot-name;
                                         }
                                         FieldLabel { text: "Modifier ID"; width: 75px; }
-                                        LineEdit {
+                                        StudioLineEdit {
                                             horizontal-stretch: 1;
                                             placeholder-text: "water_layer";
                                             text <=> AppState.event-form-modifier-id;
@@ -1243,9 +1442,12 @@ export component MainWindow inherits Window {
                                     }
                                     HorizontalLayout {
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
                                         FieldLabel { text: "Priority (opt)"; }
-                                        LineEdit {
+                                        StudioLineEdit {
                                             width: 160px;
+                                            horizontal-stretch: 0;
+                                            monospace: true;
                                             placeholder-text: "default 100";
                                             text <=> AppState.event-form-priority;
                                         }
@@ -1255,8 +1457,9 @@ export component MainWindow inherits Window {
 
                                 if AppState.event-form-action-index == 6 : HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Modifier ID"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
                                         placeholder-text: "water_layer";
                                         text <=> AppState.event-form-modifier-id;
@@ -1265,8 +1468,9 @@ export component MainWindow inherits Window {
 
                                 if AppState.event-form-action-index == 7 : HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Target Event ID"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
                                         placeholder-text: "other_event";
                                         text <=> AppState.event-form-target;
@@ -1275,8 +1479,9 @@ export component MainWindow inherits Window {
 
                                 if AppState.event-form-action-index == 8 || AppState.event-form-action-index == 9 : HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Target Bank ID"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
                                         placeholder-text: "core";
                                         text <=> AppState.event-form-target;
@@ -1287,8 +1492,9 @@ export component MainWindow inherits Window {
                                     spacing: 6px;
                                     HorizontalLayout {
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
                                         FieldLabel { text: "Target Tags"; }
-                                        LineEdit {
+                                        StudioLineEdit {
                                             horizontal-stretch: 1;
                                             placeholder-text: "comma-separated (e.g., intro, dialogue)";
                                             text <=> AppState.event-form-target-tags;
@@ -1296,8 +1502,9 @@ export component MainWindow inherits Window {
                                     }
                                     HorizontalLayout {
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
                                         FieldLabel { text: "Stop Active Voices"; }
-                                        ComboBox {
+                                        StudioComboBox {
                                             width: 160px;
                                             model: ["default (unset)", "true", "false"];
                                             current-index <=> AppState.event-form-stop-active-voices-index;
@@ -1319,15 +1526,20 @@ export component MainWindow inherits Window {
                                         }
                                         HorizontalLayout {
                                             spacing: Theme.space-sm;
+                                            cross-axis-alignment: center;
                                             FieldLabel { text: "Delay (ms, opt)"; }
-                                            LineEdit {
+                                            StudioLineEdit {
                                                 width: 110px;
+                                                horizontal-stretch: 0;
+                                                monospace: true;
                                                 placeholder-text: "0";
                                                 text <=> AppState.event-form-delay;
                                             }
                                             FieldLabel { text: "Probability (0..1, opt)"; width: 135px; }
-                                            LineEdit {
+                                            StudioLineEdit {
                                                 width: 110px;
+                                                horizontal-stretch: 0;
+                                                monospace: true;
                                                 placeholder-text: "1.0";
                                                 text <=> AppState.event-form-probability;
                                             }
@@ -1335,8 +1547,9 @@ export component MainWindow inherits Window {
                                         }
                                         HorizontalLayout {
                                             spacing: Theme.space-sm;
+                                            cross-axis-alignment: center;
                                             FieldLabel { text: "Tags (opt)"; }
-                                            LineEdit {
+                                            StudioLineEdit {
                                                 horizontal-stretch: 1;
                                                 placeholder-text: "comma-separated (e.g., ui, combat)";
                                                 text <=> AppState.event-form-tags;
@@ -1347,19 +1560,25 @@ export component MainWindow inherits Window {
 
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     Rectangle { horizontal-stretch: 1; }
-                                    Button {
-                                        text: "Clear Form";
+                                    StudioButton {
+                                        label: "Clear Form";
+                                        icon: IconSet.X;
+                                        variant: "ghost";
                                         clicked => { AppActions.reset-event-form(); }
                                     }
-                                    Button {
-                                        text: AppState.event-form-selected-action-index >= 0
+                                    StudioButton {
+                                        label: AppState.event-form-selected-action-index >= 0
                                             ? "Update Action #\{AppState.event-form-selected-action-index + 1}"
                                             : "Save Action";
+                                        icon: IconSet.Save;
+                                        variant: "primary";
                                         clicked => { AppActions.save-event-action(); }
                                     }
-                                    Button {
-                                        text: "Add Action";
+                                    StudioButton {
+                                        label: "Add Action";
+                                        icon: IconSet.Plus;
                                         clicked => { AppActions.add-event-action(); }
                                     }
                                 }
@@ -1389,7 +1608,8 @@ export component MainWindow inherits Window {
 
                                             HorizontalLayout {
                                                 padding: 6px;
-                                                spacing: Theme.space-sm;
+                                                spacing: Theme.space-xs;
+                                                cross-axis-alignment: center;
 
                                                 Text {
                                                     text: "\{act.label}: \{act.summary}";
@@ -1400,22 +1620,31 @@ export component MainWindow inherits Window {
                                                     horizontal-stretch: 1;
                                                     wrap: word-wrap;
                                                 }
-                                                Button {
-                                                    text: act.selected ? "Editing" : "Edit";
+                                                StudioButton {
+                                                    label: act.selected ? "Editing" : "Edit";
+                                                    icon: IconSet.Pencil;
+                                                    compact: true;
                                                     clicked => { AppActions.select-event-action(act.index); }
                                                 }
-                                                Button {
-                                                    text: "Up";
+                                                StudioButton {
+                                                    label: "Up";
+                                                    icon: IconSet.ArrowUp;
+                                                    compact: true;
                                                     enabled: act.can-move-up;
                                                     clicked => { AppActions.move-event-action-up(act.index); }
                                                 }
-                                                Button {
-                                                    text: "Down";
+                                                StudioButton {
+                                                    label: "Down";
+                                                    icon: IconSet.ArrowDown;
+                                                    compact: true;
                                                     enabled: act.can-move-down;
                                                     clicked => { AppActions.move-event-action-down(act.index); }
                                                 }
-                                                Button {
-                                                    text: "Remove";
+                                                StudioButton {
+                                                    label: "Remove";
+                                                    icon: IconSet.Trash2;
+                                                    variant: "danger";
+                                                    compact: true;
                                                     clicked => { AppActions.remove-event-action(act.index); }
                                                 }
                                             }
@@ -1455,6 +1684,7 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         padding: Theme.space-sm;
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
 
                                         Text {
                                             text: "\{row.id} -> \{row.actions-summary}";
@@ -1464,12 +1694,17 @@ export component MainWindow inherits Window {
                                             vertical-alignment: center;
                                             horizontal-stretch: 1;
                                         }
-                                        Button {
-                                            text: "Edit";
+                                        StudioButton {
+                                            label: "Edit";
+                                            icon: IconSet.Pencil;
+                                            compact: true;
                                             clicked => { AppActions.select-event(row.id); }
                                         }
-                                        Button {
-                                            text: "Remove";
+                                        StudioButton {
+                                            label: "Remove";
+                                            icon: IconSet.Trash2;
+                                            variant: "danger";
+                                            compact: true;
                                             clicked => { AppActions.remove-event(row.id); }
                                         }
                                     }
@@ -1483,28 +1718,35 @@ export component MainWindow inherits Window {
 
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "Asset Stem"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
                                         placeholder-text: "ping";
                                         text <=> AppState.asset-form-stem;
                                     }
-                                    Button {
-                                        text: "Save WAV Ref";
+                                    StudioButton {
+                                        label: "Save WAV Ref";
+                                        icon: IconSet.Save;
+                                        variant: "primary";
                                         clicked => { AppActions.save-asset(); }
                                     }
                                 }
 
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
                                     FieldLabel { text: "WAV Source Path"; }
-                                    LineEdit {
+                                    StudioLineEdit {
                                         horizontal-stretch: 1;
+                                        monospace: true;
                                         placeholder-text: "raw/ping.wav";
                                         text <=> AppState.asset-form-source-path;
                                     }
-                                    Button {
-                                        text: "Browse WAV...";
+                                    StudioButton {
+                                        label: "Browse WAV...";
+                                        icon: IconSet.FolderOpen;
+                                        compact: true;
                                         clicked => { AppActions.browse-wav-for-asset(); }
                                     }
                                 }
@@ -1544,6 +1786,7 @@ export component MainWindow inherits Window {
 
                                         HorizontalLayout {
                                             spacing: Theme.space-sm;
+                                            cross-axis-alignment: center;
                                             Text {
                                                 text: "Sound: \{row.sound-id} | Stem: \{row.stem} | Export: \{row.export-asset-path}";
                                                 color: Theme.text-primary;
@@ -1553,16 +1796,23 @@ export component MainWindow inherits Window {
                                                 vertical-alignment: center;
                                                 wrap: word-wrap;
                                             }
-                                            Button {
-                                                text: "Validate WAV";
+                                            StudioButton {
+                                                label: "Validate WAV";
+                                                icon: IconSet.ShieldCheck;
+                                                compact: true;
                                                 clicked => { AppActions.validate-asset(row.stem); }
                                             }
-                                            Button {
-                                                text: "Edit";
+                                            StudioButton {
+                                                label: "Edit";
+                                                icon: IconSet.Pencil;
+                                                compact: true;
                                                 clicked => { AppActions.select-asset(row.stem); }
                                             }
-                                            Button {
-                                                text: "Remove";
+                                            StudioButton {
+                                                label: "Remove";
+                                                icon: IconSet.Trash2;
+                                                variant: "danger";
+                                                compact: true;
                                                 clicked => { AppActions.remove-asset(row.stem); }
                                             }
                                         }
@@ -1599,26 +1849,33 @@ export component MainWindow inherits Window {
 
                                     HorizontalLayout {
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
                                         FieldLabel { text: "Project File"; }
-                                        LineEdit {
+                                        StudioLineEdit {
                                             horizontal-stretch: 1;
+                                            monospace: true;
                                             placeholder-text: "Path to .studio.json (or use Browse / Save As)";
                                             text <=> AppState.project-path-input;
                                         }
-                                        Button {
-                                            text: "Browse...";
+                                        StudioButton {
+                                            label: "Browse...";
+                                            icon: IconSet.FolderOpen;
+                                            compact: true;
                                             clicked => { AppActions.browse-project(); }
                                         }
-                                        Button {
-                                            text: "Open .studio.json";
+                                        StudioButton {
+                                            label: "Open .studio.json";
+                                            icon: IconSet.FolderOpen;
+                                            compact: true;
                                             clicked => { AppActions.open-project(); }
                                         }
                                     }
 
                                     HorizontalLayout {
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
                                         FieldLabel { text: "Project Name"; }
-                                        LineEdit {
+                                        StudioLineEdit {
                                             horizontal-stretch: 1;
                                             placeholder-text: "Project Name";
                                             text <=> AppState.project-name;
@@ -1633,15 +1890,19 @@ export component MainWindow inherits Window {
 
                                     HorizontalLayout {
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
                                         FieldLabel { text: "Target Console"; }
-                                        LineEdit {
+                                        StudioLineEdit {
                                             width: 90px;
+                                            horizontal-stretch: 0;
+                                            monospace: true;
                                             placeholder-text: "0.3.0";
                                             text <=> AppState.target-console-version;
                                         }
                                         FieldLabel { text: "Pinned Commit"; width: 95px; }
-                                        LineEdit {
+                                        StudioLineEdit {
                                             horizontal-stretch: 1;
+                                            monospace: true;
                                             placeholder-text: "Pinned commit SHA (optional)";
                                             text <=> AppState.target-console-commit;
                                         }
@@ -1649,18 +1910,25 @@ export component MainWindow inherits Window {
 
                                     HorizontalLayout {
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
                                         FieldLabel { text: "Source WAV Dir"; }
-                                        LineEdit {
+                                        StudioLineEdit {
                                             horizontal-stretch: 1;
+                                            monospace: true;
                                             placeholder-text: "Optional source WAV folder (e.g., raw or raw-assets)";
                                             text <=> AppState.source-wav-dir;
                                         }
-                                        Button {
-                                            text: "Browse...";
+                                        StudioButton {
+                                            label: "Browse...";
+                                            icon: IconSet.FolderOpen;
+                                            compact: true;
                                             clicked => { AppActions.browse-source-wav-dir(); }
                                         }
-                                        Button {
-                                            text: "Apply Metadata";
+                                        StudioButton {
+                                            label: "Apply Metadata";
+                                            icon: IconSet.Check;
+                                            variant: "primary";
+                                            compact: true;
                                             clicked => { AppActions.apply-metadata(); }
                                         }
                                     }
@@ -1672,15 +1940,17 @@ export component MainWindow inherits Window {
 
                                     HorizontalLayout {
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
                                         FieldLabel { text: "Packaging Mode"; }
-                                        ComboBox {
-                                            width: 220px;
+                                        StudioComboBox {
+                                            width: 215px;
                                             model: ["Combined JSON", "Split JSON", "ES / TypeScript Barrel"];
                                             current-index <=> AppState.packaging-mode-index;
                                         }
-                                        FieldLabel { text: "Base URL"; width: 70px; }
-                                        LineEdit {
+                                        FieldLabel { text: "Base URL"; width: 68px; }
+                                        StudioLineEdit {
                                             horizontal-stretch: 1;
+                                            monospace: true;
                                             placeholder-text: "assets";
                                             text <=> AppState.asset-base-url;
                                         }
@@ -1688,31 +1958,37 @@ export component MainWindow inherits Window {
 
                                     HorizontalLayout {
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
                                         FieldLabel { text: "Export Destination"; }
-                                        LineEdit {
+                                        StudioLineEdit {
                                             horizontal-stretch: 1;
+                                            monospace: true;
                                             placeholder-text: "path/to/export_out";
                                             text <=> AppState.export-output-dir;
                                         }
-                                        Button {
-                                            text: "Browse...";
+                                        StudioButton {
+                                            label: "Browse...";
+                                            icon: IconSet.FolderOpen;
+                                            compact: true;
                                             clicked => { AppActions.browse-export-output-dir(); }
                                         }
                                     }
 
                                     HorizontalLayout {
                                         spacing: Theme.space-lg;
-                                        CheckBox {
+                                        cross-axis-alignment: center;
+                                        StudioCheckBox {
                                             text: "Emit CLI hand-off (aliases.json)";
                                             checked <=> AppState.emit-cli-handoff;
                                         }
-                                        CheckBox {
+                                        StudioCheckBox {
                                             text: "Emit optional bank.id";
                                             checked <=> AppState.emit-bank-id;
                                         }
+                                        Rectangle { horizontal-stretch: 1; }
                                     }
 
-                                    CheckBox {
+                                    StudioCheckBox {
                                         text: "Emit SceneGridRegistry augmentation (TS Barrel; requires @scene-grid/engine)";
                                         checked <=> AppState.emit-registry-augmentation;
                                     }
@@ -1738,21 +2014,27 @@ export component MainWindow inherits Window {
 
                                     HorizontalLayout {
                                         spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
                                         FieldLabel { text: "RAM Quota (MiB)"; }
-                                        LineEdit {
-                                            width: 110px;
+                                        StudioLineEdit {
+                                            width: 105px;
+                                            horizontal-stretch: 0;
+                                            monospace: true;
                                             placeholder-text: "50 (default)";
                                             text <=> AppState.export-ram-quota-mb;
                                         }
-                                        FieldLabel { text: "Voice Limit"; width: 75px; }
-                                        LineEdit {
-                                            width: 100px;
+                                        FieldLabel { text: "Voice Limit"; width: 72px; }
+                                        StudioLineEdit {
+                                            width: 98px;
+                                            horizontal-stretch: 0;
+                                            monospace: true;
                                             placeholder-text: "32 (default)";
                                             text <=> AppState.export-global-voice-limit;
                                         }
-                                        FieldLabel { text: "PRNG Seed"; width: 75px; }
-                                        LineEdit {
+                                        FieldLabel { text: "PRNG Seed"; width: 72px; }
+                                        StudioLineEdit {
                                             horizontal-stretch: 1;
+                                            monospace: true;
                                             placeholder-text: "optional u64";
                                             text <=> AppState.export-seed;
                                         }
@@ -1779,18 +2061,24 @@ export component MainWindow inherits Window {
 
                                     HorizontalLayout {
                                         spacing: Theme.space-sm;
-                                        Button {
-                                            text: "Apply Export Options";
+                                        cross-axis-alignment: center;
+                                        StudioButton {
+                                            label: "Apply Export Options";
+                                            icon: IconSet.Check;
                                             clicked => { AppActions.apply-export-settings(); }
                                         }
-                                        Button {
-                                            text: "Plan Export (Dry Run)";
+                                        StudioButton {
+                                            label: "Plan Export (Dry Run)";
+                                            icon: IconSet.Play;
                                             clicked => { AppActions.plan-export(); }
                                         }
-                                        Button {
-                                            text: "Export Package";
+                                        StudioButton {
+                                            label: "Export Package";
+                                            icon: IconSet.FolderOutput;
+                                            variant: "primary";
                                             clicked => { AppActions.export-package(); }
                                         }
+                                        Rectangle { horizontal-stretch: 1; }
                                     }
 
                                     SubPanel {
@@ -1847,6 +2135,7 @@ export component MainWindow inherits Window {
 
                     HorizontalLayout {
                         spacing: Theme.space-sm;
+                        cross-axis-alignment: center;
 
                         BadgePill {
                             label: "UNSAVED CHANGES";
@@ -1873,17 +2162,24 @@ export component MainWindow inherits Window {
 
                     HorizontalLayout {
                         spacing: Theme.space-sm;
+                        cross-axis-alignment: center;
                         Rectangle { horizontal-stretch: 1; }
-                        Button {
-                            text: "Save";
+                        StudioButton {
+                            label: "Save";
+                            icon: IconSet.Save;
+                            variant: "primary";
                             clicked => { AppActions.confirm-unsaved-save(); }
                         }
-                        Button {
-                            text: "Discard";
+                        StudioButton {
+                            label: "Discard";
+                            icon: IconSet.Trash2;
+                            variant: "danger";
                             clicked => { AppActions.confirm-unsaved-discard(); }
                         }
-                        Button {
-                            text: "Cancel";
+                        StudioButton {
+                            label: "Cancel";
+                            icon: IconSet.X;
+                            variant: "ghost";
                             clicked => { AppActions.confirm-unsaved-cancel(); }
                         }
                     }

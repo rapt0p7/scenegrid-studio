@@ -22,4 +22,5 @@ windows = { version = "0.62", features = [
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Controls_Dialogs"] }
 
 [build-dependencies]
+lucide-slint = "1.91.0"
 slint-build = "1.19"

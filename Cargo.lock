@@ -2517,6 +2517,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "lucide-slint"
+version = "1.91.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dfc56cf8bac705b8677ed5c0d991e8410b8f0f23ea805514ff3e679a195e6a92"
+
+[[package]]
 name = "lyon_algorithms"
 version = "1.0.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3741,6 +3747,7 @@ dependencies = [
 name = "scenegrid-studio"
 version = "0.1.0"
 dependencies = [
+ "lucide-slint",
  "slint",
  "slint-build",
  "studio-core",

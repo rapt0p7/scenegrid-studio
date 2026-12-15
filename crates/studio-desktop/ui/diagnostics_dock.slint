@@ -1,10 +1,11 @@
-import { Button, ScrollView } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
+import { IconSet, LucideIcon } from "icons.slint";
 import { Theme } from "theme.slint";
 import { AppState, AppActions } from "types.slint";
-import { BadgePill } from "components.slint";
+import { BadgePill, StudioButton } from "components.slint";
 
 export component DiagnosticsDock inherits Rectangle {
-    height: AppState.diagnostics-dock-expanded ? 176px : 34px;
+    height: AppState.diagnostics-dock-expanded ? 180px : 36px;
     background: Theme.bg-panel;
     border-color: Theme.border-default;
     border-width: 1px;
@@ -13,16 +14,18 @@ export component DiagnosticsDock inherits Rectangle {
     VerticalLayout {
         padding-left: Theme.space-sm;
         padding-right: Theme.space-sm;
-        padding-top: 2px;
-        padding-bottom: 2px;
+        padding-top: Theme.space-xs;
+        padding-bottom: Theme.space-xs;
         spacing: Theme.space-xs;
 
         HorizontalLayout {
-            height: 28px;
+            height: Theme.row-height;
             spacing: Theme.space-sm;
+            cross-axis-alignment: center;
 
             Rectangle {
                 horizontal-stretch: 1;
+                height: Theme.row-height;
                 border-radius: Theme.radius-sm;
                 background: header-touch.has-hover ? Theme.bg-hover : transparent;
 
@@ -35,13 +38,12 @@ export component DiagnosticsDock inherits Rectangle {
                     padding-left: Theme.space-xs;
                     padding-right: Theme.space-xs;
                     spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
 
-                    Text {
-                        text: AppState.diagnostics-dock-expanded ? "v" : "^";
-                        color: Theme.text-muted;
-                        font-size: Theme.font-xs;
-                        font-weight: 700;
-                        vertical-alignment: center;
+                    LucideIcon {
+                        icon: AppState.diagnostics-dock-expanded ? IconSet.ChevronDown : IconSet.ChevronUp;
+                        size: Theme.icon-sm;
+                        stroke: Theme.text-muted;
                     }
 
                     Text {
@@ -50,27 +52,64 @@ export component DiagnosticsDock inherits Rectangle {
                         font-size: Theme.font-md;
                         font-weight: 700;
                         vertical-alignment: center;
+                        horizontal-stretch: 0;
                     }
 
-                    if AppState.error-count > 0 : BadgePill {
-                        label: "\{AppState.error-count}E";
-                        fg: Theme.error;
-                        bg: Theme.error-subtle;
-                        border: Theme.error-border;
+                    if AppState.error-count > 0 : HorizontalLayout {
+                        spacing: Theme.space-xs;
+                        horizontal-stretch: 0;
+                        cross-axis-alignment: center;
+
+                        LucideIcon {
+                            icon: IconSet.CircleAlert;
+                            size: Theme.icon-sm;
+                            stroke: Theme.error;
+                        }
+
+                        BadgePill {
+                            label: "\{AppState.error-count}E";
+                            fg: Theme.error;
+                            bg: Theme.error-subtle;
+                            border: Theme.error-border;
+                        }
                     }
 
-                    if AppState.warning-count > 0 : BadgePill {
-                        label: "\{AppState.warning-count}W";
-                        fg: Theme.warning;
-                        bg: Theme.warning-subtle;
-                        border: Theme.warning-border;
+                    if AppState.warning-count > 0 : HorizontalLayout {
+                        spacing: Theme.space-xs;
+                        horizontal-stretch: 0;
+                        cross-axis-alignment: center;
+
+                        LucideIcon {
+                            icon: IconSet.TriangleAlert;
+                            size: Theme.icon-sm;
+                            stroke: Theme.warning;
+                        }
+
+                        BadgePill {
+                            label: "\{AppState.warning-count}W";
+                            fg: Theme.warning;
+                            bg: Theme.warning-subtle;
+                            border: Theme.warning-border;
+                        }
                     }
 
-                    if AppState.error-count == 0 && AppState.warning-count == 0 : BadgePill {
-                        label: "OK";
-                        fg: Theme.success;
-                        bg: Theme.success-subtle;
-                        border: Theme.success-border;
+                    if AppState.error-count == 0 && AppState.warning-count == 0 : HorizontalLayout {
+                        spacing: Theme.space-xs;
+                        horizontal-stretch: 0;
+                        cross-axis-alignment: center;
+
+                        LucideIcon {
+                            icon: IconSet.CircleCheck;
+                            size: Theme.icon-sm;
+                            stroke: Theme.success;
+                        }
+
+                        BadgePill {
+                            label: "OK";
+                            fg: Theme.success;
+                            bg: Theme.success-subtle;
+                            border: Theme.success-border;
+                        }
                     }
 
                     Text {
@@ -86,8 +125,10 @@ export component DiagnosticsDock inherits Rectangle {
                 }
             }
 
-            Button {
-                text: "Preflight";
+            StudioButton {
+                label: "Preflight";
+                icon: IconSet.ShieldCheck;
+                compact: true;
                 clicked => { AppActions.run-preflight(); }
             }
         }
@@ -130,13 +171,21 @@ export component DiagnosticsDock inherits Rectangle {
                     HorizontalLayout {
                         padding: Theme.space-sm;
                         spacing: Theme.space-sm;
+                        cross-axis-alignment: center;
 
                         VerticalLayout {
-                            spacing: 2px;
+                            spacing: Theme.space-2xs;
                             horizontal-stretch: 1;
 
                             HorizontalLayout {
-                                spacing: Theme.space-sm;
+                                spacing: Theme.space-xs;
+                                cross-axis-alignment: center;
+
+                                LucideIcon {
+                                    icon: diag.severity == "error" ? IconSet.CircleAlert : IconSet.TriangleAlert;
+                                    size: Theme.icon-sm;
+                                    stroke: diag.severity == "error" ? Theme.error : Theme.warning;
+                                }
 
                                 BadgePill {
                                     label: diag.severity == "error" ? "ERROR" : "WARN";
@@ -148,6 +197,7 @@ export component DiagnosticsDock inherits Rectangle {
                                 Text {
                                     text: diag.code;
                                     color: diag.severity == "error" ? Theme.error : Theme.warning;
+                                    font-family: Theme.font-mono;
                                     font-size: Theme.font-sm;
                                     font-weight: 700;
                                     vertical-alignment: center;
@@ -159,6 +209,7 @@ export component DiagnosticsDock inherits Rectangle {
                             Text {
                                 text: "\{diag.entity-type}  |  id=\{diag.entity-id}  |  field=\{diag.field-path}";
                                 color: Theme.text-secondary;
+                                font-family: Theme.font-mono;
                                 font-size: Theme.font-sm;
                                 wrap: word-wrap;
                             }
@@ -171,12 +222,24 @@ export component DiagnosticsDock inherits Rectangle {
                             }
                         }
 
-                        Text {
-                            text: "Jump ->";
-                            color: diag.severity == "error" ? Theme.error : Theme.warning;
-                            font-size: Theme.font-sm;
-                            font-weight: 700;
-                            vertical-alignment: center;
+                        HorizontalLayout {
+                            spacing: Theme.space-xs;
+                            horizontal-stretch: 0;
+                            cross-axis-alignment: center;
+
+                            Text {
+                                text: "Jump";
+                                color: diag.severity == "error" ? Theme.error : Theme.warning;
+                                font-size: Theme.font-sm;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+
+                            LucideIcon {
+                                icon: IconSet.ArrowRight;
+                                size: Theme.icon-sm;
+                                stroke: diag.severity == "error" ? Theme.error : Theme.warning;
+                            }
                         }
                     }
                 }

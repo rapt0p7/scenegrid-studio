@@ -1,65 +1,90 @@
 // Native dark DAW design tokens for SceneGrid Studio.
 
+import "./fonts/MedeoSans-Regular.ttf";
+import "./fonts/MedeoSans-Bold.ttf";
+import "./fonts/MedeoMono-Regular.ttf";
+import "./fonts/MedeoMono-Medium.ttf";
+import "./fonts/MedeoMono-SemiBold.ttf";
+import "./fonts/MedeoMono-Bold.ttf";
+
 export global Theme {
     // Surfaces
-    out property <color> bg-app: #111113;
-    out property <color> bg-panel: #141416;
-    out property <color> bg-surface: #18191b;
-    out property <color> bg-surface-elevated: #1f2124;
-    out property <color> bg-input: #16171a;
-    out property <color> bg-hover: #212225;
-    out property <color> bg-selected: #14283a;
-    out property <color> bg-active: #272a2d;
-    out property <color> bg-backdrop: #09090bcc;
+    out property <color> bg-app: #0e0e0d;
+    out property <color> bg-board: #0b0b0a;
+    out property <color> bg-panel: #151513;
+    out property <color> bg-surface: #151513;
+    out property <color> bg-surface-elevated: #222220;
+    out property <color> bg-surface-alt: #242422;
+    out property <color> bg-input: #0e0e0d;
+    out property <color> bg-hover: #222220;
+    out property <color> bg-selected: #3a1e0e;
+    out property <color> bg-selected-subtle: #26150b;
+    out property <color> bg-active: #2a2a27;
+    out property <color> bg-backdrop: #080807cc;
 
     // Borders
-    out property <color> border-subtle: #272a2d;
-    out property <color> border-default: #363a3f;
-    out property <color> border-strong: #43484e;
-    out property <color> border-focus: #0090ff;
+    out property <color> border-subtle: #222220;
+    out property <color> border-default: #2a2a27;
+    out property <color> border-strong: #3d3d38;
+    out property <color> border-wire: #52524d;
+    out property <color> border-focus: #ff6a1a;
 
     // Text
-    out property <color> text-primary: #edeef0;
-    out property <color> text-secondary: #b0b4ba;
-    out property <color> text-muted: #868b94;
-    out property <color> text-on-accent: #ffffff;
-    out property <color> text-on-warning: #1c2024;
+    out property <color> text-primary: #f6f6f4;
+    out property <color> text-secondary: #ababa5;
+    out property <color> text-muted: #7c7c76;
+    out property <color> text-on-accent: #0e0e0d;
+    out property <color> text-on-warning: #0e0e0d;
+    out property <color> ink-white: #ffffff;
 
     // Semantic accents
-    out property <color> accent: #0090ff;
-    out property <color> accent-hover: #26a0ff;
-    out property <color> accent-subtle: #14283a;
-    out property <color> accent-border: #2870bd;
+    out property <color> accent: #ff6a1a;
+    out property <color> accent-hover: #ff823d;
+    out property <color> accent-subtle: #3a1e0e;
+    out property <color> accent-border: #9a3e0d;
 
-    out property <color> success: #30a46c;
-    out property <color> success-subtle: #132d21;
-    out property <color> success-border: #20573e;
+    out property <color> info: #3fa9f5;
+    out property <color> info-subtle: #102a3d;
+    out property <color> info-border: #1e5f8c;
 
-    out property <color> warning: #ffc53d;
-    out property <color> warning-subtle: #2b2210;
-    out property <color> warning-border: #664c18;
+    out property <color> success: #5ee07a;
+    out property <color> success-subtle: #132b1a;
+    out property <color> success-border: #1b8a35;
 
-    out property <color> error: #e5484d;
-    out property <color> error-subtle: #2b1619;
-    out property <color> error-border: #69282d;
+    out property <color> warning: #ffd54a;
+    out property <color> warning-subtle: #2b2310;
+    out property <color> warning-badge: #382e12;
+    out property <color> warning-border: #755c14;
+
+    out property <color> error: #ff5a52;
+    out property <color> error-subtle: #2b1615;
+    out property <color> error-row: #2e1615;
+    out property <color> error-chip: #2a1312;
+    out property <color> error-border: #7a2b27;
 
     // Domain badges
-    out property <color> sidechain: #ef4444;
-    out property <color> sidechain-subtle: #2e1618;
-    out property <color> sidechain-border: #72232d;
+    out property <color> fx: #ffd54a;
+    out property <color> fx-subtle: #382e12;
+    out property <color> fx-border: #b38600;
 
-    out property <color> override: #ffc53d;
-    out property <color> override-subtle: #2b2210;
-    out property <color> override-border: #714f19;
+    out property <color> sidechain: #ff5a52;
+    out property <color> sidechain-subtle: #2a1312;
+    out property <color> sidechain-border: #7a2b27;
 
-    out property <color> spatial: #2dd4bf;
-    out property <color> spatial-subtle: #132c29;
-    out property <color> spatial-border: #207e73;
+    out property <color> override: #ffd54a;
+    out property <color> override-subtle: #382e12;
+    out property <color> override-border: #755c14;
 
-    out property <color> send-badge: #818cf8;
-    out property <color> send-badge-subtle: #1e1b3a;
+    out property <color> spatial: #2fc4a0;
+    out property <color> spatial-subtle: #0f2a27;
+    out property <color> spatial-border: #0f7f89;
+
+    out property <color> send-badge: #7b6cf6;
+    out property <color> send-badge-subtle: #1d1a38;
+    out property <color> send-badge-border: #4f46a5;
 
     // Spacing
+    out property <length> space-2xs: 2px;
     out property <length> space-xs: 4px;
     out property <length> space-sm: 8px;
     out property <length> space-md: 12px;
@@ -72,11 +97,25 @@ export global Theme {
     out property <length> radius-md: 6px;
     out property <length> radius-lg: 8px;
 
+    // Layout & Control Sizing
+    out property <length> header-height: 40px;
+    out property <length> pane-bar-height: 32px;
+    out property <length> control-height: 28px;
+    out property <length> button-height: 28px;
+    out property <length> button-sm-height: 24px;
+    out property <length> badge-height: 18px;
+    out property <length> row-height: 28px;
+    out property <length> entity-row-height: 26px;
+    out property <length> icon-xs: 12px;
+    out property <length> icon-sm: 13px;
+    out property <length> icon-md: 15px;
+
     // Typography
+    out property <string> font-sans: "Medeo Sans";
+    out property <string> font-mono: "Medeo Mono";
     out property <length> font-xs: 10px;
     out property <length> font-sm: 11px;
     out property <length> font-md: 12px;
     out property <length> font-lg: 15px;
     out property <length> font-xl: 18px;
-    out property <string> font-mono: "Consolas";
 }
