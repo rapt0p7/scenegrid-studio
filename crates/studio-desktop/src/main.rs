@@ -31,6 +31,11 @@ fn format_bus_sidechain_summary(
     }
 }
 
+fn string_model(items: Vec<String>) -> ModelRc<SharedString> {
+    let shared: Vec<SharedString> = items.into_iter().map(Into::into).collect();
+    ModelRc::new(VecModel::from(shared))
+}
+
 fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     let status = ctrl.application_status();
     let state = ui.global::<AppState>();
@@ -170,8 +175,22 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         .collect();
     state.set_diagnostics(ModelRc::new(VecModel::from(diag_rows)));
 
+    // Sync sorted available entity IDs and active existing IDs
+    let avail_sounds = ctrl.available_sound_ids();
+    let avail_sounds_len = avail_sounds.len();
+    state.set_available_bus_ids(string_model(ctrl.available_bus_ids()));
+    state.set_available_sound_ids(string_model(avail_sounds));
+    state.set_available_bank_ids(string_model(ctrl.available_bank_ids()));
+    state.set_available_snapshot_ids(string_model(ctrl.available_snapshot_ids()));
+    state.set_available_event_ids(string_model(ctrl.available_event_ids()));
+
+    state.set_active_bus_id(ctrl.active_bus_id().unwrap_or_default().into());
+    state.set_active_sound_id(ctrl.active_sound_id().unwrap_or_default().into());
+    state.set_active_bank_id(ctrl.active_bank_id().unwrap_or_default().into());
+
     // Sync active form fields
     state.set_bus_form_id(ctrl.bus_form.id.clone().into());
+    state.set_bus_rename_input(ctrl.bus_rename_input.clone().into());
     state.set_bus_form_gain(ctrl.bus_form.gain.clone().into());
     state.set_bus_form_send_target(ctrl.bus_form.send_target.clone().into());
     state.set_bus_form_send_gain(ctrl.bus_form.send_gain.clone().into());
@@ -183,6 +202,7 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_bus_form_filter_reverb_decay(ctrl.bus_form.filter_reverb_decay.clone().into());
 
     state.set_sound_form_id(ctrl.sound_form.id.clone().into());
+    state.set_sound_rename_input(ctrl.sound_rename_input.clone().into());
     state.set_sound_form_bus_id(ctrl.sound_form.bus_id.clone().into());
     state.set_sound_form_source_path(ctrl.sound_form.source_path.clone().into());
     state.set_sound_form_stem(ctrl.sound_form.stem.clone().into());
@@ -210,9 +230,11 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     );
 
     state.set_bank_form_id(ctrl.bank_form.id.clone().into());
+    state.set_bank_rename_input(ctrl.bank_rename_input.clone().into());
     state.set_bank_form_sounds(ctrl.bank_form.sounds.clone().into());
 
     state.set_snap_form_id(ctrl.snapshot_form.id.clone().into());
+    state.set_snap_rename_input(ctrl.snapshot_rename_input.clone().into());
     state.set_snap_form_bus_id(ctrl.snapshot_form.bus_id.clone().into());
     state.set_snap_form_gain(ctrl.snapshot_form.gain.clone().into());
     state.set_snap_form_filter_type_index(ctrl.snapshot_form.filter_type_index);
@@ -225,6 +247,7 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_snap_form_send_multiplier(ctrl.snapshot_form.send_multiplier.clone().into());
 
     state.set_event_form_id(ctrl.event_form.id.clone().into());
+    state.set_event_rename_input(ctrl.event_rename_input.clone().into());
     state.set_event_form_deferred_notice(ctrl.selected_deferred_event_action_notice().into());
     state.set_event_form_action_index(ctrl.event_form.action_index);
     state.set_event_form_target(ctrl.event_form.target.clone().into());
@@ -241,6 +264,63 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
 
     state.set_asset_form_stem(ctrl.asset_form.stem.clone().into());
     state.set_asset_form_source_path(ctrl.asset_form.source_path.clone().into());
+
+    // Sync Reference Picker options, indices, and missing-reference flags (options before index)
+    let bus_send_picker = ctrl.bus_send_target_picker();
+    state.set_bus_send_target_options(string_model(bus_send_picker.options));
+    state.set_bus_send_target_index(bus_send_picker.selected_index);
+    state.set_bus_send_target_missing(bus_send_picker.is_missing);
+
+    let sound_bus_picker = ctrl.sound_bus_id_picker();
+    state.set_sound_bus_id_options(string_model(sound_bus_picker.options));
+    state.set_sound_bus_id_index(sound_bus_picker.selected_index);
+    state.set_sound_bus_id_missing(sound_bus_picker.is_missing);
+
+    let sound_bank_picker = ctrl.sound_bank_id_picker();
+    state.set_sound_bank_id_options(string_model(sound_bank_picker.options));
+    state.set_sound_bank_id_index(sound_bank_picker.selected_index);
+    state.set_sound_bank_id_missing(sound_bank_picker.is_missing);
+
+    let sound_tail_picker = ctrl.sound_tail_picker();
+    state.set_sound_tail_options(string_model(sound_tail_picker.options));
+    state.set_sound_tail_index(sound_tail_picker.selected_index);
+    state.set_sound_tail_missing(sound_tail_picker.is_missing);
+
+    let snap_bus_picker = ctrl.snapshot_bus_id_picker();
+    state.set_snap_bus_id_options(string_model(snap_bus_picker.options));
+    state.set_snap_bus_id_index(snap_bus_picker.selected_index);
+    state.set_snap_bus_id_missing(snap_bus_picker.is_missing);
+
+    let snap_send_picker = ctrl.snapshot_send_target_picker();
+    state.set_snap_send_target_options(string_model(snap_send_picker.options));
+    state.set_snap_send_target_index(snap_send_picker.selected_index);
+    state.set_snap_send_target_missing(snap_send_picker.is_missing);
+
+    let event_target_picker = ctrl.event_target_picker();
+    state.set_event_target_options(string_model(event_target_picker.options));
+    state.set_event_target_index(event_target_picker.selected_index);
+    state.set_event_target_missing(event_target_picker.is_missing);
+
+    let event_snapshot_picker = ctrl.event_snapshot_name_picker();
+    state.set_event_snapshot_options(string_model(event_snapshot_picker.options));
+    state.set_event_snapshot_index(event_snapshot_picker.selected_index);
+    state.set_event_snapshot_missing(event_snapshot_picker.is_missing);
+
+    let ducking_bus_opts = ctrl.ducking_bus_picker_options();
+    let ducking_bus_len = ducking_bus_opts.len();
+    state.set_sound_ducking_bus_picker_options(string_model(ducking_bus_opts));
+    let cur_duck_idx = state.get_sound_ducking_bus_picker_index();
+    if ducking_bus_len == 0 || cur_duck_idx < 0 || cur_duck_idx as usize >= ducking_bus_len {
+        state.set_sound_ducking_bus_picker_index(0);
+    }
+
+    let cur_bank_snd_idx = state.get_bank_sound_picker_index();
+    if avail_sounds_len == 0
+        || cur_bank_snd_idx < 0
+        || cur_bank_snd_idx as usize >= avail_sounds_len
+    {
+        state.set_bank_sound_picker_index(0);
+    }
 
     state.set_packaging_mode_index(ctrl.packaging_mode_index);
     state.set_export_output_dir(ctrl.export_output_dir_input.clone().into());
@@ -269,6 +349,7 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.source_wav_dir_input = state.get_source_wav_dir().into();
 
     ctrl.bus_form.id = state.get_bus_form_id().into();
+    ctrl.bus_rename_input = state.get_bus_rename_input().into();
     ctrl.bus_form.gain = state.get_bus_form_gain().into();
     ctrl.bus_form.send_target = state.get_bus_form_send_target().into();
     ctrl.bus_form.send_gain = state.get_bus_form_send_gain().into();
@@ -280,6 +361,7 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.bus_form.filter_reverb_decay = state.get_bus_form_filter_reverb_decay().into();
 
     ctrl.sound_form.id = state.get_sound_form_id().into();
+    ctrl.sound_rename_input = state.get_sound_rename_input().into();
     ctrl.sound_form.bus_id = state.get_sound_form_bus_id().into();
     ctrl.sound_form.source_path = state.get_sound_form_source_path().into();
     ctrl.sound_form.stem = state.get_sound_form_stem().into();
@@ -307,9 +389,11 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.sound_form.spatial_rolloff_factor = state.get_sound_form_spatial_rolloff_factor().into();
 
     ctrl.bank_form.id = state.get_bank_form_id().into();
+    ctrl.bank_rename_input = state.get_bank_rename_input().into();
     ctrl.bank_form.sounds = state.get_bank_form_sounds().into();
 
     ctrl.snapshot_form.id = state.get_snap_form_id().into();
+    ctrl.snapshot_rename_input = state.get_snap_rename_input().into();
     ctrl.snapshot_form.bus_id = state.get_snap_form_bus_id().into();
     ctrl.snapshot_form.gain = state.get_snap_form_gain().into();
     ctrl.snapshot_form.filter_type_index = state.get_snap_form_filter_type_index();
@@ -322,6 +406,7 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.snapshot_form.send_multiplier = state.get_snap_form_send_multiplier().into();
 
     ctrl.event_form.id = state.get_event_form_id().into();
+    ctrl.event_rename_input = state.get_event_rename_input().into();
     ctrl.event_form.action_index = state.get_event_form_action_index();
     ctrl.event_form.target = state.get_event_form_target().into();
     ctrl.event_form.allow_tail = state.get_event_form_allow_tail();
@@ -1173,6 +1258,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         actions,
         ui,
         ctrl,
+        on_rename_bus,
+        SharedString,
+        |c: &mut DesktopController, new_id: SharedString| {
+            c.rename_selected_bus(new_id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_bus_send_target,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_bus_send_target(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
         on_bus_filter_type_changed,
         i32,
         |c: &mut DesktopController, idx: i32| {
@@ -1218,6 +1323,56 @@ fn main() -> Result<(), Box<dyn Error>> {
         ctrl,
         on_save_sound,
         |c: &mut DesktopController| c.save_sound()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_rename_sound,
+        SharedString,
+        |c: &mut DesktopController, new_id: SharedString| {
+            c.rename_selected_sound(new_id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_sound_bus_id,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_sound_bus_id(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_sound_bank_id,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_sound_bank_id(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_sound_tail,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_sound_tail(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_append_sound_ducking_bus,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.append_sound_ducking_bus(selection.as_str());
+        }
     );
     bind_action!(
         actions,
@@ -1281,6 +1436,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         actions,
         ui,
         ctrl,
+        on_rename_bank,
+        SharedString,
+        |c: &mut DesktopController, new_id: SharedString| {
+            c.rename_selected_bank(new_id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_append_bank_sound,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.append_bank_sound(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
         on_select_bank,
         SharedString,
         |c: &mut DesktopController, id: SharedString| {
@@ -1304,6 +1479,36 @@ fn main() -> Result<(), Box<dyn Error>> {
         ctrl,
         on_save_snapshot_bus_override,
         |c: &mut DesktopController| c.save_snapshot_bus_override()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_rename_snapshot,
+        SharedString,
+        |c: &mut DesktopController, new_id: SharedString| {
+            c.rename_selected_snapshot(new_id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_snapshot_bus_id,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_snapshot_bus_id(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_snapshot_send_target,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_snapshot_send_target(selection.as_str());
+        }
     );
     bind_arg_action!(
         actions,
@@ -1404,6 +1609,36 @@ fn main() -> Result<(), Box<dyn Error>> {
         ctrl,
         on_add_event_action,
         |c: &mut DesktopController| c.add_event_action()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_rename_event,
+        SharedString,
+        |c: &mut DesktopController, new_id: SharedString| {
+            c.rename_selected_event(new_id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_event_target,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_event_target(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_event_snapshot_name,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_event_snapshot_name(selection.as_str());
+        }
     );
     bind_action!(
         actions,

@@ -18,9 +18,9 @@ use studio_core::operations::{
     BusFilterConfig, BusSidechainConfig, BusUpsertInput, BusView, DiagnosticView, DuckingTarget,
     EventActionInput, EventActionView, EventView, ExportConfigUpdate, HistoryStateView,
     LeafSoundUpsertInput, OperationError, PackagingModeOption, ProjectMetadataUpdate,
-    ProjectSnapshotView, SnapshotBusOverrideInput, SnapshotBusOverrideView, SnapshotFilterOverride,
-    SnapshotSendOverride, SnapshotView, SoundDuckingConfig, SoundView, SpatialConfig,
-    SpatialDistanceModel, SpatialPanningModel, SpatialSetting, WavAssetUpsertInput,
+    ProjectSnapshotView, RenameEntityOutcome, SnapshotBusOverrideInput, SnapshotBusOverrideView,
+    SnapshotFilterOverride, SnapshotSendOverride, SnapshotView, SoundDuckingConfig, SoundView,
+    SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting, WavAssetUpsertInput,
     diagnostics_to_views,
 };
 
@@ -92,6 +92,18 @@ const EVENT_ACTION_CANCEL_PENDING_INDEX: i32 = 10;
 const CANCEL_STOP_ACTIVE_UNSET_INDEX: i32 = 0;
 const CANCEL_STOP_ACTIVE_TRUE_INDEX: i32 = 1;
 const CANCEL_STOP_ACTIVE_FALSE_INDEX: i32 = 2;
+
+pub const PICKER_NONE_LABEL: &str = "(none)";
+pub const PICKER_MISSING_PREFIX: &str = "(missing) ";
+const DUCKING_SIDECHAIN_SUFFIX: &str = " [SC]";
+
+/// Precomputed combo-box model and selection state for a single-entity reference picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReferencePickerOptions {
+    pub options: Vec<String>,
+    pub selected_index: i32,
+    pub is_missing: bool,
+}
 
 const fn biquad_type_from_index(index: i32) -> Option<BiquadFilterType> {
     match index {
@@ -646,6 +658,11 @@ pub struct DesktopController {
     pub snapshot_form: SnapshotFormState,
     pub event_form: EventFormState,
     pub asset_form: AssetFormState,
+    pub bus_rename_input: String,
+    pub sound_rename_input: String,
+    pub bank_rename_input: String,
+    pub snapshot_rename_input: String,
+    pub event_rename_input: String,
     pub bus_filter: String,
     pub sound_filter: String,
     pub bank_filter: String,
@@ -716,6 +733,11 @@ impl DesktopController {
             snapshot_form: default_snapshot_form(),
             event_form: EventFormState::default(),
             asset_form: AssetFormState::default(),
+            bus_rename_input: String::new(),
+            sound_rename_input: String::new(),
+            bank_rename_input: String::new(),
+            snapshot_rename_input: String::new(),
+            event_rename_input: String::new(),
             bus_filter: String::new(),
             sound_filter: String::new(),
             bank_filter: String::new(),
@@ -1183,6 +1205,7 @@ impl DesktopController {
             Ok(outcome) => {
                 self.has_unsaved_changes = outcome.history.is_dirty_from_saved;
                 self.refresh_snapshot(format!("Undid: {}", outcome.action_label), false);
+                self.follow_rename_history(&outcome.action_label, true);
                 self.reconcile_forms_after_history_change();
             }
             Err(OperationError::NothingToUndo) => {
@@ -1202,6 +1225,7 @@ impl DesktopController {
             Ok(outcome) => {
                 self.has_unsaved_changes = outcome.history.is_dirty_from_saved;
                 self.refresh_snapshot(format!("Redid: {}", outcome.action_label), false);
+                self.follow_rename_history(&outcome.action_label, false);
                 self.reconcile_forms_after_history_change();
             }
             Err(OperationError::NothingToRedo) => {
@@ -1228,6 +1252,7 @@ impl DesktopController {
         self.reset_snapshot_form();
         self.reset_event_form();
         self.asset_form = AssetFormState::default();
+        self.clear_rename_inputs();
         self.sync_dirty_from_core();
         self.pending_unsaved_action = None;
         self.refresh_snapshot("Created new Milestone 1 project.", false);
@@ -1248,6 +1273,7 @@ impl DesktopController {
                     "Opened project (run Plan Export to preview).".to_string();
                 self.export_preview_lines.clear();
                 self.clear_all_filters();
+                self.clear_rename_inputs();
                 self.sync_dirty_from_core();
                 self.pending_unsaved_action = None;
                 self.refresh_snapshot(format!("Opened project '{cleaned}'."), false);
@@ -1411,6 +1437,7 @@ impl DesktopController {
 
     pub fn reset_bus_form(&mut self) {
         self.bus_form = default_bus_form();
+        self.bus_rename_input.clear();
     }
 
     pub fn set_bus_filter_type_index(&mut self, index: i32) {
@@ -1504,6 +1531,7 @@ impl DesktopController {
 
     pub fn select_bus(&mut self, id: &str) {
         if let Some(bus) = self.snapshot.buses.iter().find(|b| b.id == id) {
+            self.bus_rename_input.clear();
             self.bus_form.id = bus.id.clone();
             self.bus_form.gain = bus.gain.map_or_default(|g| g.to_string());
             if let Some((target, sg)) = bus.sends.first() {
@@ -1567,6 +1595,7 @@ impl DesktopController {
 
     pub fn reset_sound_form(&mut self) {
         self.sound_form = default_sound_form();
+        self.sound_rename_input.clear();
     }
 
     pub fn set_sound_spatial_mode_index(&mut self, index: i32) {
@@ -1715,6 +1744,7 @@ impl DesktopController {
 
     pub fn select_sound(&mut self, id: &str) {
         if let Some(s) = self.snapshot.sounds.iter().find(|s| s.id == id).cloned() {
+            self.sound_rename_input.clear();
             self.sound_form.id = s.id;
             self.sound_form.bus_id = s.bus_id;
             self.sound_form.source_path = s.source_path;
@@ -1797,6 +1827,7 @@ impl DesktopController {
 
     pub fn select_bank(&mut self, id: &str) {
         if let Some(bank) = self.snapshot.banks.iter().find(|b| b.id == id) {
+            self.bank_rename_input.clear();
             self.bank_form.id = bank.id.clone();
             self.bank_form.sounds = bank.sounds.join(", ");
         }
@@ -1811,6 +1842,7 @@ impl DesktopController {
 
     pub fn reset_snapshot_form(&mut self) {
         self.snapshot_form = default_snapshot_form();
+        self.snapshot_rename_input.clear();
     }
 
     pub fn active_snapshot_id(&self) -> Option<&str> {
@@ -2012,6 +2044,7 @@ impl DesktopController {
 
     pub fn select_snapshot(&mut self, id: &str) {
         if let Some(snap) = self.snapshot.snapshots.iter().find(|s| s.id == id) {
+            self.snapshot_rename_input.clear();
             let snap_id = snap.id.clone();
             if let Some(first_bus) = snap.bus_overrides.first().map(|bo| bo.bus_id.clone()) {
                 let _ = self.load_snapshot_bus_override_into_form(&snap_id, &first_bus);
@@ -2234,6 +2267,7 @@ impl DesktopController {
 
     pub fn reset_event_form(&mut self) {
         self.event_form = EventFormState::default();
+        self.event_rename_input.clear();
     }
 
     fn clear_event_action_draft(&mut self) {
@@ -2522,6 +2556,7 @@ impl DesktopController {
 
     pub fn select_event(&mut self, id: &str) {
         if let Some(evt) = self.snapshot.events.iter().find(|e| e.id == id) {
+            self.event_rename_input.clear();
             let evt_id = evt.id.clone();
             let has_actions = !evt.actions.is_empty();
             self.event_form.id = evt_id.clone();
@@ -3095,6 +3130,7 @@ impl DesktopController {
 
     pub fn reset_bank_form(&mut self) {
         self.bank_form = BankFormState::default();
+        self.bank_rename_input.clear();
     }
 
     pub fn reset_asset_form(&mut self) {
@@ -3104,6 +3140,7 @@ impl DesktopController {
     pub fn start_new_bus(&mut self) {
         self.active_tab = TAB_BUSES;
         self.explorer_buses_expanded = true;
+        self.bus_rename_input.clear();
         self.bus_form = BusFormState {
             id: String::new(),
             gain: "1.0".to_string(),
@@ -3805,6 +3842,587 @@ impl DesktopController {
         } else {
             self.asset_form = AssetFormState::default();
         }
+        self.clear_rename_inputs();
+    }
+
+    fn clear_rename_inputs(&mut self) {
+        self.bus_rename_input.clear();
+        self.sound_rename_input.clear();
+        self.bank_rename_input.clear();
+        self.snapshot_rename_input.clear();
+        self.event_rename_input.clear();
+    }
+
+    pub fn active_bus_id(&self) -> Option<&str> {
+        let trimmed = self.bus_form.id.trim();
+        if !trimmed.is_empty() && self.snapshot.buses.iter().any(|b| b.id == trimmed) {
+            Some(trimmed)
+        } else {
+            None
+        }
+    }
+
+    pub fn active_sound_id(&self) -> Option<&str> {
+        let trimmed = self.sound_form.id.trim();
+        if !trimmed.is_empty() && self.snapshot.sounds.iter().any(|s| s.id == trimmed) {
+            Some(trimmed)
+        } else {
+            None
+        }
+    }
+
+    pub fn active_bank_id(&self) -> Option<&str> {
+        let trimmed = self.bank_form.id.trim();
+        if !trimmed.is_empty() && self.snapshot.banks.iter().any(|b| b.id == trimmed) {
+            Some(trimmed)
+        } else {
+            None
+        }
+    }
+
+    fn selected_existing_event_id(&self) -> Option<&str> {
+        let trimmed = self.event_form.id.trim();
+        if !trimmed.is_empty() && self.snapshot.events.iter().any(|e| e.id == trimmed) {
+            Some(trimmed)
+        } else {
+            None
+        }
+    }
+
+    pub fn available_bus_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.snapshot.buses.iter().map(|b| b.id.clone()).collect();
+        ids.sort();
+        ids
+    }
+
+    pub fn available_sound_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.snapshot.sounds.iter().map(|s| s.id.clone()).collect();
+        ids.sort();
+        ids
+    }
+
+    pub fn available_bank_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.snapshot.banks.iter().map(|b| b.id.clone()).collect();
+        ids.sort();
+        ids
+    }
+
+    pub fn available_snapshot_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .snapshot
+            .snapshots
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    pub fn available_event_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.snapshot.events.iter().map(|e| e.id.clone()).collect();
+        ids.sort();
+        ids
+    }
+
+    fn reload_snapshot_form_selection(
+        &mut self,
+        snapshot_id: &str,
+        bus_id: &str,
+        send_target: &str,
+    ) {
+        if !bus_id.is_empty() && self.load_snapshot_bus_override_into_form(snapshot_id, bus_id) {
+            if !send_target.is_empty()
+                && let Some(send_ov) = self
+                    .existing_snapshot_bus_override(snapshot_id, bus_id)
+                    .and_then(|bo| bo.sends.iter().find(|(t, _)| t == send_target))
+                    .map(|(_, s)| *s)
+            {
+                self.populate_snapshot_send_draft(send_target, send_ov);
+            }
+        } else {
+            self.select_snapshot(snapshot_id);
+            if !bus_id.is_empty() && self.snapshot.buses.iter().any(|b| b.id == bus_id) {
+                self.snapshot_form.bus_id = bus_id.to_string();
+            }
+        }
+    }
+
+    fn reload_selected_event_after_cross_rename(&mut self) {
+        let Some(event_id) = self.selected_existing_event_id().map(ToString::to_string) else {
+            return;
+        };
+        let action_idx = self.event_form.selected_action_index;
+        if !action_idx.is_some_and(|idx| self.load_event_action_into_form(&event_id, idx)) {
+            self.select_event(&event_id);
+        }
+    }
+
+    fn follow_rename_history(&mut self, label: &str, is_undo: bool) {
+        let Some((kind, old_id, new_id)) = parse_rename_history_label(label) else {
+            return;
+        };
+        let (from, to) = if is_undo {
+            (new_id, old_id)
+        } else {
+            (old_id, new_id)
+        };
+        match kind {
+            "bus" => {
+                if self.bus_form.id.trim() == from {
+                    self.bus_form.id = to.to_string();
+                }
+                if self.snapshot_form.bus_id.trim() == from {
+                    self.snapshot_form.bus_id = to.to_string();
+                }
+                if self.snapshot_form.send_target.trim() == from {
+                    self.snapshot_form.send_target = to.to_string();
+                }
+            }
+            "sound" => {
+                if self.sound_form.id.trim() == from {
+                    self.sound_form.id = to.to_string();
+                }
+            }
+            "bank" => {
+                if self.bank_form.id.trim() == from {
+                    self.bank_form.id = to.to_string();
+                }
+            }
+            "snapshot" => {
+                if self.snapshot_form.id.trim() == from {
+                    self.snapshot_form.id = to.to_string();
+                }
+            }
+            "event" => {
+                if self.event_form.id.trim() == from {
+                    self.event_form.id = to.to_string();
+                }
+                if self.event_form.selected_event_id.trim() == from {
+                    self.event_form.selected_event_id = to.to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn rename_selected_bus(&mut self, new_id: &str) {
+        let Some(old_id) = self.active_bus_id().map(ToString::to_string) else {
+            self.set_error_banner("Select an existing bus before renaming.");
+            return;
+        };
+        match self.core.rename_bus(&old_id, new_id) {
+            Ok(outcome) if !outcome.changed => {
+                self.set_status_info(format!(
+                    "Bus ID is already '{}' (no changes made).",
+                    outcome.old_id
+                ));
+            }
+            Ok(outcome) => {
+                let prev_sound_id = self.active_sound_id().map(ToString::to_string);
+                let prev_snap_id = self.active_snapshot_id().map(ToString::to_string);
+                let prev_snap_bus_id = self.snapshot_form.bus_id.trim().to_string();
+                let prev_snap_send_target = self.snapshot_form.send_target.trim().to_string();
+
+                self.finish_mutation(format_rename_banner("bus", &outcome));
+
+                if let Some(bus) = self.snapshot.buses.iter().find(|b| b.id == outcome.new_id) {
+                    let tab_needle = self.bus_filter.trim().to_lowercase();
+                    if !tab_needle.is_empty() && !matches_bus_filter(bus, &tab_needle) {
+                        self.bus_filter.clear();
+                    }
+                    let explorer_needle = self.explorer_filter.trim().to_lowercase();
+                    if !explorer_needle.is_empty() && !matches_bus_filter(bus, &explorer_needle) {
+                        self.explorer_filter.clear();
+                    }
+                }
+
+                self.select_bus(&outcome.new_id);
+                if let Some(sid) = prev_sound_id {
+                    self.select_sound(&sid);
+                } else if self.sound_form.bus_id.trim() == old_id {
+                    self.sound_form.bus_id = outcome.new_id.clone();
+                }
+
+                let remapped_snap_bus = if prev_snap_bus_id == old_id {
+                    outcome.new_id.as_str()
+                } else {
+                    prev_snap_bus_id.as_str()
+                };
+                let remapped_snap_send = if prev_snap_send_target == old_id {
+                    outcome.new_id.as_str()
+                } else {
+                    prev_snap_send_target.as_str()
+                };
+                if let Some(snap_id) = prev_snap_id {
+                    self.reload_snapshot_form_selection(
+                        &snap_id,
+                        remapped_snap_bus,
+                        remapped_snap_send,
+                    );
+                } else {
+                    if prev_snap_bus_id == old_id {
+                        self.snapshot_form.bus_id = outcome.new_id.clone();
+                    }
+                    if prev_snap_send_target == old_id {
+                        self.snapshot_form.send_target = outcome.new_id;
+                    }
+                }
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn rename_selected_sound(&mut self, new_id: &str) {
+        let Some(old_id) = self.active_sound_id().map(ToString::to_string) else {
+            self.set_error_banner("Select an existing sound before renaming.");
+            return;
+        };
+        match self.core.rename_sound(&old_id, new_id) {
+            Ok(outcome) if !outcome.changed => {
+                self.set_status_info(format!(
+                    "Sound ID is already '{}' (no changes made).",
+                    outcome.old_id
+                ));
+            }
+            Ok(outcome) => {
+                let prev_bank_id = self.active_bank_id().map(ToString::to_string);
+
+                self.finish_mutation(format_rename_banner("sound", &outcome));
+
+                if let Some(sound) = self.snapshot.sounds.iter().find(|s| s.id == outcome.new_id) {
+                    let tab_needle = self.sound_filter.trim().to_lowercase();
+                    if !tab_needle.is_empty() && !matches_sound_filter(sound, &tab_needle) {
+                        self.sound_filter.clear();
+                    }
+                    let explorer_needle = self.explorer_filter.trim().to_lowercase();
+                    if !explorer_needle.is_empty() && !matches_sound_filter(sound, &explorer_needle)
+                    {
+                        self.explorer_filter.clear();
+                    }
+                }
+
+                self.select_sound(&outcome.new_id);
+                if let Some(bank_id) = prev_bank_id {
+                    self.select_bank(&bank_id);
+                }
+                self.reload_selected_event_after_cross_rename();
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn rename_selected_bank(&mut self, new_id: &str) {
+        let Some(old_id) = self.active_bank_id().map(ToString::to_string) else {
+            self.set_error_banner("Select an existing bank before renaming.");
+            return;
+        };
+        match self.core.rename_bank(&old_id, new_id) {
+            Ok(outcome) if !outcome.changed => {
+                self.set_status_info(format!(
+                    "Bank ID is already '{}' (no changes made).",
+                    outcome.old_id
+                ));
+            }
+            Ok(outcome) => {
+                let prev_sound_id = self.active_sound_id().map(ToString::to_string);
+
+                self.finish_mutation(format_rename_banner("bank", &outcome));
+
+                if let Some(bank) = self.snapshot.banks.iter().find(|b| b.id == outcome.new_id) {
+                    let tab_needle = self.bank_filter.trim().to_lowercase();
+                    if !tab_needle.is_empty() && !matches_bank_filter(bank, &tab_needle) {
+                        self.bank_filter.clear();
+                    }
+                    let explorer_needle = self.explorer_filter.trim().to_lowercase();
+                    if !explorer_needle.is_empty() && !matches_bank_filter(bank, &explorer_needle) {
+                        self.explorer_filter.clear();
+                    }
+                }
+
+                self.select_bank(&outcome.new_id);
+                if let Some(sid) = prev_sound_id {
+                    self.select_sound(&sid);
+                } else if self.sound_form.bank_id.trim() == old_id {
+                    self.sound_form.bank_id = outcome.new_id;
+                }
+                self.reload_selected_event_after_cross_rename();
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn rename_selected_snapshot(&mut self, new_id: &str) {
+        let Some(old_id) = self.active_snapshot_id().map(ToString::to_string) else {
+            self.set_error_banner("Select an existing snapshot before renaming.");
+            return;
+        };
+        match self.core.rename_snapshot(&old_id, new_id) {
+            Ok(outcome) if !outcome.changed => {
+                self.set_status_info(format!(
+                    "Snapshot ID is already '{}' (no changes made).",
+                    outcome.old_id
+                ));
+            }
+            Ok(outcome) => {
+                let prev_bus_id = self.snapshot_form.bus_id.trim().to_string();
+                let prev_send_target = self.snapshot_form.send_target.trim().to_string();
+
+                self.finish_mutation(format_rename_banner("snapshot", &outcome));
+
+                if let Some(snap) = self
+                    .snapshot
+                    .snapshots
+                    .iter()
+                    .find(|s| s.id == outcome.new_id)
+                {
+                    let tab_needle = self.snapshot_filter.trim().to_lowercase();
+                    if !tab_needle.is_empty() && !matches_snapshot_filter(snap, &tab_needle) {
+                        self.snapshot_filter.clear();
+                    }
+                    let explorer_needle = self.explorer_filter.trim().to_lowercase();
+                    if !explorer_needle.is_empty()
+                        && !matches_snapshot_filter(snap, &explorer_needle)
+                    {
+                        self.explorer_filter.clear();
+                    }
+                }
+
+                self.reload_snapshot_form_selection(
+                    &outcome.new_id,
+                    &prev_bus_id,
+                    &prev_send_target,
+                );
+                self.snapshot_rename_input.clear();
+                self.reload_selected_event_after_cross_rename();
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn rename_selected_event(&mut self, new_id: &str) {
+        let Some(old_id) = self.selected_existing_event_id().map(ToString::to_string) else {
+            self.set_error_banner("Select an existing event before renaming.");
+            return;
+        };
+        match self.core.rename_event(&old_id, new_id) {
+            Ok(outcome) if !outcome.changed => {
+                self.set_status_info(format!(
+                    "Event ID is already '{}' (no changes made).",
+                    outcome.old_id
+                ));
+            }
+            Ok(outcome) => {
+                let prev_action_idx = self.event_form.selected_action_index;
+
+                self.finish_mutation(format_rename_banner("event", &outcome));
+
+                if let Some(evt) = self.snapshot.events.iter().find(|e| e.id == outcome.new_id) {
+                    let tab_needle = self.event_filter.trim().to_lowercase();
+                    if !tab_needle.is_empty() && !matches_event_filter(evt, &tab_needle) {
+                        self.event_filter.clear();
+                    }
+                    let explorer_needle = self.explorer_filter.trim().to_lowercase();
+                    if !explorer_needle.is_empty() && !matches_event_filter(evt, &explorer_needle) {
+                        self.explorer_filter.clear();
+                    }
+                }
+
+                if !prev_action_idx
+                    .is_some_and(|idx| self.load_event_action_into_form(&outcome.new_id, idx))
+                {
+                    self.select_event(&outcome.new_id);
+                }
+                self.event_rename_input.clear();
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn bus_send_target_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(&self.available_bus_ids(), &self.bus_form.send_target, true)
+    }
+
+    pub fn pick_bus_send_target(&mut self, selection: &str) {
+        let bus_ids = self.available_bus_ids();
+        self.bus_form.send_target = decode_reference_picker_selection(selection, &bus_ids);
+    }
+
+    pub fn sound_bus_id_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(&self.available_bus_ids(), &self.sound_form.bus_id, false)
+    }
+
+    pub fn pick_sound_bus_id(&mut self, selection: &str) {
+        let bus_ids = self.available_bus_ids();
+        self.sound_form.bus_id = decode_reference_picker_selection(selection, &bus_ids);
+    }
+
+    pub fn sound_bank_id_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(&self.available_bank_ids(), &self.sound_form.bank_id, true)
+    }
+
+    pub fn pick_sound_bank_id(&mut self, selection: &str) {
+        let bank_ids = self.available_bank_ids();
+        self.sound_form.bank_id = decode_reference_picker_selection(selection, &bank_ids);
+    }
+
+    pub fn sound_tail_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(&self.available_sound_ids(), &self.sound_form.tail, true)
+    }
+
+    pub fn pick_sound_tail(&mut self, selection: &str) {
+        let sound_ids = self.available_sound_ids();
+        self.sound_form.tail = decode_reference_picker_selection(selection, &sound_ids);
+    }
+
+    pub fn snapshot_bus_id_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(&self.available_bus_ids(), &self.snapshot_form.bus_id, false)
+    }
+
+    pub fn pick_snapshot_bus_id(&mut self, selection: &str) {
+        let bus_ids = self.available_bus_ids();
+        let decoded = decode_reference_picker_selection(selection, &bus_ids);
+        self.snapshot_form.bus_id = decoded.clone();
+        if let Some(snap_id) = self.active_snapshot_id().map(ToString::to_string)
+            && !decoded.is_empty()
+        {
+            self.select_snapshot_bus_override(&snap_id, &decoded);
+        }
+    }
+
+    pub fn snapshot_send_target_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_bus_ids(),
+            &self.snapshot_form.send_target,
+            true,
+        )
+    }
+
+    pub fn pick_snapshot_send_target(&mut self, selection: &str) {
+        let bus_ids = self.available_bus_ids();
+        let decoded = decode_reference_picker_selection(selection, &bus_ids);
+        self.snapshot_form.send_target = decoded.clone();
+        if !decoded.is_empty()
+            && let Some(snap_id) = self.active_snapshot_id().map(ToString::to_string)
+        {
+            let bus_id = self.snapshot_form.bus_id.trim().to_string();
+            if self
+                .existing_snapshot_bus_override(&snap_id, &bus_id)
+                .is_some_and(|bo| bo.sends.iter().any(|(t, _)| t == &decoded))
+            {
+                self.select_snapshot_bus_send(&decoded);
+            }
+        }
+    }
+
+    fn event_target_available_ids(&self) -> Vec<String> {
+        match self.event_form.action_index {
+            EVENT_ACTION_PLAY_INDEX
+            | EVENT_ACTION_STOP_INDEX
+            | EVENT_ACTION_PAUSE_INDEX
+            | EVENT_ACTION_RESUME_INDEX => self.available_sound_ids(),
+            EVENT_ACTION_TRIGGER_EVENT_INDEX => self.available_event_ids(),
+            EVENT_ACTION_LOAD_BANK_INDEX | EVENT_ACTION_UNLOAD_BANK_INDEX => {
+                self.available_bank_ids()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn event_target_picker(&self) -> ReferencePickerOptions {
+        let available_ids = self.event_target_available_ids();
+        build_reference_picker_options(&available_ids, &self.event_form.target, false)
+    }
+
+    pub fn pick_event_target(&mut self, selection: &str) {
+        let available_ids = self.event_target_available_ids();
+        self.event_form.target = decode_reference_picker_selection(selection, &available_ids);
+    }
+
+    pub fn event_snapshot_name_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_snapshot_ids(),
+            &self.event_form.snapshot_name,
+            false,
+        )
+    }
+
+    pub fn pick_event_snapshot_name(&mut self, selection: &str) {
+        let snapshot_ids = self.available_snapshot_ids();
+        self.event_form.snapshot_name = decode_reference_picker_selection(selection, &snapshot_ids);
+    }
+
+    pub fn ducking_bus_picker_options(&self) -> Vec<String> {
+        let mut sidechain_buses = Vec::new();
+        let mut other_buses = Vec::new();
+        for bus in &self.snapshot.buses {
+            if bus.sidechain.is_some_and(|sc| sc.enabled) {
+                sidechain_buses.push(bus.id.clone());
+            } else {
+                other_buses.push(bus.id.clone());
+            }
+        }
+        sidechain_buses.sort();
+        other_buses.sort();
+
+        let mut options: Vec<String> = sidechain_buses
+            .into_iter()
+            .map(|id| format!("{id}{DUCKING_SIDECHAIN_SUFFIX}"))
+            .collect();
+        options.extend(other_buses);
+        options
+    }
+
+    pub fn append_sound_ducking_bus(&mut self, selection: &str) {
+        let trimmed = selection.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let bus_id = if self.snapshot.buses.iter().any(|b| b.id == trimmed) {
+            trimmed
+        } else {
+            trimmed.trim_suffix(DUCKING_SIDECHAIN_SUFFIX).trim()
+        };
+        if bus_id.is_empty() {
+            return;
+        }
+
+        let mut entries: Vec<String> = self
+            .sound_form
+            .ducking_targets
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if entries.iter().any(|existing| existing == bus_id) {
+            self.set_status_info(format!(
+                "Bus '{bus_id}' is already in Ducking Target Bus(es)."
+            ));
+            return;
+        }
+        entries.push(bus_id.to_string());
+        self.sound_form.ducking_targets = entries.join(", ");
+        self.set_status_info(format!("Added bus '{bus_id}' to Ducking Target Bus(es)."));
+    }
+
+    pub fn append_bank_sound(&mut self, selection: &str) {
+        let sound_id = selection.trim();
+        if sound_id.is_empty() {
+            return;
+        }
+        let mut entries: Vec<String> = self
+            .bank_form
+            .sounds
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if entries.iter().any(|existing| existing == sound_id) {
+            self.set_status_info(format!("Sound '{sound_id}' is already in Bank Sound IDs."));
+            return;
+        }
+        entries.push(sound_id.to_string());
+        self.bank_form.sounds = entries.join(", ");
+        self.set_status_info(format!("Added sound '{sound_id}' to Bank Sound IDs."));
     }
 
     fn runtime_scalar_omission_note(&self) -> Option<String> {
@@ -3856,6 +4474,101 @@ impl DesktopController {
     fn set_error_banner(&mut self, msg: impl Into<String>) {
         self.status_banner = msg.into();
         self.status_is_error = true;
+    }
+}
+
+fn format_rename_banner(entity_label: &str, outcome: &RenameEntityOutcome) -> String {
+    let ref_word = if outcome.updated_references == 1 {
+        "reference"
+    } else {
+        "references"
+    };
+    format!(
+        "Renamed {entity_label} '{}' -> '{}' (updated {} {ref_word}).",
+        outcome.old_id, outcome.new_id, outcome.updated_references
+    )
+}
+
+fn parse_rename_history_label(label: &str) -> Option<(&str, &str, &str)> {
+    let rest = label.strip_prefix("Rename ")?;
+    let (kind, ids_part) = rest.split_once(" '")?;
+    let ids_inner = ids_part.strip_suffix('\'')?;
+    let (old_id, new_id) = ids_inner.split_once("' -> '")?;
+    Some((kind, old_id, new_id))
+}
+
+pub fn build_reference_picker_options(
+    available_ids: &[String],
+    current_value: &str,
+    optional: bool,
+) -> ReferencePickerOptions {
+    let trimmed = current_value.trim();
+    if optional {
+        let mut options = Vec::with_capacity(available_ids.len() + 2);
+        options.push(PICKER_NONE_LABEL.to_string());
+        if trimmed.is_empty() {
+            options.extend(available_ids.iter().cloned());
+            return ReferencePickerOptions {
+                options,
+                selected_index: 0,
+                is_missing: false,
+            };
+        }
+        if let Some(pos) = available_ids.iter().position(|id| id == trimmed) {
+            options.extend(available_ids.iter().cloned());
+            return ReferencePickerOptions {
+                options,
+                selected_index: (1 + pos) as i32,
+                is_missing: false,
+            };
+        }
+        options.push(format!("{PICKER_MISSING_PREFIX}{trimmed}"));
+        options.extend(available_ids.iter().cloned());
+        return ReferencePickerOptions {
+            options,
+            selected_index: 1,
+            is_missing: true,
+        };
+    }
+
+    if trimmed.is_empty() {
+        let mut options = Vec::with_capacity(available_ids.len() + 1);
+        options.push(PICKER_NONE_LABEL.to_string());
+        options.extend(available_ids.iter().cloned());
+        return ReferencePickerOptions {
+            options,
+            selected_index: 0,
+            is_missing: false,
+        };
+    }
+
+    if let Some(pos) = available_ids.iter().position(|id| id == trimmed) {
+        return ReferencePickerOptions {
+            options: available_ids.to_vec(),
+            selected_index: pos as i32,
+            is_missing: false,
+        };
+    }
+
+    let mut options = Vec::with_capacity(available_ids.len() + 1);
+    options.push(format!("{PICKER_MISSING_PREFIX}{trimmed}"));
+    options.extend(available_ids.iter().cloned());
+    ReferencePickerOptions {
+        options,
+        selected_index: 0,
+        is_missing: true,
+    }
+}
+
+fn decode_reference_picker_selection(selection: &str, available_ids: &[String]) -> String {
+    if available_ids.iter().any(|id| id == selection) {
+        selection.to_string()
+    } else if selection == PICKER_NONE_LABEL {
+        String::new()
+    } else if let Some(missing) = selection.strip_prefix(PICKER_MISSING_PREFIX) {
+        missing.to_string()
+    } else {
+        selection.trim().to_string()
     }
 }
 
@@ -10887,6 +11600,706 @@ mod tests {
             Some("bad_tail_snd")
         );
         assert!(!ctrl.has_unsaved_changes);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_safe_rename_all_five_domains_updates_references_follows_selection_and_undoes()
+     {
+        let root = temp_dir("m53-safe-rename-all");
+        let wav_path = root.join("raw/ping.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 24_000)).unwrap();
+
+        let proj_path = root.join("rename_all.studio.json");
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+
+        // Buses: master, reverb_aux, sfx (send -> reverb_aux, sidechain enabled)
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        ctrl.bus_form = BusFormState {
+            id: "reverb_aux".to_string(),
+            gain: "0.8".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        ctrl.bus_form = BusFormState {
+            id: "sfx".to_string(),
+            gain: "0.9".to_string(),
+            send_target: "reverb_aux".to_string(),
+            send_gain: "0.4".to_string(),
+            sidechain_enabled: true,
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        // Sounds: ping_tail and ping (bus=sfx, bank=core, tail=ping_tail, ducking=sfx)
+        ctrl.sound_form = SoundFormState {
+            id: "ping_tail".to_string(),
+            bus_id: "sfx".to_string(),
+            source_path: "raw/ping.wav".to_string(),
+            bank_id: "core".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+
+        ctrl.sound_form = SoundFormState {
+            id: "ping".to_string(),
+            bus_id: "sfx".to_string(),
+            source_path: "raw/ping.wav".to_string(),
+            bank_id: "core".to_string(),
+            tail: "ping_tail".to_string(),
+            ducking_enabled: true,
+            ducking_targets: "sfx".to_string(),
+            ducking_intensity: "0.6".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+
+        // Snapshot: underwater overriding sfx gain + send reverb_aux
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "underwater".to_string(),
+            bus_id: "sfx".to_string(),
+            gain: "0.35".to_string(),
+            send_target: "reverb_aux".to_string(),
+            send_mode_index: SNAP_SEND_MODE_MULTIPLY,
+            send_multiplier: "1.5".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_override();
+        ctrl.save_snapshot_bus_send();
+
+        // Events: play_ping (play/stop ping, set_mixer_state/add_mixer_modifier underwater, load/unload core)
+        ctrl.event_form = EventFormState {
+            id: "play_ping".to_string(),
+            action_index: EVENT_ACTION_PLAY_INDEX,
+            target: "ping".to_string(),
+            ..EventFormState::default()
+        };
+        ctrl.save_event_action();
+
+        ctrl.event_form.action_index = EVENT_ACTION_STOP_INDEX;
+        ctrl.event_form.target = "ping".to_string();
+        ctrl.add_event_action();
+
+        ctrl.event_form.action_index = EVENT_ACTION_SET_MIXER_STATE_INDEX;
+        ctrl.event_form.snapshot_name = "underwater".to_string();
+        ctrl.add_event_action();
+
+        ctrl.event_form.action_index = EVENT_ACTION_ADD_MIXER_MODIFIER_INDEX;
+        ctrl.event_form.snapshot_name = "underwater".to_string();
+        ctrl.event_form.modifier_id = "water_mod".to_string();
+        ctrl.add_event_action();
+
+        ctrl.event_form.action_index = EVENT_ACTION_LOAD_BANK_INDEX;
+        ctrl.event_form.target = "core".to_string();
+        ctrl.add_event_action();
+
+        ctrl.event_form.action_index = EVENT_ACTION_UNLOAD_BANK_INDEX;
+        ctrl.event_form.target = "core".to_string();
+        ctrl.add_event_action();
+
+        ctrl.reset_event_form();
+        ctrl.event_form = EventFormState {
+            id: "trigger_combo".to_string(),
+            action_index: EVENT_ACTION_TRIGGER_EVENT_INDEX,
+            target: "play_ping".to_string(),
+            ..EventFormState::default()
+        };
+        ctrl.save_event_action();
+
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+
+        // 1. Bus rename: sfx -> combat_sfx (4 refs: 2 sounds.bus_id + 1 ducking.target + 1 snapshot.buses)
+        ctrl.active_tab = TAB_BUSES;
+        ctrl.select_bus("sfx");
+        assert_eq!(ctrl.active_bus_id(), Some("sfx"));
+        assert_eq!(ctrl.selected_explorer_entity_id().as_deref(), Some("sfx"));
+        ctrl.set_bus_filter("only_other");
+        ctrl.set_explorer_filter("only_other");
+        ctrl.bus_rename_input = "combat_sfx".to_string();
+        ctrl.rename_selected_bus("combat_sfx");
+
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.has_unsaved_changes);
+        assert!(ctrl.bus_rename_input.is_empty());
+        assert!(ctrl.bus_filter.is_empty());
+        assert!(ctrl.explorer_filter.is_empty());
+        assert_eq!(ctrl.bus_form.id, "combat_sfx");
+        assert_eq!(ctrl.active_bus_id(), Some("combat_sfx"));
+        assert_eq!(
+            ctrl.selected_explorer_entity_id().as_deref(),
+            Some("combat_sfx")
+        );
+        assert_eq!(
+            ctrl.status_banner,
+            "Renamed bus 'sfx' -> 'combat_sfx' (updated 4 references)."
+        );
+        assert_eq!(ctrl.sound_form.bus_id, "combat_sfx");
+        assert_eq!(ctrl.snapshot_form.bus_id, "combat_sfx");
+        assert!(
+            ctrl.snapshot
+                .sounds
+                .iter()
+                .all(|s| s.bus_id == "combat_sfx")
+        );
+        assert!(
+            ctrl.snapshot
+                .snapshots
+                .iter()
+                .find(|s| s.id == "underwater")
+                .is_some_and(|s| s.bus_overrides.iter().any(|bo| bo.bus_id == "combat_sfx"))
+        );
+
+        ctrl.undo();
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.bus_form.id, "sfx");
+        assert_eq!(ctrl.selected_explorer_entity_id().as_deref(), Some("sfx"));
+        assert!(ctrl.snapshot.sounds.iter().all(|s| s.bus_id == "sfx"));
+
+        ctrl.redo();
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.bus_form.id, "combat_sfx");
+        assert_eq!(
+            ctrl.selected_explorer_entity_id().as_deref(),
+            Some("combat_sfx")
+        );
+        assert!(
+            ctrl.snapshot
+                .sounds
+                .iter()
+                .all(|s| s.bus_id == "combat_sfx")
+        );
+
+        // 2. Sound rename: ping -> laser_ping (3 refs: bank.sounds[0], event play, event stop)
+        ctrl.active_tab = TAB_SOUNDS;
+        ctrl.select_sound("ping");
+        assert_eq!(ctrl.active_sound_id(), Some("ping"));
+        ctrl.set_sound_filter("only_other");
+        ctrl.set_explorer_filter("only_other");
+        ctrl.sound_rename_input = "laser_ping".to_string();
+        ctrl.rename_selected_sound("laser_ping");
+
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.sound_rename_input.is_empty());
+        assert!(ctrl.sound_filter.is_empty());
+        assert!(ctrl.explorer_filter.is_empty());
+        assert_eq!(ctrl.sound_form.id, "laser_ping");
+        assert_eq!(
+            ctrl.selected_explorer_entity_id().as_deref(),
+            Some("laser_ping")
+        );
+        assert_eq!(
+            ctrl.status_banner,
+            "Renamed sound 'ping' -> 'laser_ping' (updated 3 references)."
+        );
+        assert!(
+            ctrl.snapshot
+                .banks
+                .iter()
+                .find(|b| b.id == "core")
+                .is_some_and(|b| b.sounds.iter().any(|s| s == "laser_ping"))
+        );
+
+        ctrl.undo();
+        assert_eq!(ctrl.sound_form.id, "ping");
+        assert_eq!(ctrl.selected_explorer_entity_id().as_deref(), Some("ping"));
+        ctrl.redo();
+        assert_eq!(ctrl.sound_form.id, "laser_ping");
+
+        // 3. Bank rename: core -> sfx_bank (2 refs: load_bank, unload_bank)
+        ctrl.active_tab = TAB_BANKS;
+        ctrl.select_bank("core");
+        assert_eq!(ctrl.active_bank_id(), Some("core"));
+        ctrl.set_bank_filter("only_other");
+        ctrl.set_explorer_filter("only_other");
+        ctrl.bank_rename_input = "sfx_bank".to_string();
+        ctrl.rename_selected_bank("sfx_bank");
+
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.bank_rename_input.is_empty());
+        assert!(ctrl.bank_filter.is_empty());
+        assert!(ctrl.explorer_filter.is_empty());
+        assert_eq!(ctrl.bank_form.id, "sfx_bank");
+        assert_eq!(
+            ctrl.selected_explorer_entity_id().as_deref(),
+            Some("sfx_bank")
+        );
+        assert_eq!(
+            ctrl.status_banner,
+            "Renamed bank 'core' -> 'sfx_bank' (updated 2 references)."
+        );
+        assert_eq!(ctrl.sound_form.bank_id, "sfx_bank");
+
+        ctrl.undo();
+        assert_eq!(ctrl.bank_form.id, "core");
+        ctrl.redo();
+        assert_eq!(ctrl.bank_form.id, "sfx_bank");
+
+        // 4. Snapshot rename: underwater -> submerged (2 refs: set_mixer_state, add_mixer_modifier)
+        ctrl.active_tab = TAB_SNAPSHOTS;
+        ctrl.select_snapshot("underwater");
+        assert_eq!(ctrl.active_snapshot_id(), Some("underwater"));
+        ctrl.set_snapshot_filter("only_other");
+        ctrl.set_explorer_filter("only_other");
+        ctrl.snapshot_rename_input = "submerged".to_string();
+        ctrl.rename_selected_snapshot("submerged");
+
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.snapshot_rename_input.is_empty());
+        assert!(ctrl.snapshot_filter.is_empty());
+        assert!(ctrl.explorer_filter.is_empty());
+        assert_eq!(ctrl.snapshot_form.id, "submerged");
+        assert_eq!(ctrl.active_snapshot_id(), Some("submerged"));
+        assert_eq!(
+            ctrl.selected_explorer_entity_id().as_deref(),
+            Some("submerged")
+        );
+        assert_eq!(
+            ctrl.status_banner,
+            "Renamed snapshot 'underwater' -> 'submerged' (updated 2 references)."
+        );
+
+        ctrl.undo();
+        assert_eq!(ctrl.snapshot_form.id, "underwater");
+        ctrl.redo();
+        assert_eq!(ctrl.snapshot_form.id, "submerged");
+
+        // 5. Event rename: play_ping -> fire_laser (1 ref: trigger_combo -> trigger_event)
+        ctrl.active_tab = TAB_EVENTS;
+        ctrl.select_event("play_ping");
+        assert_eq!(ctrl.active_event_id(), Some("play_ping"));
+        ctrl.set_event_filter("only_other");
+        ctrl.set_explorer_filter("only_other");
+        ctrl.event_rename_input = "fire_laser".to_string();
+        ctrl.rename_selected_event("fire_laser");
+
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.event_rename_input.is_empty());
+        assert!(ctrl.event_filter.is_empty());
+        assert!(ctrl.explorer_filter.is_empty());
+        assert_eq!(ctrl.event_form.id, "fire_laser");
+        assert_eq!(ctrl.active_event_id(), Some("fire_laser"));
+        assert_eq!(
+            ctrl.selected_explorer_entity_id().as_deref(),
+            Some("fire_laser")
+        );
+        assert_eq!(
+            ctrl.status_banner,
+            "Renamed event 'play_ping' -> 'fire_laser' (updated 1 reference)."
+        );
+        assert!(
+            ctrl.snapshot
+                .events
+                .iter()
+                .find(|e| e.id == "trigger_combo")
+                .is_some_and(|e| e.actions[0].target == "fire_laser")
+        );
+
+        ctrl.undo();
+        assert_eq!(ctrl.event_form.id, "play_ping");
+        assert!(
+            ctrl.snapshot
+                .events
+                .iter()
+                .find(|e| e.id == "trigger_combo")
+                .is_some_and(|e| e.actions[0].target == "play_ping")
+        );
+        ctrl.redo();
+        assert_eq!(ctrl.event_form.id, "fire_laser");
+        assert!(
+            ctrl.snapshot
+                .events
+                .iter()
+                .find(|e| e.id == "trigger_combo")
+                .is_some_and(|e| e.actions[0].target == "fire_laser")
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_safe_rename_handles_noop_invalid_collision_and_unsaved_draft() {
+        let root = temp_dir("m53-safe-rename-errors");
+        let wav_path = root.join("raw/ping.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 24_000)).unwrap();
+
+        let proj_path = root.join("rename_errors.studio.json");
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+
+        for bus_id in ["master", "sfx"] {
+            ctrl.bus_form = BusFormState {
+                id: bus_id.to_string(),
+                gain: "1.0".to_string(),
+                ..BusFormState::default()
+            };
+            ctrl.save_bus();
+        }
+        ctrl.sound_form = SoundFormState {
+            id: "ping".to_string(),
+            bus_id: "master".to_string(),
+            source_path: "raw/ping.wav".to_string(),
+            bank_id: "core".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "quiet".to_string(),
+            bus_id: "master".to_string(),
+            gain: "0.5".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_override();
+        ctrl.event_form = EventFormState {
+            id: "play_ping".to_string(),
+            action_index: EVENT_ACTION_PLAY_INDEX,
+            target: "ping".to_string(),
+            ..EventFormState::default()
+        };
+        ctrl.save_event_action();
+        ctrl.save_project();
+
+        let clean_depth = ctrl.history_state().undo_depth;
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Same-ID no-op must not mark dirty or push history.
+        ctrl.select_bus("master");
+        ctrl.rename_selected_bus("master");
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.status_banner.contains("already 'master'"));
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.history_state().undo_depth, clean_depth);
+
+        // Empty / whitespace target ID must fail cleanly with zero mutation.
+        ctrl.rename_selected_bus("   ");
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.status_banner.contains("invalid"));
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.history_state().undo_depth, clean_depth);
+        assert_eq!(ctrl.available_bus_ids(), vec!["master", "sfx"]);
+
+        // Collision with existing entity ID must fail cleanly with zero mutation.
+        ctrl.rename_selected_bus("sfx");
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.status_banner.contains("already exists"));
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.history_state().undo_depth, clean_depth);
+        assert_eq!(ctrl.bus_form.id, "master");
+
+        // Authoring a new unsaved entity hides active ID and rejects rename without mutating state.
+        ctrl.start_new_bus();
+        assert_eq!(ctrl.active_bus_id(), None);
+        ctrl.rename_selected_bus("draft_bus");
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.status_banner.contains("Select an existing bus"));
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.bus_form.id = "unsaved_typed_id".to_string();
+        assert_eq!(ctrl.active_bus_id(), None);
+        ctrl.rename_selected_bus("other_id");
+        assert!(ctrl.status_is_error);
+
+        ctrl.start_new_sound();
+        assert_eq!(ctrl.active_sound_id(), None);
+        ctrl.rename_selected_sound("new_snd");
+        assert!(ctrl.status_is_error);
+
+        ctrl.start_new_bank();
+        assert_eq!(ctrl.active_bank_id(), None);
+        ctrl.rename_selected_bank("new_bank");
+        assert!(ctrl.status_is_error);
+
+        ctrl.start_new_snapshot();
+        assert_eq!(ctrl.active_snapshot_id(), None);
+        ctrl.rename_selected_snapshot("new_snap");
+        assert!(ctrl.status_is_error);
+
+        ctrl.start_new_event();
+        assert_eq!(ctrl.active_event_id(), None);
+        ctrl.rename_selected_event("new_evt");
+        assert!(ctrl.status_is_error);
+        assert_eq!(ctrl.history_state().undo_depth, clean_depth);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_reference_pickers_stay_sorted_handle_none_dangling_and_multi_append() {
+        let root = temp_dir("m53-ref-pickers");
+        let wav_path = root.join("raw/ping.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 24_000)).unwrap();
+
+        let proj_path = root.join("pickers.studio.json");
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+
+        // Add buses out of alphabetical order; verify sorted available_bus_ids + ducking ordering.
+        for (id, sc) in [("zeta_bus", false), ("alpha_sc", true), ("master", false)] {
+            ctrl.bus_form = BusFormState {
+                id: id.to_string(),
+                gain: "1.0".to_string(),
+                sidechain_enabled: sc,
+                ..BusFormState::default()
+            };
+            ctrl.save_bus();
+        }
+        assert_eq!(
+            ctrl.available_bus_ids(),
+            vec!["alpha_sc", "master", "zeta_bus"]
+        );
+        assert_eq!(
+            ctrl.ducking_bus_picker_options(),
+            vec!["alpha_sc [SC]", "master", "zeta_bus"]
+        );
+
+        // Add sounds & banks out of alphabetical order.
+        for id in ["z_boom", "a_ping"] {
+            ctrl.sound_form = SoundFormState {
+                id: id.to_string(),
+                bus_id: "master".to_string(),
+                source_path: "raw/ping.wav".to_string(),
+                bank_id: "z_bank".to_string(),
+                ..SoundFormState::default()
+            };
+            ctrl.save_sound();
+        }
+        ctrl.bank_form = BankFormState {
+            id: "a_bank".to_string(),
+            sounds: String::new(),
+        };
+        ctrl.save_bank();
+        assert_eq!(ctrl.available_sound_ids(), vec!["a_ping", "z_boom"]);
+        assert_eq!(ctrl.available_bank_ids(), vec!["a_bank", "z_bank"]);
+
+        // Snapshot + Event creation & sorting.
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "underwater".to_string(),
+            bus_id: "master".to_string(),
+            gain: "0.4".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_override();
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "combat".to_string(),
+            bus_id: "zeta_bus".to_string(),
+            gain: "0.7".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_override();
+        assert_eq!(ctrl.available_snapshot_ids(), vec!["combat", "underwater"]);
+
+        ctrl.event_form = EventFormState {
+            id: "play_z".to_string(),
+            action_index: EVENT_ACTION_PLAY_INDEX,
+            target: "z_boom".to_string(),
+            ..EventFormState::default()
+        };
+        ctrl.save_event_action();
+        ctrl.event_form = EventFormState {
+            id: "play_a".to_string(),
+            action_index: EVENT_ACTION_PLAY_INDEX,
+            target: "a_ping".to_string(),
+            ..EventFormState::default()
+        };
+        ctrl.save_event_action();
+        assert_eq!(ctrl.available_event_ids(), vec!["play_a", "play_z"]);
+
+        // Renaming and undoing updates sorted available IDs dynamically.
+        ctrl.select_bus("zeta_bus");
+        ctrl.rename_selected_bus("beta_bus");
+        assert_eq!(
+            ctrl.available_bus_ids(),
+            vec!["alpha_sc", "beta_bus", "master"]
+        );
+        ctrl.undo();
+        assert_eq!(
+            ctrl.available_bus_ids(),
+            vec!["alpha_sc", "master", "zeta_bus"]
+        );
+
+        // Picking valid references & "(none)" optional clearing.
+        ctrl.pick_bus_send_target("zeta_bus");
+        assert_eq!(ctrl.bus_form.send_target, "zeta_bus");
+        assert_eq!(ctrl.bus_send_target_picker().selected_index, 3);
+        ctrl.pick_bus_send_target(PICKER_NONE_LABEL);
+        assert!(ctrl.bus_form.send_target.is_empty());
+        assert_eq!(ctrl.bus_send_target_picker().selected_index, 0);
+
+        ctrl.pick_sound_bus_id("alpha_sc");
+        assert_eq!(ctrl.sound_form.bus_id, "alpha_sc");
+        ctrl.pick_sound_bank_id("a_bank");
+        assert_eq!(ctrl.sound_form.bank_id, "a_bank");
+        ctrl.pick_sound_bank_id(PICKER_NONE_LABEL);
+        assert!(ctrl.sound_form.bank_id.is_empty());
+        ctrl.pick_sound_tail("z_boom");
+        assert_eq!(ctrl.sound_form.tail, "z_boom");
+        ctrl.pick_sound_tail(PICKER_NONE_LABEL);
+        assert!(ctrl.sound_form.tail.is_empty());
+
+        // Snapshot Bus ID picker loads configured override when present.
+        ctrl.select_snapshot("underwater");
+        assert_eq!(ctrl.snapshot_form.gain, "0.4");
+        ctrl.select_snapshot("combat");
+        assert_eq!(ctrl.snapshot_form.bus_id, "zeta_bus");
+        assert_eq!(ctrl.snapshot_form.gain, "0.7");
+        ctrl.pick_snapshot_bus_id("master");
+        assert_eq!(ctrl.snapshot_form.bus_id, "master");
+        assert!(ctrl.status_banner.contains("no override"));
+        ctrl.select_snapshot("underwater");
+        ctrl.snapshot_form.gain = "9.9".to_string();
+        ctrl.pick_snapshot_bus_id("master");
+        assert_eq!(ctrl.snapshot_form.gain, "0.4");
+
+        // Event target picker switches between Sound, Snapshot, Event, and Bank lists.
+        ctrl.set_event_action_type_index(EVENT_ACTION_PLAY_INDEX);
+        assert_eq!(ctrl.event_target_picker().options, vec!["a_ping", "z_boom"]);
+        ctrl.set_event_action_type_index(EVENT_ACTION_TRIGGER_EVENT_INDEX);
+        assert_eq!(
+            ctrl.event_target_picker().options,
+            vec!["(missing) a_ping", "play_a", "play_z"]
+        );
+        ctrl.pick_event_target("play_z");
+        assert_eq!(ctrl.event_form.target, "play_z");
+        assert!(!ctrl.event_target_picker().is_missing);
+
+        ctrl.set_event_action_type_index(EVENT_ACTION_LOAD_BANK_INDEX);
+        ctrl.pick_event_target("a_bank");
+        assert_eq!(ctrl.event_form.target, "a_bank");
+        assert_eq!(ctrl.event_target_picker().options, vec!["a_bank", "z_bank"]);
+
+        ctrl.set_event_action_type_index(EVENT_ACTION_SET_MIXER_STATE_INDEX);
+        ctrl.pick_event_snapshot_name("underwater");
+        assert_eq!(ctrl.event_form.snapshot_name, "underwater");
+        assert_eq!(
+            ctrl.event_snapshot_name_picker().options,
+            vec!["combat", "underwater"]
+        );
+
+        // Multi-ref append helpers: sidechain suffix stripping & no duplicates.
+        ctrl.sound_form.ducking_targets.clear();
+        ctrl.append_sound_ducking_bus("alpha_sc [SC]");
+        assert_eq!(ctrl.sound_form.ducking_targets, "alpha_sc");
+        ctrl.append_sound_ducking_bus("alpha_sc [SC]");
+        assert_eq!(ctrl.sound_form.ducking_targets, "alpha_sc");
+        ctrl.append_sound_ducking_bus("master");
+        assert_eq!(ctrl.sound_form.ducking_targets, "alpha_sc, master");
+
+        ctrl.select_bank("a_bank");
+        ctrl.append_bank_sound("a_ping");
+        assert_eq!(ctrl.bank_form.sounds, "a_ping");
+        ctrl.append_bank_sound("a_ping");
+        assert_eq!(ctrl.bank_form.sounds, "a_ping");
+        ctrl.append_bank_sound("z_boom");
+        assert_eq!(ctrl.bank_form.sounds, "a_ping, z_boom");
+
+        // Dangling / missing references loaded from external .studio.json must stay visible & repairable.
+        let broken_path = root.join("broken_refs.studio.json");
+        let mut author_broken = DesktopController::new();
+        author_broken.project_path_input = broken_path.to_string_lossy().into_owned();
+        author_broken.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            send_target: "ghost_send".to_string(),
+            send_gain: "0.25".to_string(),
+            ..BusFormState::default()
+        };
+        author_broken.save_bus();
+        author_broken.sound_form = SoundFormState {
+            id: "broken_snd".to_string(),
+            bus_id: "ghost_bus".to_string(),
+            source_path: "raw/ping.wav".to_string(),
+            stem: "ping".to_string(),
+            bank_id: "core".to_string(),
+            tail: "ghost_tail".to_string(),
+            ..SoundFormState::default()
+        };
+        author_broken.save_sound();
+        author_broken.snapshot_form = SnapshotFormState {
+            id: "broken_snap".to_string(),
+            bus_id: "ghost_snap_bus".to_string(),
+            gain: "0.5".to_string(),
+            ..SnapshotFormState::default()
+        };
+        author_broken.save_snapshot_bus_override();
+        author_broken.event_form = EventFormState {
+            id: "broken_evt".to_string(),
+            action_index: EVENT_ACTION_PLAY_INDEX,
+            target: "ghost_evt_snd".to_string(),
+            ..EventFormState::default()
+        };
+        author_broken.save_event_action();
+        author_broken.event_form.action_index = EVENT_ACTION_SET_MIXER_STATE_INDEX;
+        author_broken.event_form.snapshot_name = "ghost_snap".to_string();
+        author_broken.add_event_action();
+        author_broken.save_project_as();
+        assert!(!author_broken.status_is_error);
+
+        let mut broken_ctrl = DesktopController::new();
+        broken_ctrl.project_path_input = broken_path.to_string_lossy().into_owned();
+        broken_ctrl.open_project();
+        assert!(!broken_ctrl.status_is_error);
+
+        let bus_send = broken_ctrl.bus_send_target_picker();
+        assert!(bus_send.is_missing);
+        assert_eq!(bus_send.selected_index, 1);
+        assert_eq!(
+            bus_send.options,
+            vec!["(none)", "(missing) ghost_send", "master"]
+        );
+        broken_ctrl.pick_bus_send_target("(missing) ghost_send");
+        assert_eq!(broken_ctrl.bus_form.send_target, "ghost_send");
+
+        let snd_bus = broken_ctrl.sound_bus_id_picker();
+        assert!(snd_bus.is_missing);
+        assert_eq!(snd_bus.selected_index, 0);
+        assert_eq!(snd_bus.options, vec!["(missing) ghost_bus", "master"]);
+        broken_ctrl.pick_sound_bus_id("master");
+        assert_eq!(broken_ctrl.sound_form.bus_id, "master");
+        assert!(!broken_ctrl.sound_bus_id_picker().is_missing);
+
+        let snd_tail = broken_ctrl.sound_tail_picker();
+        assert!(snd_tail.is_missing);
+        assert_eq!(snd_tail.selected_index, 1);
+        assert_eq!(
+            snd_tail.options,
+            vec!["(none)", "(missing) ghost_tail", "broken_snd"]
+        );
+
+        let snap_bus = broken_ctrl.snapshot_bus_id_picker();
+        assert!(snap_bus.is_missing);
+        assert_eq!(snap_bus.options, vec!["(missing) ghost_snap_bus", "master"]);
+
+        let evt_tgt = broken_ctrl.event_target_picker();
+        assert!(evt_tgt.is_missing);
+        assert_eq!(
+            evt_tgt.options,
+            vec!["(missing) ghost_evt_snd", "broken_snd"]
+        );
+
+        broken_ctrl.select_event_action(1);
+        let evt_snap = broken_ctrl.event_snapshot_name_picker();
+        assert!(evt_snap.is_missing);
+        assert_eq!(
+            evt_snap.options,
+            vec!["(missing) ghost_snap", "broken_snap"]
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -145,6 +145,61 @@ export global AppState {
     in property <int> event-count: 0;
     in property <int> asset-count: 0;
 
+    // Sorted entity ID lists for Reference Pickers
+    in property <[string]> available-bus-ids: [];
+    in property <[string]> available-sound-ids: [];
+    in property <[string]> available-bank-ids: [];
+    in property <[string]> available-snapshot-ids: [];
+    in property <[string]> available-event-ids: [];
+
+    // Active existing entity IDs and safe-rename drafts
+    in property <string> active-bus-id: "";
+    in property <string> active-sound-id: "";
+    in property <string> active-bank-id: "";
+    in-out property <string> bus-rename-input: "";
+    in-out property <string> sound-rename-input: "";
+    in-out property <string> bank-rename-input: "";
+    in-out property <string> snap-rename-input: "";
+    in-out property <string> event-rename-input: "";
+
+    // Reference Picker models, indices, and missing-reference flags
+    in property <[string]> bus-send-target-options: [];
+    in-out property <int> bus-send-target-index: 0;
+    in property <bool> bus-send-target-missing: false;
+
+    in property <[string]> sound-bus-id-options: [];
+    in-out property <int> sound-bus-id-index: 0;
+    in property <bool> sound-bus-id-missing: false;
+
+    in property <[string]> sound-bank-id-options: [];
+    in-out property <int> sound-bank-id-index: 0;
+    in property <bool> sound-bank-id-missing: false;
+
+    in property <[string]> sound-tail-options: [];
+    in-out property <int> sound-tail-index: 0;
+    in property <bool> sound-tail-missing: false;
+
+    in property <[string]> snap-bus-id-options: [];
+    in-out property <int> snap-bus-id-index: 0;
+    in property <bool> snap-bus-id-missing: false;
+
+    in property <[string]> snap-send-target-options: [];
+    in-out property <int> snap-send-target-index: 0;
+    in property <bool> snap-send-target-missing: false;
+
+    in property <[string]> event-target-options: [];
+    in-out property <int> event-target-index: 0;
+    in property <bool> event-target-missing: false;
+
+    in property <[string]> event-snapshot-options: [];
+    in-out property <int> event-snapshot-index: 0;
+    in property <bool> event-snapshot-missing: false;
+
+    // Multi-reference inline picker drafts
+    in property <[string]> sound-ducking-bus-picker-options: [];
+    in-out property <int> sound-ducking-bus-picker-index: 0;
+    in-out property <int> bank-sound-picker-index: 0;
+
     // Per-tab case-insensitive filter queries (view-only)
     in-out property <string> bus-filter: "";
     in-out property <string> sound-filter: "";
@@ -288,12 +343,19 @@ export global AppActions {
     callback clear-asset-filter();
 
     callback save-bus();
+    callback rename-bus(string);
+    callback pick-bus-send-target(string);
     callback remove-bus(string);
     callback remove-bus-send(string, string);
     callback select-bus(string);
     callback bus-filter-type-changed(int);
 
     callback save-sound();
+    callback rename-sound(string);
+    callback pick-sound-bus-id(string);
+    callback pick-sound-bank-id(string);
+    callback pick-sound-tail(string);
+    callback append-sound-ducking-bus(string);
     callback reset-sound-form();
     callback sound-spatial-mode-changed(int);
     callback browse-wav-for-sound();
@@ -301,10 +363,15 @@ export global AppActions {
     callback select-sound(string);
 
     callback save-bank();
+    callback rename-bank(string);
+    callback append-bank-sound(string);
     callback remove-bank(string);
     callback select-bank(string);
 
     callback save-snapshot-bus-override();
+    callback rename-snapshot(string);
+    callback pick-snapshot-bus-id(string);
+    callback pick-snapshot-send-target(string);
     callback snapshot-filter-type-changed(int);
     callback select-snapshot-bus-override(string, string);
     callback remove-snapshot-bus-gain(string, string);
@@ -316,6 +383,9 @@ export global AppActions {
 
     callback save-event-action();
     callback add-event-action();
+    callback rename-event(string);
+    callback pick-event-target(string);
+    callback pick-event-snapshot-name(string);
     callback reset-event-form();
     callback event-action-type-changed(int);
     callback select-event-action(int);

@@ -589,3 +589,96 @@ export component FilterBar inherits HorizontalLayout {
         clicked => { root.clear-clicked(); }
     }
 }
+
+export component RenameStrip inherits Rectangle {
+    in property <string> label: "Rename ID";
+    in-out property <string> new-id: "";
+    callback rename-requested(string);
+
+    height: Theme.control-height;
+    vertical-stretch: 0;
+    background: transparent;
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+
+        HorizontalLayout {
+            width: 120px;
+            height: Theme.control-height;
+            horizontal-stretch: 0;
+            spacing: Theme.space-xs;
+            cross-axis-alignment: center;
+
+            LucideIcon {
+                icon: IconSet.Pencil;
+                size: Theme.icon-xs;
+                stroke: Theme.accent;
+            }
+
+            Text {
+                text: root.label;
+                color: Theme.text-secondary;
+                font-size: Theme.font-sm;
+                font-weight: 600;
+                height: Theme.control-height;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+
+        StudioLineEdit {
+            horizontal-stretch: 1;
+            min-width: 120px;
+            monospace: true;
+            placeholder-text: "new ID";
+            text <=> root.new-id;
+            accepted(value) => { root.rename-requested(value); }
+        }
+
+        StudioButton {
+            label: "Rename";
+            icon: IconSet.Pencil;
+            clicked => { root.rename-requested(root.new-id); }
+        }
+    }
+}
+
+export component ReferencePicker inherits Rectangle {
+    in property <[string]> options: [];
+    in-out property <int> current-index: 0;
+    in property <bool> is-missing: false;
+    in property <bool> enabled: true;
+    callback selected(string);
+
+    height: Theme.control-height;
+    min-width: 112px;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    background: root.is-missing ? Theme.warning-subtle : transparent;
+    border-radius: Theme.radius-sm;
+    border-width: root.is-missing ? 1px : 0px;
+    border-color: root.is-missing ? Theme.warning-border : transparent;
+
+    HorizontalLayout {
+        padding-left: root.is-missing ? Theme.space-xs : 0px;
+        spacing: Theme.space-xs;
+        cross-axis-alignment: center;
+
+        if root.is-missing : LucideIcon {
+            icon: IconSet.TriangleAlert;
+            size: Theme.icon-xs;
+            stroke: Theme.warning;
+        }
+
+        StudioComboBox {
+            horizontal-stretch: 1;
+            min-width: 96px;
+            model: root.options;
+            current-index <=> root.current-index;
+            enabled: root.enabled;
+            selected(value) => { root.selected(value); }
+        }
+    }
+}

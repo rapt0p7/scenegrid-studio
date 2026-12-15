@@ -6,6 +6,9 @@ import {
     BadgePill,
     FieldLabel,
     FilterBar,
+    IconButton,
+    ReferencePicker,
+    RenameStrip,
     SectionCard,
     StudioButton,
     StudioCheckBox,
@@ -365,15 +368,23 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
+                                if AppState.active-bus-id != "" && AppState.bus-form-id == AppState.active-bus-id : RenameStrip {
+                                    label: "Rename Bus";
+                                    new-id <=> AppState.bus-rename-input;
+                                    rename-requested(new-id) => { AppActions.rename-bus(new-id); }
+                                }
+
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
                                     cross-axis-alignment: center;
                                     FieldLabel { text: "Send Target Bus"; }
-                                    StudioLineEdit {
+                                    ReferencePicker {
                                         horizontal-stretch: 1;
                                         min-width: 120px;
-                                        placeholder-text: "optional bus ID";
-                                        text <=> AppState.bus-form-send-target;
+                                        options: AppState.bus-send-target-options;
+                                        current-index <=> AppState.bus-send-target-index;
+                                        is-missing: AppState.bus-send-target-missing;
+                                        selected(value) => { AppActions.pick-bus-send-target(value); }
                                     }
                                     FieldLabel { text: "Send Gain"; width: 68px; }
                                     StudioLineEdit {
@@ -553,12 +564,20 @@ export component MainWindow inherits Window {
                                         text <=> AppState.sound-form-id;
                                     }
                                     FieldLabel { text: "Bus ID"; width: 60px; }
-                                    StudioLineEdit {
-                                        width: 132px;
+                                    ReferencePicker {
+                                        width: 156px;
                                         horizontal-stretch: 0;
-                                        placeholder-text: "e.g. master";
-                                        text <=> AppState.sound-form-bus-id;
+                                        options: AppState.sound-bus-id-options;
+                                        current-index <=> AppState.sound-bus-id-index;
+                                        is-missing: AppState.sound-bus-id-missing;
+                                        selected(value) => { AppActions.pick-sound-bus-id(value); }
                                     }
+                                }
+
+                                if AppState.active-sound-id != "" && AppState.sound-form-id == AppState.active-sound-id : RenameStrip {
+                                    label: "Rename Sound";
+                                    new-id <=> AppState.sound-rename-input;
+                                    rename-requested(new-id) => { AppActions.rename-sound(new-id); }
                                 }
 
                                 HorizontalLayout {
@@ -591,11 +610,13 @@ export component MainWindow inherits Window {
                                         text <=> AppState.sound-form-stem;
                                     }
                                     FieldLabel { text: "Bank ID"; width: 60px; }
-                                    StudioLineEdit {
-                                        width: 132px;
+                                    ReferencePicker {
+                                        width: 156px;
                                         horizontal-stretch: 0;
-                                        placeholder-text: "e.g. core";
-                                        text <=> AppState.sound-form-bank-id;
+                                        options: AppState.sound-bank-id-options;
+                                        current-index <=> AppState.sound-bank-id-index;
+                                        is-missing: AppState.sound-bank-id-missing;
+                                        selected(value) => { AppActions.pick-sound-bank-id(value); }
                                     }
                                 }
 
@@ -609,11 +630,13 @@ export component MainWindow inherits Window {
                                         current-index <=> AppState.sound-form-priority-index;
                                     }
                                     FieldLabel { text: "Tail Sound ID"; width: 92px; }
-                                    StudioLineEdit {
+                                    ReferencePicker {
                                         horizontal-stretch: 1;
                                         min-width: 140px;
-                                        placeholder-text: "optional (e.g. gunshot_tail)";
-                                        text <=> AppState.sound-form-tail;
+                                        options: AppState.sound-tail-options;
+                                        current-index <=> AppState.sound-tail-index;
+                                        is-missing: AppState.sound-tail-missing;
+                                        selected(value) => { AppActions.pick-sound-tail(value); }
                                     }
                                 }
 
@@ -714,8 +737,28 @@ export component MainWindow inherits Window {
                                                 FieldLabel { text: "Target Bus(es) (opt)"; width: 136px; }
                                                 StudioLineEdit {
                                                     horizontal-stretch: 1;
+                                                    min-width: 120px;
                                                     placeholder-text: "e.g. music, ambience (optional)";
                                                     text <=> AppState.sound-form-ducking-targets;
+                                                }
+                                                StudioComboBox {
+                                                    width: 144px;
+                                                    model: AppState.sound-ducking-bus-picker-options;
+                                                    current-index <=> AppState.sound-ducking-bus-picker-index;
+                                                    enabled: AppState.sound-ducking-bus-picker-options.length > 0;
+                                                }
+                                                IconButton {
+                                                    box-size: Theme.control-height;
+                                                    icon-size: Theme.icon-sm;
+                                                    icon: IconSet.Plus;
+                                                    variant: "accent";
+                                                    enabled: AppState.sound-ducking-bus-picker-options.length > 0;
+                                                    accessible-text: "Append ducking target bus";
+                                                    clicked => {
+                                                        if AppState.sound-ducking-bus-picker-index >= 0 && AppState.sound-ducking-bus-picker-index < AppState.sound-ducking-bus-picker-options.length {
+                                                            AppActions.append-sound-ducking-bus(AppState.sound-ducking-bus-picker-options[AppState.sound-ducking-bus-picker-index]);
+                                                        }
+                                                    }
                                                 }
                                             }
                                             HorizontalLayout {
@@ -919,17 +962,47 @@ export component MainWindow inherits Window {
                                     cross-axis-alignment: center;
                                     FieldLabel { text: "Bank Name / Key"; }
                                     StudioLineEdit {
-                                        width: 136px;
-                                        horizontal-stretch: 0;
+                                        horizontal-stretch: 1;
+                                        min-width: 140px;
                                         placeholder-text: "e.g. core";
                                         text <=> AppState.bank-form-id;
                                     }
-                                    FieldLabel { text: "Sound IDs"; width: 68px; }
+                                }
+
+                                if AppState.active-bank-id != "" && AppState.bank-form-id == AppState.active-bank-id : RenameStrip {
+                                    label: "Rename Bank";
+                                    new-id <=> AppState.bank-rename-input;
+                                    rename-requested(new-id) => { AppActions.rename-bank(new-id); }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
+                                    FieldLabel { text: "Sound IDs"; }
                                     StudioLineEdit {
                                         horizontal-stretch: 1;
                                         min-width: 140px;
                                         placeholder-text: "e.g. ping, boom";
                                         text <=> AppState.bank-form-sounds;
+                                    }
+                                    StudioComboBox {
+                                        width: 150px;
+                                        model: AppState.available-sound-ids;
+                                        current-index <=> AppState.bank-sound-picker-index;
+                                        enabled: AppState.available-sound-ids.length > 0;
+                                    }
+                                    IconButton {
+                                        box-size: Theme.control-height;
+                                        icon-size: Theme.icon-sm;
+                                        icon: IconSet.Plus;
+                                        variant: "accent";
+                                        enabled: AppState.available-sound-ids.length > 0;
+                                        accessible-text: "Append sound ID";
+                                        clicked => {
+                                            if AppState.bank-sound-picker-index >= 0 && AppState.bank-sound-picker-index < AppState.available-sound-ids.length {
+                                                AppActions.append-bank-sound(AppState.available-sound-ids[AppState.bank-sound-picker-index]);
+                                            }
+                                        }
                                     }
                                 }
 
@@ -1022,26 +1095,33 @@ export component MainWindow inherits Window {
                                     FieldLabel { text: "Snapshot ID"; }
                                     StudioLineEdit {
                                         horizontal-stretch: 1;
-                                        min-width: 110px;
+                                        min-width: 96px;
                                         placeholder-text: "underwater";
                                         text <=> AppState.snap-form-id;
                                     }
                                     FieldLabel { text: "Bus ID"; width: 48px; }
-                                    StudioLineEdit {
-                                        width: 120px;
+                                    ReferencePicker {
+                                        width: 136px;
                                         horizontal-stretch: 0;
-                                        placeholder-text: "e.g. master";
-                                        text <=> AppState.snap-form-bus-id;
-                                        accepted => { AppActions.select-snapshot-bus-override(AppState.snap-form-id, AppState.snap-form-bus-id); }
+                                        options: AppState.snap-bus-id-options;
+                                        current-index <=> AppState.snap-bus-id-index;
+                                        is-missing: AppState.snap-bus-id-missing;
+                                        selected(value) => { AppActions.pick-snapshot-bus-id(value); }
                                     }
                                     FieldLabel { text: "Gain"; width: 38px; }
                                     StudioLineEdit {
-                                        width: 76px;
+                                        width: 72px;
                                         horizontal-stretch: 0;
                                         monospace: true;
                                         placeholder-text: "0.5";
                                         text <=> AppState.snap-form-gain;
                                     }
+                                }
+
+                                if AppState.active-snapshot-id != "" && AppState.snap-form-id == AppState.active-snapshot-id : RenameStrip {
+                                    label: "Rename Snap";
+                                    new-id <=> AppState.snap-rename-input;
+                                    rename-requested(new-id) => { AppActions.rename-snapshot(new-id); }
                                 }
 
                                 HorizontalLayout {
@@ -1200,11 +1280,13 @@ export component MainWindow inherits Window {
                                             spacing: Theme.space-sm;
                                             cross-axis-alignment: center;
                                             FieldLabel { text: "Target Bus ID"; }
-                                            StudioLineEdit {
+                                            ReferencePicker {
                                                 horizontal-stretch: 1;
                                                 min-width: 120px;
-                                                placeholder-text: "e.g. reverb_aux";
-                                                text <=> AppState.snap-form-send-target;
+                                                options: AppState.snap-send-target-options;
+                                                current-index <=> AppState.snap-send-target-index;
+                                                is-missing: AppState.snap-send-target-missing;
+                                                selected(value) => { AppActions.pick-snapshot-send-target(value); }
                                             }
                                             FieldLabel { text: "Send Mode"; width: 76px; }
                                             StudioComboBox {
@@ -1414,16 +1496,24 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
+                                if AppState.active-event-id != "" && AppState.event-form-id == AppState.active-event-id : RenameStrip {
+                                    label: "Rename Event";
+                                    new-id <=> AppState.event-rename-input;
+                                    rename-requested(new-id) => { AppActions.rename-event(new-id); }
+                                }
+
                                 if AppState.event-form-action-index == 0
                                     || AppState.event-form-action-index == 2
                                     || AppState.event-form-action-index == 3 : HorizontalLayout {
                                     spacing: Theme.space-sm;
                                     cross-axis-alignment: center;
                                     FieldLabel { text: "Target Sound ID"; }
-                                    StudioLineEdit {
+                                    ReferencePicker {
                                         horizontal-stretch: 1;
-                                        placeholder-text: "e.g. ping";
-                                        text <=> AppState.event-form-target;
+                                        options: AppState.event-target-options;
+                                        current-index <=> AppState.event-target-index;
+                                        is-missing: AppState.event-target-missing;
+                                        selected(value) => { AppActions.pick-event-target(value); }
                                     }
                                 }
 
@@ -1433,10 +1523,12 @@ export component MainWindow inherits Window {
                                         spacing: Theme.space-sm;
                                         cross-axis-alignment: center;
                                         FieldLabel { text: "Target Sound ID"; }
-                                        StudioLineEdit {
+                                        ReferencePicker {
                                             horizontal-stretch: 1;
-                                            placeholder-text: "e.g. ping";
-                                            text <=> AppState.event-form-target;
+                                            options: AppState.event-target-options;
+                                            current-index <=> AppState.event-target-index;
+                                            is-missing: AppState.event-target-missing;
+                                            selected(value) => { AppActions.pick-event-target(value); }
                                         }
                                     }
                                     HorizontalLayout {
@@ -1463,10 +1555,12 @@ export component MainWindow inherits Window {
                                     spacing: Theme.space-sm;
                                     cross-axis-alignment: center;
                                     FieldLabel { text: "Snapshot Name"; }
-                                    StudioLineEdit {
+                                    ReferencePicker {
                                         horizontal-stretch: 1;
-                                        placeholder-text: "e.g. underwater";
-                                        text <=> AppState.event-form-snapshot-name;
+                                        options: AppState.event-snapshot-options;
+                                        current-index <=> AppState.event-snapshot-index;
+                                        is-missing: AppState.event-snapshot-missing;
+                                        selected(value) => { AppActions.pick-event-snapshot-name(value); }
                                     }
                                 }
 
@@ -1476,11 +1570,13 @@ export component MainWindow inherits Window {
                                         spacing: Theme.space-sm;
                                         cross-axis-alignment: center;
                                         FieldLabel { text: "Snapshot Name"; }
-                                        StudioLineEdit {
+                                        ReferencePicker {
                                             horizontal-stretch: 1;
                                             min-width: 120px;
-                                            placeholder-text: "e.g. underwater";
-                                            text <=> AppState.event-form-snapshot-name;
+                                            options: AppState.event-snapshot-options;
+                                            current-index <=> AppState.event-snapshot-index;
+                                            is-missing: AppState.event-snapshot-missing;
+                                            selected(value) => { AppActions.pick-event-snapshot-name(value); }
                                         }
                                         FieldLabel { text: "Modifier ID"; width: 80px; }
                                         StudioLineEdit {
@@ -1520,10 +1616,12 @@ export component MainWindow inherits Window {
                                     spacing: Theme.space-sm;
                                     cross-axis-alignment: center;
                                     FieldLabel { text: "Target Event ID"; }
-                                    StudioLineEdit {
+                                    ReferencePicker {
                                         horizontal-stretch: 1;
-                                        placeholder-text: "e.g. other_event";
-                                        text <=> AppState.event-form-target;
+                                        options: AppState.event-target-options;
+                                        current-index <=> AppState.event-target-index;
+                                        is-missing: AppState.event-target-missing;
+                                        selected(value) => { AppActions.pick-event-target(value); }
                                     }
                                 }
 
@@ -1531,10 +1629,12 @@ export component MainWindow inherits Window {
                                     spacing: Theme.space-sm;
                                     cross-axis-alignment: center;
                                     FieldLabel { text: "Target Bank ID"; }
-                                    StudioLineEdit {
+                                    ReferencePicker {
                                         horizontal-stretch: 1;
-                                        placeholder-text: "e.g. core";
-                                        text <=> AppState.event-form-target;
+                                        options: AppState.event-target-options;
+                                        current-index <=> AppState.event-target-index;
+                                        is-missing: AppState.event-target-missing;
+                                        selected(value) => { AppActions.pick-event-target(value); }
                                     }
                                 }
 
