@@ -652,6 +652,14 @@ pub struct DesktopController {
     pub snapshot_filter: String,
     pub event_filter: String,
     pub asset_filter: String,
+    pub explorer_filter: String,
+    pub explorer_buses_expanded: bool,
+    pub explorer_sounds_expanded: bool,
+    pub explorer_banks_expanded: bool,
+    pub explorer_snapshots_expanded: bool,
+    pub explorer_events_expanded: bool,
+    pub explorer_assets_expanded: bool,
+    pub diagnostics_dock_expanded: bool,
     pub status_banner: String,
     pub status_is_error: bool,
     pub has_unsaved_changes: bool,
@@ -678,6 +686,9 @@ impl DesktopController {
         let snapshot = core
             .project_snapshot_view()
             .expect("new project always produces a valid snapshot view");
+
+        let diagnostics = snapshot.diagnostics.clone();
+        let diagnostics_dock_expanded = !diagnostics.is_empty();
 
         let mut controller = Self {
             core,
@@ -711,6 +722,14 @@ impl DesktopController {
             snapshot_filter: String::new(),
             event_filter: String::new(),
             asset_filter: String::new(),
+            explorer_filter: String::new(),
+            explorer_buses_expanded: true,
+            explorer_sounds_expanded: true,
+            explorer_banks_expanded: true,
+            explorer_snapshots_expanded: true,
+            explorer_events_expanded: true,
+            explorer_assets_expanded: true,
+            diagnostics_dock_expanded,
             status_banner: "New Milestone 1 project initialized.".to_string(),
             status_is_error: false,
             has_unsaved_changes: is_dirty,
@@ -718,7 +737,7 @@ impl DesktopController {
             allow_close_once: false,
             export_preview_title: "No dry-run export planned yet.".to_string(),
             export_preview_lines: Vec::new(),
-            diagnostics: snapshot.diagnostics.clone(),
+            diagnostics,
             snapshot,
         };
         controller.sync_forms_from_snapshot();
@@ -1212,6 +1231,7 @@ impl DesktopController {
         self.sync_dirty_from_core();
         self.pending_unsaved_action = None;
         self.refresh_snapshot("Created new Milestone 1 project.", false);
+        self.diagnostics_dock_expanded = !self.diagnostics.is_empty();
         self.sync_forms_from_snapshot();
     }
 
@@ -1231,6 +1251,7 @@ impl DesktopController {
                 self.sync_dirty_from_core();
                 self.pending_unsaved_action = None;
                 self.refresh_snapshot(format!("Opened project '{cleaned}'."), false);
+                self.diagnostics_dock_expanded = !self.diagnostics.is_empty();
                 self.sync_forms_from_snapshot();
             }
             Err(err) => self.handle_operation_error(err),
@@ -2831,6 +2852,9 @@ impl DesktopController {
                 let err_count = diags.iter().filter(|d| d.severity == "error").count();
                 let warn_count = diags.iter().filter(|d| d.severity == "warning").count();
                 self.diagnostics = diags;
+                if !self.diagnostics.is_empty() {
+                    self.diagnostics_dock_expanded = true;
+                }
                 if let Ok(snap) = self.core.project_snapshot_view() {
                     self.snapshot = snap;
                 }
@@ -3024,6 +3048,307 @@ impl DesktopController {
         self.snapshot_filter.clear();
         self.event_filter.clear();
         self.asset_filter.clear();
+        self.explorer_filter.clear();
+    }
+
+    pub fn set_explorer_filter(&mut self, query: impl Into<String>) {
+        self.explorer_filter = query.into();
+    }
+
+    pub fn clear_explorer_filter(&mut self) {
+        self.explorer_filter.clear();
+    }
+
+    pub fn toggle_diagnostics_dock(&mut self) {
+        self.diagnostics_dock_expanded = !self.diagnostics_dock_expanded;
+    }
+
+    #[cfg(test)]
+    pub fn set_diagnostics_dock_expanded(&mut self, expanded: bool) {
+        self.diagnostics_dock_expanded = expanded;
+    }
+
+    pub fn toggle_explorer_section(&mut self, tab: i32) {
+        match tab {
+            TAB_BUSES => self.explorer_buses_expanded = !self.explorer_buses_expanded,
+            TAB_SOUNDS => self.explorer_sounds_expanded = !self.explorer_sounds_expanded,
+            TAB_BANKS => self.explorer_banks_expanded = !self.explorer_banks_expanded,
+            TAB_SNAPSHOTS => self.explorer_snapshots_expanded = !self.explorer_snapshots_expanded,
+            TAB_EVENTS => self.explorer_events_expanded = !self.explorer_events_expanded,
+            TAB_ASSETS => self.explorer_assets_expanded = !self.explorer_assets_expanded,
+            _ => {}
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set_explorer_section_expanded(&mut self, tab: i32, expanded: bool) {
+        match tab {
+            TAB_BUSES => self.explorer_buses_expanded = expanded,
+            TAB_SOUNDS => self.explorer_sounds_expanded = expanded,
+            TAB_BANKS => self.explorer_banks_expanded = expanded,
+            TAB_SNAPSHOTS => self.explorer_snapshots_expanded = expanded,
+            TAB_EVENTS => self.explorer_events_expanded = expanded,
+            TAB_ASSETS => self.explorer_assets_expanded = expanded,
+            _ => {}
+        }
+    }
+
+    pub fn reset_bank_form(&mut self) {
+        self.bank_form = BankFormState::default();
+    }
+
+    pub fn reset_asset_form(&mut self) {
+        self.asset_form = AssetFormState::default();
+    }
+
+    pub fn start_new_bus(&mut self) {
+        self.active_tab = TAB_BUSES;
+        self.explorer_buses_expanded = true;
+        self.bus_form = BusFormState {
+            id: String::new(),
+            gain: "1.0".to_string(),
+            send_gain: "0.5".to_string(),
+            ..BusFormState::default()
+        };
+        self.set_status_info("Ready to author a new bus.");
+    }
+
+    pub fn start_new_sound(&mut self) {
+        self.active_tab = TAB_SOUNDS;
+        self.explorer_sounds_expanded = true;
+        self.reset_sound_form();
+        self.set_status_info("Ready to author a new leaf sound.");
+    }
+
+    pub fn start_new_bank(&mut self) {
+        self.active_tab = TAB_BANKS;
+        self.explorer_banks_expanded = true;
+        self.reset_bank_form();
+        self.set_status_info("Ready to author a new bank.");
+    }
+
+    pub fn start_new_snapshot(&mut self) {
+        self.active_tab = TAB_SNAPSHOTS;
+        self.explorer_snapshots_expanded = true;
+        self.reset_snapshot_form();
+        self.set_status_info("Ready to author a new snapshot.");
+    }
+
+    pub fn start_new_event(&mut self) {
+        self.active_tab = TAB_EVENTS;
+        self.explorer_events_expanded = true;
+        self.reset_event_form();
+        self.set_status_info("Ready to author a new event.");
+    }
+
+    pub fn start_new_asset(&mut self) {
+        self.active_tab = TAB_ASSETS;
+        self.explorer_assets_expanded = true;
+        self.reset_asset_form();
+        self.set_status_info("Ready to register a new WAV asset reference.");
+    }
+
+    pub fn start_new_entity(&mut self, tab: i32) {
+        match tab {
+            TAB_BUSES => self.start_new_bus(),
+            TAB_SOUNDS => self.start_new_sound(),
+            TAB_BANKS => self.start_new_bank(),
+            TAB_SNAPSHOTS => self.start_new_snapshot(),
+            TAB_EVENTS => self.start_new_event(),
+            TAB_ASSETS => self.start_new_asset(),
+            TAB_EXPORT => self.active_tab = TAB_EXPORT,
+            _ => {}
+        }
+    }
+
+    pub fn explorer_select_bus(&mut self, id: &str) {
+        self.active_tab = TAB_BUSES;
+        self.explorer_buses_expanded = true;
+        if let Some(bus) = self.snapshot.buses.iter().find(|b| b.id == id) {
+            let needle = self.bus_filter.trim().to_lowercase();
+            if !needle.is_empty() && !matches_bus_filter(bus, &needle) {
+                self.bus_filter.clear();
+            }
+            self.select_bus(id);
+            self.set_status_info(format!("Selected bus '{id}'."));
+        }
+    }
+
+    pub fn explorer_select_sound(&mut self, id: &str) {
+        self.active_tab = TAB_SOUNDS;
+        self.explorer_sounds_expanded = true;
+        if let Some(sound) = self.snapshot.sounds.iter().find(|s| s.id == id) {
+            let needle = self.sound_filter.trim().to_lowercase();
+            if !needle.is_empty() && !matches_sound_filter(sound, &needle) {
+                self.sound_filter.clear();
+            }
+            self.select_sound(id);
+            self.set_status_info(format!("Selected sound '{id}'."));
+        }
+    }
+
+    pub fn explorer_select_bank(&mut self, id: &str) {
+        self.active_tab = TAB_BANKS;
+        self.explorer_banks_expanded = true;
+        if let Some(bank) = self.snapshot.banks.iter().find(|b| b.id == id) {
+            let needle = self.bank_filter.trim().to_lowercase();
+            if !needle.is_empty() && !matches_bank_filter(bank, &needle) {
+                self.bank_filter.clear();
+            }
+            self.select_bank(id);
+            self.set_status_info(format!("Selected bank '{id}'."));
+        }
+    }
+
+    pub fn explorer_select_snapshot(&mut self, id: &str) {
+        self.active_tab = TAB_SNAPSHOTS;
+        self.explorer_snapshots_expanded = true;
+        if let Some(snap) = self.snapshot.snapshots.iter().find(|s| s.id == id) {
+            let needle = self.snapshot_filter.trim().to_lowercase();
+            if !needle.is_empty() && !matches_snapshot_filter(snap, &needle) {
+                self.snapshot_filter.clear();
+            }
+            self.select_snapshot(id);
+            self.set_status_info(format!("Selected snapshot '{id}'."));
+        }
+    }
+
+    pub fn explorer_select_event(&mut self, id: &str) {
+        self.active_tab = TAB_EVENTS;
+        self.explorer_events_expanded = true;
+        if let Some(evt) = self.snapshot.events.iter().find(|e| e.id == id) {
+            let needle = self.event_filter.trim().to_lowercase();
+            if !needle.is_empty() && !matches_event_filter(evt, &needle) {
+                self.event_filter.clear();
+            }
+            self.select_event(id);
+            self.set_status_info(format!("Selected event '{id}'."));
+        }
+    }
+
+    pub fn explorer_select_asset(&mut self, stem: &str) {
+        self.active_tab = TAB_ASSETS;
+        self.explorer_assets_expanded = true;
+        if let Some(asset) = self.snapshot.assets.iter().find(|a| a.stem == stem) {
+            let needle = self.asset_filter.trim().to_lowercase();
+            if !needle.is_empty() && !matches_asset_filter(asset, &needle) {
+                self.asset_filter.clear();
+            }
+            self.select_asset(stem);
+            self.set_status_info(format!("Selected WAV asset '{stem}'."));
+        }
+    }
+
+    pub fn selected_explorer_entity_id(&self) -> Option<String> {
+        match self.active_tab {
+            TAB_BUSES => {
+                let id = self.bus_form.id.trim();
+                self.snapshot
+                    .buses
+                    .iter()
+                    .find(|b| b.id == id)
+                    .map(|b| b.id.clone())
+            }
+            TAB_SOUNDS => {
+                let id = self.sound_form.id.trim();
+                self.snapshot
+                    .sounds
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map(|s| s.id.clone())
+            }
+            TAB_BANKS => {
+                let id = self.bank_form.id.trim();
+                self.snapshot
+                    .banks
+                    .iter()
+                    .find(|b| b.id == id)
+                    .map(|b| b.id.clone())
+            }
+            TAB_SNAPSHOTS => self.active_snapshot_id().map(ToString::to_string),
+            TAB_EVENTS => self.active_event_id().map(ToString::to_string),
+            TAB_ASSETS => {
+                let stem = self.asset_form.stem.trim();
+                self.snapshot
+                    .assets
+                    .iter()
+                    .find(|a| a.stem == stem)
+                    .map(|a| a.stem.clone())
+            }
+            _ => None,
+        }
+    }
+
+    pub fn explorer_buses(&self) -> Vec<&BusView> {
+        let needle = self.explorer_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.snapshot.buses.iter().collect();
+        }
+        self.snapshot
+            .buses
+            .iter()
+            .filter(|bus| matches_bus_filter(bus, &needle))
+            .collect()
+    }
+
+    pub fn explorer_sounds(&self) -> Vec<&SoundView> {
+        let needle = self.explorer_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.snapshot.sounds.iter().collect();
+        }
+        self.snapshot
+            .sounds
+            .iter()
+            .filter(|sound| matches_sound_filter(sound, &needle))
+            .collect()
+    }
+
+    pub fn explorer_banks(&self) -> Vec<&BankView> {
+        let needle = self.explorer_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.snapshot.banks.iter().collect();
+        }
+        self.snapshot
+            .banks
+            .iter()
+            .filter(|bank| matches_bank_filter(bank, &needle))
+            .collect()
+    }
+
+    pub fn explorer_snapshots(&self) -> Vec<&SnapshotView> {
+        let needle = self.explorer_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.snapshot.snapshots.iter().collect();
+        }
+        self.snapshot
+            .snapshots
+            .iter()
+            .filter(|snap| matches_snapshot_filter(snap, &needle))
+            .collect()
+    }
+
+    pub fn explorer_events(&self) -> Vec<&EventView> {
+        let needle = self.explorer_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.snapshot.events.iter().collect();
+        }
+        self.snapshot
+            .events
+            .iter()
+            .filter(|evt| matches_event_filter(evt, &needle))
+            .collect()
+    }
+
+    pub fn explorer_assets(&self) -> Vec<&AssetPreviewView> {
+        let needle = self.explorer_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.snapshot.assets.iter().collect();
+        }
+        self.snapshot
+            .assets
+            .iter()
+            .filter(|asset| matches_asset_filter(asset, &needle))
+            .collect()
     }
 
     pub fn filtered_buses(&self) -> Vec<&BusView> {
@@ -3110,13 +3435,19 @@ impl DesktopController {
         let entity_id = diag.entity_id.trim();
         let field_path = diag.field_path.trim();
 
+        let explorer_needle = self.explorer_filter.trim().to_lowercase();
+
         match entity_type.as_str() {
             "bus" => {
                 self.active_tab = TAB_BUSES;
+                self.explorer_buses_expanded = true;
                 if let Some(bus) = self.snapshot.buses.iter().find(|b| b.id == entity_id) {
                     let needle = self.bus_filter.trim().to_lowercase();
                     if !needle.is_empty() && !matches_bus_filter(bus, &needle) {
                         self.bus_filter.clear();
+                    }
+                    if !explorer_needle.is_empty() && !matches_bus_filter(bus, &explorer_needle) {
+                        self.explorer_filter.clear();
                     }
                     self.select_bus(entity_id);
                     self.set_status_info(format!("Jumped to bus '{entity_id}' ({}).", diag.code));
@@ -3129,10 +3460,15 @@ impl DesktopController {
             }
             "sound" => {
                 self.active_tab = TAB_SOUNDS;
+                self.explorer_sounds_expanded = true;
                 if let Some(sound) = self.snapshot.sounds.iter().find(|s| s.id == entity_id) {
                     let needle = self.sound_filter.trim().to_lowercase();
                     if !needle.is_empty() && !matches_sound_filter(sound, &needle) {
                         self.sound_filter.clear();
+                    }
+                    if !explorer_needle.is_empty() && !matches_sound_filter(sound, &explorer_needle)
+                    {
+                        self.explorer_filter.clear();
                     }
                     self.select_sound(entity_id);
                     self.set_status_info(format!("Jumped to sound '{entity_id}' ({}).", diag.code));
@@ -3145,10 +3481,14 @@ impl DesktopController {
             }
             "bank" => {
                 self.active_tab = TAB_BANKS;
+                self.explorer_banks_expanded = true;
                 if let Some(bank) = self.snapshot.banks.iter().find(|b| b.id == entity_id) {
                     let needle = self.bank_filter.trim().to_lowercase();
                     if !needle.is_empty() && !matches_bank_filter(bank, &needle) {
                         self.bank_filter.clear();
+                    }
+                    if !explorer_needle.is_empty() && !matches_bank_filter(bank, &explorer_needle) {
+                        self.explorer_filter.clear();
                     }
                     self.select_bank(entity_id);
                     self.set_status_info(format!("Jumped to bank '{entity_id}' ({}).", diag.code));
@@ -3161,6 +3501,7 @@ impl DesktopController {
             }
             "snapshot" => {
                 self.active_tab = TAB_SNAPSHOTS;
+                self.explorer_snapshots_expanded = true;
                 let snap_match = self
                     .snapshot
                     .snapshots
@@ -3171,6 +3512,11 @@ impl DesktopController {
                     let needle = self.snapshot_filter.trim().to_lowercase();
                     if !needle.is_empty() && !matches_snapshot_filter(&snap, &needle) {
                         self.snapshot_filter.clear();
+                    }
+                    if !explorer_needle.is_empty()
+                        && !matches_snapshot_filter(&snap, &explorer_needle)
+                    {
+                        self.explorer_filter.clear();
                     }
                     if let Some((bus_id, maybe_send_target)) =
                         parse_snapshot_bus_and_send_from_field_path(field_path, entity_id, &snap)
@@ -3209,10 +3555,14 @@ impl DesktopController {
             }
             "event" => {
                 self.active_tab = TAB_EVENTS;
+                self.explorer_events_expanded = true;
                 if let Some(evt) = self.snapshot.events.iter().find(|e| e.id == entity_id) {
                     let needle = self.event_filter.trim().to_lowercase();
                     if !needle.is_empty() && !matches_event_filter(evt, &needle) {
                         self.event_filter.clear();
+                    }
+                    if !explorer_needle.is_empty() && !matches_event_filter(evt, &explorer_needle) {
+                        self.explorer_filter.clear();
                     }
                     if let Some(action_idx) =
                         parse_event_action_index_from_field_path(field_path, entity_id)
@@ -3239,6 +3589,7 @@ impl DesktopController {
             }
             "asset" | "wav_asset" | "alias" => {
                 self.active_tab = TAB_ASSETS;
+                self.explorer_assets_expanded = true;
                 let asset_match = self
                     .snapshot
                     .assets
@@ -3255,6 +3606,11 @@ impl DesktopController {
                     let needle = self.asset_filter.trim().to_lowercase();
                     if !needle.is_empty() && !matches_asset_filter(&asset, &needle) {
                         self.asset_filter.clear();
+                    }
+                    if !explorer_needle.is_empty()
+                        && !matches_asset_filter(&asset, &explorer_needle)
+                    {
+                        self.explorer_filter.clear();
                     }
                     self.select_asset(&asset.stem);
                     self.set_status_info(format!(
@@ -3483,6 +3839,9 @@ impl DesktopController {
             OperationError::ValidationFailed(report) => {
                 let err_count = report.errors().count();
                 self.diagnostics = diagnostics_to_views(&report);
+                if !self.diagnostics.is_empty() {
+                    self.diagnostics_dock_expanded = true;
+                }
                 if let Ok(snap) = self.core.project_snapshot_view() {
                     self.snapshot = snap;
                 }
@@ -10151,6 +10510,383 @@ mod tests {
         assert!(ctrl.snapshot_filter.is_empty());
         assert!(ctrl.event_filter.is_empty());
         assert!(ctrl.asset_filter.is_empty());
+        assert!(ctrl.explorer_filter.is_empty());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn explorer_select_switches_domain_and_populates_forms() {
+        let root = temp_dir("explorer-select");
+        let wav_path = root.join("raw/ping.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 24_000)).unwrap();
+
+        let proj_path = root.join("explorer_select.studio.json");
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        ctrl.bus_form = BusFormState {
+            id: "sfx_bus".to_string(),
+            gain: "0.8".to_string(),
+            sidechain_enabled: true,
+            filter_type_index: 1,
+            filter_frequency: "1400".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        ctrl.sound_form = SoundFormState {
+            id: "ping_sfx".to_string(),
+            bus_id: "sfx_bus".to_string(),
+            source_path: "raw/ping.wav".to_string(),
+            stem: "ping_asset".to_string(),
+            bank_id: "combat_bank".to_string(),
+            priority_index: 1,
+            is_loop: true,
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "battle_mix".to_string(),
+            bus_id: "sfx_bus".to_string(),
+            gain: "0.65".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_override();
+
+        ctrl.event_form = EventFormState {
+            id: "evt_ping".to_string(),
+            action_index: EVENT_ACTION_PLAY_INDEX,
+            target: "ping_sfx".to_string(),
+            ..EventFormState::default()
+        };
+        ctrl.save_event_action();
+
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+
+        for tab in [
+            TAB_BUSES,
+            TAB_SOUNDS,
+            TAB_BANKS,
+            TAB_SNAPSHOTS,
+            TAB_EVENTS,
+            TAB_ASSETS,
+        ] {
+            ctrl.set_explorer_section_expanded(tab, false);
+        }
+
+        ctrl.explorer_select_bus("sfx_bus");
+        assert_eq!(ctrl.active_tab, TAB_BUSES);
+        assert!(ctrl.explorer_buses_expanded);
+        assert_eq!(ctrl.bus_form.id, "sfx_bus");
+        assert_eq!(ctrl.bus_form.gain, "0.8");
+        assert!(ctrl.bus_form.sidechain_enabled);
+        assert_eq!(
+            ctrl.selected_explorer_entity_id().as_deref(),
+            Some("sfx_bus")
+        );
+
+        ctrl.explorer_select_sound("ping_sfx");
+        assert_eq!(ctrl.active_tab, TAB_SOUNDS);
+        assert!(ctrl.explorer_sounds_expanded);
+        assert_eq!(ctrl.sound_form.id, "ping_sfx");
+        assert_eq!(ctrl.sound_form.stem, "ping_asset");
+        assert!(ctrl.sound_form.is_loop);
+        assert_eq!(
+            ctrl.selected_explorer_entity_id().as_deref(),
+            Some("ping_sfx")
+        );
+
+        ctrl.explorer_select_bank("combat_bank");
+        assert_eq!(ctrl.active_tab, TAB_BANKS);
+        assert!(ctrl.explorer_banks_expanded);
+        assert_eq!(ctrl.bank_form.id, "combat_bank");
+        assert_eq!(
+            ctrl.selected_explorer_entity_id().as_deref(),
+            Some("combat_bank")
+        );
+
+        ctrl.explorer_select_snapshot("battle_mix");
+        assert_eq!(ctrl.active_tab, TAB_SNAPSHOTS);
+        assert!(ctrl.explorer_snapshots_expanded);
+        assert_eq!(ctrl.snapshot_form.id, "battle_mix");
+        assert_eq!(ctrl.snapshot_form.bus_id, "sfx_bus");
+        assert_eq!(
+            ctrl.selected_explorer_entity_id().as_deref(),
+            Some("battle_mix")
+        );
+
+        ctrl.explorer_select_event("evt_ping");
+        assert_eq!(ctrl.active_tab, TAB_EVENTS);
+        assert!(ctrl.explorer_events_expanded);
+        assert_eq!(ctrl.event_form.id, "evt_ping");
+        assert_eq!(ctrl.event_form.target, "ping_sfx");
+        assert_eq!(
+            ctrl.selected_explorer_entity_id().as_deref(),
+            Some("evt_ping")
+        );
+
+        ctrl.explorer_select_asset("ping_asset");
+        assert_eq!(ctrl.active_tab, TAB_ASSETS);
+        assert!(ctrl.explorer_assets_expanded);
+        assert_eq!(ctrl.asset_form.stem, "ping_asset");
+        assert_eq!(ctrl.asset_form.source_path, "raw/ping.wav");
+        assert_eq!(
+            ctrl.selected_explorer_entity_id().as_deref(),
+            Some("ping_asset")
+        );
+
+        ctrl.start_new_entity(TAB_EXPORT);
+        assert_eq!(ctrl.active_tab, TAB_EXPORT);
+        assert_eq!(ctrl.selected_explorer_entity_id(), None);
+        assert!(!ctrl.has_unsaved_changes);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn explorer_quick_new_switches_domain_and_resets_forms_without_marking_dirty() {
+        let root = temp_dir("explorer-quick-new");
+        let wav_path = root.join("raw/ping.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 24_000)).unwrap();
+
+        let proj_path = root.join("quick_new.studio.json");
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        ctrl.sound_form = SoundFormState {
+            id: "ping".to_string(),
+            bus_id: "master".to_string(),
+            source_path: "raw/ping.wav".to_string(),
+            bank_id: "core".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+
+        ctrl.snapshot_form = SnapshotFormState {
+            id: "quiet".to_string(),
+            bus_id: "master".to_string(),
+            gain: "0.4".to_string(),
+            ..SnapshotFormState::default()
+        };
+        ctrl.save_snapshot_bus_override();
+
+        ctrl.event_form = EventFormState {
+            id: "play_ping".to_string(),
+            action_index: EVENT_ACTION_PLAY_INDEX,
+            target: "ping".to_string(),
+            ..EventFormState::default()
+        };
+        ctrl.save_event_action();
+
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+        let saved_rev = ctrl.history_state().current_revision;
+
+        for tab in [
+            TAB_BUSES,
+            TAB_SOUNDS,
+            TAB_BANKS,
+            TAB_SNAPSHOTS,
+            TAB_EVENTS,
+            TAB_ASSETS,
+        ] {
+            ctrl.set_explorer_section_expanded(tab, false);
+        }
+
+        ctrl.start_new_entity(TAB_BUSES);
+        assert_eq!(ctrl.active_tab, TAB_BUSES);
+        assert!(ctrl.explorer_buses_expanded);
+        assert!(ctrl.bus_form.id.is_empty());
+        assert_eq!(ctrl.bus_form.gain, "1.0");
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.history_state().current_revision, saved_rev);
+
+        ctrl.start_new_entity(TAB_SOUNDS);
+        assert_eq!(ctrl.active_tab, TAB_SOUNDS);
+        assert!(ctrl.explorer_sounds_expanded);
+        assert!(ctrl.sound_form.id.is_empty());
+        assert_eq!(ctrl.sound_form.bus_id, "master");
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.start_new_entity(TAB_BANKS);
+        assert_eq!(ctrl.active_tab, TAB_BANKS);
+        assert!(ctrl.explorer_banks_expanded);
+        assert!(ctrl.bank_form.id.is_empty());
+        assert!(ctrl.bank_form.sounds.is_empty());
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.start_new_entity(TAB_SNAPSHOTS);
+        assert_eq!(ctrl.active_tab, TAB_SNAPSHOTS);
+        assert!(ctrl.explorer_snapshots_expanded);
+        assert!(ctrl.snapshot_form.id.is_empty());
+        assert_eq!(ctrl.snapshot_form.bus_id, "master");
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.start_new_entity(TAB_EVENTS);
+        assert_eq!(ctrl.active_tab, TAB_EVENTS);
+        assert!(ctrl.explorer_events_expanded);
+        assert!(ctrl.event_form.id.is_empty());
+        assert_eq!(ctrl.event_form.selected_action_index, None);
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.start_new_entity(TAB_ASSETS);
+        assert_eq!(ctrl.active_tab, TAB_ASSETS);
+        assert!(ctrl.explorer_assets_expanded);
+        assert!(ctrl.asset_form.stem.is_empty());
+        assert!(ctrl.asset_form.source_path.is_empty());
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.history_state().current_revision, saved_rev);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn explorer_section_collapse_filter_and_diagnostics_dock_toggle() {
+        let mut ctrl = DesktopController::new();
+        assert!(ctrl.explorer_buses_expanded);
+        assert!(ctrl.explorer_sounds_expanded);
+        assert!(ctrl.explorer_banks_expanded);
+        assert!(ctrl.explorer_snapshots_expanded);
+        assert!(ctrl.explorer_events_expanded);
+        assert!(ctrl.explorer_assets_expanded);
+        assert_eq!(ctrl.diagnostics_dock_expanded, !ctrl.diagnostics.is_empty());
+
+        for tab in [
+            TAB_BUSES,
+            TAB_SOUNDS,
+            TAB_BANKS,
+            TAB_SNAPSHOTS,
+            TAB_EVENTS,
+            TAB_ASSETS,
+        ] {
+            ctrl.toggle_explorer_section(tab);
+        }
+        assert!(!ctrl.explorer_buses_expanded);
+        assert!(!ctrl.explorer_sounds_expanded);
+        assert!(!ctrl.explorer_banks_expanded);
+        assert!(!ctrl.explorer_snapshots_expanded);
+        assert!(!ctrl.explorer_events_expanded);
+        assert!(!ctrl.explorer_assets_expanded);
+
+        ctrl.set_diagnostics_dock_expanded(false);
+        assert!(!ctrl.diagnostics_dock_expanded);
+        ctrl.toggle_diagnostics_dock();
+        assert!(ctrl.diagnostics_dock_expanded);
+        ctrl.set_diagnostics_dock_expanded(false);
+        assert!(!ctrl.diagnostics_dock_expanded);
+
+        // Preflight diagnostics auto-expand the Diagnostics Dock.
+        ctrl.run_preflight();
+        assert!(!ctrl.diagnostics.is_empty());
+        assert!(ctrl.diagnostics_dock_expanded);
+
+        // Explorer quick filter filters across domains without marking dirty.
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.bus_form = BusFormState {
+            id: "ambience_bus".to_string(),
+            gain: "0.7".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        ctrl.set_explorer_filter("AMBIENCE");
+        assert_eq!(ctrl.explorer_buses().len(), 1);
+        assert_eq!(ctrl.explorer_buses()[0].id, "ambience_bus");
+
+        ctrl.clear_explorer_filter();
+        assert_eq!(ctrl.explorer_buses().len(), 2);
+
+        ctrl.set_explorer_filter("foo");
+        ctrl.new_project();
+        assert!(ctrl.explorer_filter.is_empty());
+        assert_eq!(ctrl.diagnostics_dock_expanded, !ctrl.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn diagnostic_navigation_expands_explorer_clears_hiding_filters_and_syncs_selection() {
+        let root = temp_dir("diag-explorer-sync");
+        let wav_path = root.join("raw/ping.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 24_000)).unwrap();
+
+        let proj_path = root.join("diag_sync.studio.json");
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        // Sound with self-referential tail triggers a preflight diagnostic on the sound entity.
+        ctrl.sound_form = SoundFormState {
+            id: "bad_tail_snd".to_string(),
+            bus_id: "master".to_string(),
+            source_path: "raw/ping.wav".to_string(),
+            bank_id: "core".to_string(),
+            tail: "bad_tail_snd".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.run_preflight();
+        assert!(ctrl.diagnostics_dock_expanded);
+        let sound_diag_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| d.entity_type == "sound" && d.entity_id == "bad_tail_snd")
+            .expect("self-referential tail should emit a sound diagnostic");
+
+        // Collapse Sounds section and set hiding per-tab & explorer filters.
+        ctrl.set_explorer_section_expanded(TAB_SOUNDS, false);
+        ctrl.set_sound_filter("unrelated_query");
+        ctrl.set_explorer_filter("unrelated_query");
+        ctrl.active_tab = TAB_EXPORT;
+
+        ctrl.navigate_to_diagnostic(sound_diag_idx);
+
+        assert_eq!(ctrl.active_tab, TAB_SOUNDS);
+        assert!(ctrl.explorer_sounds_expanded);
+        assert!(ctrl.sound_filter.is_empty());
+        assert!(ctrl.explorer_filter.is_empty());
+        assert_eq!(ctrl.sound_form.id, "bad_tail_snd");
+        assert_eq!(
+            ctrl.selected_explorer_entity_id().as_deref(),
+            Some("bad_tail_snd")
+        );
+        assert!(!ctrl.has_unsaved_changes);
 
         let _ = fs::remove_dir_all(&root);
     }

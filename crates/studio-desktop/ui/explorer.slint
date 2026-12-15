@@ -1,0 +1,404 @@
+import { Button, LineEdit, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { AppState, AppActions, ExplorerEntityRow } from "types.slint";
+import { BadgePill } from "components.slint";
+
+component TreeGroupHeader inherits Rectangle {
+    in property <string> title;
+    in property <int> shown-count: 0;
+    in property <int> total-count: -1;
+    in property <bool> filtered: false;
+    in property <bool> active: false;
+    in property <bool> expanded: true;
+    in property <bool> collapsible: true;
+    in property <bool> show-add: true;
+
+    callback toggle-clicked();
+    callback section-clicked();
+    callback add-clicked();
+
+    height: 28px;
+    background: root.active ? Theme.bg-selected : (body-touch.has-hover ? Theme.bg-hover : transparent);
+    border-color: root.active ? Theme.accent-border : transparent;
+    border-width: 1px;
+    border-radius: Theme.radius-sm;
+
+    HorizontalLayout {
+        padding-left: Theme.space-xs;
+        padding-right: Theme.space-xs;
+        spacing: 2px;
+
+        if root.collapsible : Rectangle {
+            width: 20px;
+            height: 24px;
+            border-radius: Theme.radius-badge;
+            background: chev-touch.has-hover ? Theme.bg-active : transparent;
+
+            chev-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.toggle-clicked(); }
+            }
+
+            Text {
+                text: root.expanded ? "v" : ">";
+                color: Theme.text-muted;
+                font-size: Theme.font-xs;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        if !root.collapsible : Rectangle {
+            width: 20px;
+            height: 24px;
+
+            Text {
+                text: "*";
+                color: root.active ? Theme.accent : Theme.text-muted;
+                font-size: Theme.font-xs;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+            height: 24px;
+
+            body-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.section-clicked(); }
+            }
+
+            HorizontalLayout {
+                padding-left: 2px;
+                padding-right: 4px;
+                spacing: Theme.space-xs;
+
+                Text {
+                    text: root.title;
+                    color: root.active ? Theme.text-primary : Theme.text-secondary;
+                    font-size: Theme.font-md;
+                    font-weight: root.active ? 700 : 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+
+                if root.total-count >= 0 : Text {
+                    text: root.filtered ? "\{root.shown-count}/\{root.total-count}" : "\{root.total-count}";
+                    color: root.active ? Theme.accent : Theme.text-muted;
+                    font-size: Theme.font-xs;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if root.show-add : Rectangle {
+            width: 22px;
+            height: 22px;
+            border-radius: Theme.radius-badge;
+            background: add-touch.has-hover ? Theme.accent-subtle : transparent;
+            border-color: add-touch.has-hover ? Theme.accent-border : transparent;
+            border-width: 1px;
+
+            add-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.add-clicked(); }
+            }
+
+            Text {
+                text: "+";
+                color: add-touch.has-hover ? Theme.accent : Theme.text-secondary;
+                font-size: Theme.font-md;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+component TreeEntityItem inherits Rectangle {
+    in property <ExplorerEntityRow> item;
+    callback clicked();
+
+    height: 24px;
+    background: root.item.selected
+        ? Theme.bg-selected
+        : (item-touch.has-hover ? Theme.bg-hover : transparent);
+    border-color: root.item.selected ? Theme.accent-border : transparent;
+    border-width: 1px;
+    border-radius: Theme.radius-sm;
+
+    item-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 22px;
+        padding-right: 6px;
+        spacing: Theme.space-xs;
+
+        Text {
+            text: root.item.id;
+            color: root.item.selected ? Theme.text-primary : Theme.text-secondary;
+            font-size: Theme.font-sm;
+            font-weight: root.item.selected ? 700 : 500;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+
+        if root.item.has-filter : BadgePill {
+            label: "FX";
+            fg: Theme.override;
+            bg: Theme.override-subtle;
+            border: Theme.override-border;
+        }
+
+        if root.item.has-sidechain : BadgePill {
+            label: "SC";
+            fg: Theme.sidechain;
+            bg: Theme.sidechain-subtle;
+            border: Theme.sidechain-border;
+        }
+
+        if root.item.has-spatial : BadgePill {
+            label: "3D";
+            fg: Theme.spatial;
+            bg: Theme.spatial-subtle;
+            border: Theme.spatial-border;
+        }
+
+        if root.item.has-override : BadgePill {
+            label: "OVR";
+            fg: Theme.override;
+            bg: Theme.override-subtle;
+            border: Theme.override-border;
+        }
+
+        if root.item.subtitle != "" : Text {
+            text: root.item.subtitle;
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            vertical-alignment: center;
+            max-width: 68px;
+            overflow: elide;
+        }
+    }
+}
+
+export component ProjectExplorer inherits Rectangle {
+    width: 248px;
+    background: Theme.bg-panel;
+    border-color: Theme.border-default;
+    border-width: 1px;
+    border-radius: Theme.radius-lg;
+
+    VerticalLayout {
+        padding: Theme.space-sm;
+        spacing: Theme.space-sm;
+
+        HorizontalLayout {
+            spacing: Theme.space-xs;
+
+            Text {
+                text: "PROJECT EXPLORER";
+                color: Theme.text-muted;
+                font-size: Theme.font-xs;
+                font-weight: 700;
+                letter-spacing: 0.6px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-xs;
+
+            LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Quick filter...";
+                text <=> AppState.explorer-filter;
+                edited(value) => { AppActions.set-explorer-filter(value); }
+            }
+
+            if AppState.explorer-filter != "" : Button {
+                text: "Clear";
+                clicked => { AppActions.clear-explorer-filter(); }
+            }
+        }
+
+        explorer-scroll := ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+
+            VerticalLayout {
+                width: explorer-scroll.visible-width;
+                spacing: 2px;
+
+                // 0: Mixer / Buses
+                TreeGroupHeader {
+                    title: "Mixer / Buses";
+                    shown-count: AppState.explorer-buses.length;
+                    total-count: AppState.bus-count;
+                    filtered: AppState.explorer-filter != "";
+                    active: AppState.active-tab == 0;
+                    expanded: AppState.explorer-buses-expanded;
+                    toggle-clicked => { AppActions.explorer-toggle-section(0); }
+                    section-clicked => { AppActions.select-tab(0); }
+                    add-clicked => { AppActions.explorer-new-entity(0); }
+                }
+
+                if AppState.explorer-buses-expanded : VerticalLayout {
+                    spacing: 2px;
+                    for bus in AppState.explorer-buses : TreeEntityItem {
+                        item: bus;
+                        clicked => { AppActions.explorer-select-bus(bus.id); }
+                    }
+                }
+
+                // 1: Sounds
+                TreeGroupHeader {
+                    title: "Sounds";
+                    shown-count: AppState.explorer-sounds.length;
+                    total-count: AppState.sound-count;
+                    filtered: AppState.explorer-filter != "";
+                    active: AppState.active-tab == 1;
+                    expanded: AppState.explorer-sounds-expanded;
+                    toggle-clicked => { AppActions.explorer-toggle-section(1); }
+                    section-clicked => { AppActions.select-tab(1); }
+                    add-clicked => { AppActions.explorer-new-entity(1); }
+                }
+
+                if AppState.explorer-sounds-expanded : VerticalLayout {
+                    spacing: 2px;
+                    for snd in AppState.explorer-sounds : TreeEntityItem {
+                        item: snd;
+                        clicked => { AppActions.explorer-select-sound(snd.id); }
+                    }
+                }
+
+                // 2: Banks
+                TreeGroupHeader {
+                    title: "Banks";
+                    shown-count: AppState.explorer-banks.length;
+                    total-count: AppState.bank-count;
+                    filtered: AppState.explorer-filter != "";
+                    active: AppState.active-tab == 2;
+                    expanded: AppState.explorer-banks-expanded;
+                    toggle-clicked => { AppActions.explorer-toggle-section(2); }
+                    section-clicked => { AppActions.select-tab(2); }
+                    add-clicked => { AppActions.explorer-new-entity(2); }
+                }
+
+                if AppState.explorer-banks-expanded : VerticalLayout {
+                    spacing: 2px;
+                    for bank in AppState.explorer-banks : TreeEntityItem {
+                        item: bank;
+                        clicked => { AppActions.explorer-select-bank(bank.id); }
+                    }
+                }
+
+                // 3: Snapshots
+                TreeGroupHeader {
+                    title: "Snapshots";
+                    shown-count: AppState.explorer-snapshots.length;
+                    total-count: AppState.snapshot-count;
+                    filtered: AppState.explorer-filter != "";
+                    active: AppState.active-tab == 3;
+                    expanded: AppState.explorer-snapshots-expanded;
+                    toggle-clicked => { AppActions.explorer-toggle-section(3); }
+                    section-clicked => { AppActions.select-tab(3); }
+                    add-clicked => { AppActions.explorer-new-entity(3); }
+                }
+
+                if AppState.explorer-snapshots-expanded : VerticalLayout {
+                    spacing: 2px;
+                    for snap in AppState.explorer-snapshots : TreeEntityItem {
+                        item: snap;
+                        clicked => { AppActions.explorer-select-snapshot(snap.id); }
+                    }
+                }
+
+                // 4: Events
+                TreeGroupHeader {
+                    title: "Events";
+                    shown-count: AppState.explorer-events.length;
+                    total-count: AppState.event-count;
+                    filtered: AppState.explorer-filter != "";
+                    active: AppState.active-tab == 4;
+                    expanded: AppState.explorer-events-expanded;
+                    toggle-clicked => { AppActions.explorer-toggle-section(4); }
+                    section-clicked => { AppActions.select-tab(4); }
+                    add-clicked => { AppActions.explorer-new-entity(4); }
+                }
+
+                if AppState.explorer-events-expanded : VerticalLayout {
+                    spacing: 2px;
+                    for evt in AppState.explorer-events : TreeEntityItem {
+                        item: evt;
+                        clicked => { AppActions.explorer-select-event(evt.id); }
+                    }
+                }
+
+                // 5: Assets (WAV)
+                TreeGroupHeader {
+                    title: "Assets (WAV)";
+                    shown-count: AppState.explorer-assets.length;
+                    total-count: AppState.asset-count;
+                    filtered: AppState.explorer-filter != "";
+                    active: AppState.active-tab == 5;
+                    expanded: AppState.explorer-assets-expanded;
+                    toggle-clicked => { AppActions.explorer-toggle-section(5); }
+                    section-clicked => { AppActions.select-tab(5); }
+                    add-clicked => { AppActions.explorer-new-entity(5); }
+                }
+
+                if AppState.explorer-assets-expanded : VerticalLayout {
+                    spacing: 2px;
+                    for asset in AppState.explorer-assets : TreeEntityItem {
+                        item: asset;
+                        clicked => { AppActions.explorer-select-asset(asset.id); }
+                    }
+                }
+
+                // 6: Project & Export
+                TreeGroupHeader {
+                    title: "Project & Export";
+                    total-count: -1;
+                    active: AppState.active-tab == 6;
+                    collapsible: false;
+                    show-add: false;
+                    section-clicked => { AppActions.select-tab(6); }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.border-subtle;
+        }
+
+        VerticalLayout {
+            spacing: Theme.space-xs;
+
+            Text {
+                text: AppState.scenegrid-status;
+                color: Theme.text-muted;
+                font-size: Theme.font-xs;
+                wrap: word-wrap;
+            }
+
+            Button {
+                text: "Run Preflight";
+                clicked => { AppActions.run-preflight(); }
+            }
+        }
+    }
+}

@@ -39,6 +39,13 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_app_version(status.version.into());
     state.set_scenegrid_status(status.scenegrid.status.label().into());
     state.set_active_tab(ctrl.active_tab);
+    state.set_explorer_buses_expanded(ctrl.explorer_buses_expanded);
+    state.set_explorer_sounds_expanded(ctrl.explorer_sounds_expanded);
+    state.set_explorer_banks_expanded(ctrl.explorer_banks_expanded);
+    state.set_explorer_snapshots_expanded(ctrl.explorer_snapshots_expanded);
+    state.set_explorer_events_expanded(ctrl.explorer_events_expanded);
+    state.set_explorer_assets_expanded(ctrl.explorer_assets_expanded);
+    state.set_diagnostics_dock_expanded(ctrl.diagnostics_dock_expanded);
 
     state.set_studio_format_version(ctrl.snapshot.summary.studio_format_version.clone().into());
     state.set_project_path_input(ctrl.project_path_input.clone().into());
@@ -347,6 +354,7 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.snapshot_filter = state.get_snapshot_filter().into();
     ctrl.event_filter = state.get_event_filter().into();
     ctrl.asset_filter = state.get_asset_filter().into();
+    ctrl.explorer_filter = state.get_explorer_filter().into();
 }
 
 fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
@@ -370,6 +378,11 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     if state.get_asset_filter().as_str() != ctrl.asset_filter {
         state.set_asset_filter(ctrl.asset_filter.clone().into());
     }
+    if state.get_explorer_filter().as_str() != ctrl.explorer_filter {
+        state.set_explorer_filter(ctrl.explorer_filter.clone().into());
+    }
+
+    let selected_explorer_id = ctrl.selected_explorer_entity_id();
 
     let bus_rows: Vec<BusRow> = ctrl
         .filtered_buses()
@@ -393,6 +406,8 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             },
             filter_summary: controller::format_bus_filter_summary(b.filter.as_ref()).into(),
             sidechain_summary: format_bus_sidechain_summary(b.sidechain).into(),
+            has_filter: b.filter.is_some(),
+            has_sidechain: b.sidechain.is_some_and(|sc| sc.enabled),
         })
         .collect();
     state.set_bus_count(ctrl.snapshot.buses.len() as i32);
@@ -479,6 +494,102 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         .collect();
     state.set_asset_count(ctrl.snapshot.assets.len() as i32);
     state.set_assets(ModelRc::new(VecModel::from(asset_rows)));
+
+    let explorer_buses: Vec<ExplorerEntityRow> = ctrl
+        .explorer_buses()
+        .into_iter()
+        .map(|b| ExplorerEntityRow {
+            id: b.id.clone().into(),
+            subtitle: b.gain.map_or_default(|g| g.to_string()).into(),
+            selected: ctrl.active_tab == controller::TAB_BUSES
+                && selected_explorer_id.as_deref() == Some(b.id.as_str()),
+            has_filter: b.filter.is_some(),
+            has_sidechain: b.sidechain.is_some_and(|sc| sc.enabled),
+            has_spatial: false,
+            has_override: false,
+        })
+        .collect();
+    state.set_explorer_buses(ModelRc::new(VecModel::from(explorer_buses)));
+
+    let explorer_sounds: Vec<ExplorerEntityRow> = ctrl
+        .explorer_sounds()
+        .into_iter()
+        .map(|s| ExplorerEntityRow {
+            id: s.id.clone().into(),
+            subtitle: s.bus_id.clone().into(),
+            selected: ctrl.active_tab == controller::TAB_SOUNDS
+                && selected_explorer_id.as_deref() == Some(s.id.as_str()),
+            has_filter: false,
+            has_sidechain: false,
+            has_spatial: s.spatial.is_some(),
+            has_override: false,
+        })
+        .collect();
+    state.set_explorer_sounds(ModelRc::new(VecModel::from(explorer_sounds)));
+
+    let explorer_banks: Vec<ExplorerEntityRow> = ctrl
+        .explorer_banks()
+        .into_iter()
+        .map(|b| ExplorerEntityRow {
+            id: b.id.clone().into(),
+            subtitle: format!("{} snd", b.sounds.len()).into(),
+            selected: ctrl.active_tab == controller::TAB_BANKS
+                && selected_explorer_id.as_deref() == Some(b.id.as_str()),
+            has_filter: false,
+            has_sidechain: false,
+            has_spatial: false,
+            has_override: false,
+        })
+        .collect();
+    state.set_explorer_banks(ModelRc::new(VecModel::from(explorer_banks)));
+
+    let explorer_snapshots: Vec<ExplorerEntityRow> = ctrl
+        .explorer_snapshots()
+        .into_iter()
+        .map(|s| ExplorerEntityRow {
+            id: s.id.clone().into(),
+            subtitle: format!("{} ovr", s.bus_overrides.len()).into(),
+            selected: ctrl.active_tab == controller::TAB_SNAPSHOTS
+                && selected_explorer_id.as_deref() == Some(s.id.as_str()),
+            has_filter: false,
+            has_sidechain: false,
+            has_spatial: false,
+            has_override: !s.bus_overrides.is_empty(),
+        })
+        .collect();
+    state.set_explorer_snapshots(ModelRc::new(VecModel::from(explorer_snapshots)));
+
+    let explorer_events: Vec<ExplorerEntityRow> = ctrl
+        .explorer_events()
+        .into_iter()
+        .map(|e| ExplorerEntityRow {
+            id: e.id.clone().into(),
+            subtitle: format!("{} act", e.actions.len()).into(),
+            selected: ctrl.active_tab == controller::TAB_EVENTS
+                && selected_explorer_id.as_deref() == Some(e.id.as_str()),
+            has_filter: false,
+            has_sidechain: false,
+            has_spatial: false,
+            has_override: false,
+        })
+        .collect();
+    state.set_explorer_events(ModelRc::new(VecModel::from(explorer_events)));
+
+    let explorer_assets: Vec<ExplorerEntityRow> = ctrl
+        .explorer_assets()
+        .into_iter()
+        .map(|a| ExplorerEntityRow {
+            id: a.stem.clone().into(),
+            subtitle: a.pcm_mib_display.clone().into(),
+            selected: ctrl.active_tab == controller::TAB_ASSETS
+                && selected_explorer_id.as_deref() == Some(a.stem.as_str()),
+            has_filter: false,
+            has_sidechain: false,
+            has_spatial: false,
+            has_override: false,
+        })
+        .collect();
+    state.set_explorer_assets(ModelRc::new(VecModel::from(explorer_assets)));
 }
 
 macro_rules! bind_action {
@@ -897,6 +1008,102 @@ fn main() -> Result<(), Box<dyn Error>> {
             } else {
                 c.set_status_info(format!("Invalid diagnostic index {idx}."));
             }
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_toggle_diagnostics_dock,
+        |c: &mut DesktopController| c.toggle_diagnostics_dock()
+    );
+    bind_filter_actions!(
+        actions,
+        ui,
+        ctrl,
+        on_set_explorer_filter,
+        on_clear_explorer_filter,
+        set_explorer_filter,
+        clear_explorer_filter
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_explorer_toggle_section,
+        i32,
+        |c: &mut DesktopController, tab: i32| {
+            c.toggle_explorer_section(tab);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_explorer_new_entity,
+        i32,
+        |c: &mut DesktopController, tab: i32| {
+            c.start_new_entity(tab);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_explorer_select_bus,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.explorer_select_bus(id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_explorer_select_sound,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.explorer_select_sound(id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_explorer_select_bank,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.explorer_select_bank(id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_explorer_select_snapshot,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.explorer_select_snapshot(id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_explorer_select_event,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.explorer_select_event(id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_explorer_select_asset,
+        SharedString,
+        |c: &mut DesktopController, stem: SharedString| {
+            c.explorer_select_asset(stem.as_str());
         }
     );
 

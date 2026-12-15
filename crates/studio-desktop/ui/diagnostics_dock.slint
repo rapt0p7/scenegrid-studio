@@ -1,0 +1,186 @@
+import { Button, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { AppState, AppActions } from "types.slint";
+import { BadgePill } from "components.slint";
+
+export component DiagnosticsDock inherits Rectangle {
+    height: AppState.diagnostics-dock-expanded ? 176px : 34px;
+    background: Theme.bg-panel;
+    border-color: Theme.border-default;
+    border-width: 1px;
+    border-radius: Theme.radius-lg;
+
+    VerticalLayout {
+        padding-left: Theme.space-sm;
+        padding-right: Theme.space-sm;
+        padding-top: 2px;
+        padding-bottom: 2px;
+        spacing: Theme.space-xs;
+
+        HorizontalLayout {
+            height: 28px;
+            spacing: Theme.space-sm;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: Theme.radius-sm;
+                background: header-touch.has-hover ? Theme.bg-hover : transparent;
+
+                header-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { AppActions.toggle-diagnostics-dock(); }
+                }
+
+                HorizontalLayout {
+                    padding-left: Theme.space-xs;
+                    padding-right: Theme.space-xs;
+                    spacing: Theme.space-sm;
+
+                    Text {
+                        text: AppState.diagnostics-dock-expanded ? "v" : "^";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-xs;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: "Diagnostics";
+                        color: Theme.text-primary;
+                        font-size: Theme.font-md;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    if AppState.error-count > 0 : BadgePill {
+                        label: "\{AppState.error-count}E";
+                        fg: Theme.error;
+                        bg: Theme.error-subtle;
+                        border: Theme.error-border;
+                    }
+
+                    if AppState.warning-count > 0 : BadgePill {
+                        label: "\{AppState.warning-count}W";
+                        fg: Theme.warning;
+                        bg: Theme.warning-subtle;
+                        border: Theme.warning-border;
+                    }
+
+                    if AppState.error-count == 0 && AppState.warning-count == 0 : BadgePill {
+                        label: "OK";
+                        fg: Theme.success;
+                        bg: Theme.success-subtle;
+                        border: Theme.success-border;
+                    }
+
+                    Text {
+                        text: AppState.diagnostics-dock-expanded
+                            ? "Click a diagnostic row to jump to its entity"
+                            : "Click to expand diagnostics";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-sm;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            Button {
+                text: "Preflight";
+                clicked => { AppActions.run-preflight(); }
+            }
+        }
+
+        if AppState.diagnostics-dock-expanded : Rectangle {
+            height: 1px;
+            background: Theme.border-subtle;
+        }
+
+        if AppState.diagnostics-dock-expanded : diag-scroll := ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+
+            VerticalLayout {
+                width: diag-scroll.visible-width;
+                padding-top: Theme.space-xs;
+                padding-bottom: Theme.space-xs;
+                spacing: Theme.space-xs;
+
+                if AppState.diagnostics.length == 0 : Text {
+                    text: "No validation errors or warnings.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-sm;
+                    wrap: word-wrap;
+                }
+
+                for diag[idx] in AppState.diagnostics : Rectangle {
+                    background: diag.severity == "error" ? Theme.error-subtle : Theme.warning-subtle;
+                    border-color: diag-touch.has-hover
+                        ? (diag.severity == "error" ? Theme.error : Theme.warning)
+                        : (diag.severity == "error" ? Theme.error-border : Theme.warning-border);
+                    border-width: 1px;
+                    border-radius: Theme.radius-sm;
+
+                    diag-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppActions.navigate-to-diagnostic(idx); }
+                    }
+
+                    HorizontalLayout {
+                        padding: Theme.space-sm;
+                        spacing: Theme.space-sm;
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            horizontal-stretch: 1;
+
+                            HorizontalLayout {
+                                spacing: Theme.space-sm;
+
+                                BadgePill {
+                                    label: diag.severity == "error" ? "ERROR" : "WARN";
+                                    fg: diag.severity == "error" ? Theme.error : Theme.warning;
+                                    bg: Theme.bg-panel;
+                                    border: diag.severity == "error" ? Theme.error-border : Theme.warning-border;
+                                }
+
+                                Text {
+                                    text: diag.code;
+                                    color: diag.severity == "error" ? Theme.error : Theme.warning;
+                                    font-size: Theme.font-sm;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            Text {
+                                text: "\{diag.entity-type}  |  id=\{diag.entity-id}  |  field=\{diag.field-path}";
+                                color: Theme.text-secondary;
+                                font-size: Theme.font-sm;
+                                wrap: word-wrap;
+                            }
+
+                            Text {
+                                text: diag.message;
+                                color: Theme.text-primary;
+                                font-size: Theme.font-sm;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        Text {
+                            text: "Jump ->";
+                            color: diag.severity == "error" ? Theme.error : Theme.warning;
+                            font-size: Theme.font-sm;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

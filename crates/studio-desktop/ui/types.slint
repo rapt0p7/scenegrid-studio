@@ -1,4 +1,12 @@
-import { Palette } from "std-widgets.slint";
+export struct ExplorerEntityRow {
+    id: string,
+    subtitle: string,
+    selected: bool,
+    has-filter: bool,
+    has-sidechain: bool,
+    has-spatial: bool,
+    has-override: bool,
+}
 
 export struct BusRow {
     id: string,
@@ -6,6 +14,8 @@ export struct BusRow {
     sends-summary: string,
     filter-summary: string,
     sidechain-summary: string,
+    has-filter: bool,
+    has-sidechain: bool,
 }
 
 export struct SoundRow {
@@ -80,24 +90,6 @@ export struct DiagnosticRow {
     message: string,
 }
 
-export global Theme {
-    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
-    out property <brush> bg: dark ? #12151a : #f4f6f9;
-    out property <brush> surface: dark ? #1b2028 : #ffffff;
-    out property <brush> surface-alt: dark ? #222832 : #f8fafc;
-    out property <brush> surface-border: dark ? #2b323d : #dce2ea;
-    out property <brush> text-primary: dark ? #edf1f7 : #161b22;
-    out property <brush> text-secondary: dark ? #9aa5b4 : #525f70;
-    out property <brush> accent: dark ? #2dd4bf : #0f766e;
-    out property <brush> accent-soft: dark ? #133532 : #e6f6f4;
-    out property <brush> error: dark ? #f87171 : #b91c1c;
-    out property <brush> error-soft: dark ? #3a1a1d : #fee2e2;
-    out property <brush> warn: dark ? #fbbf24 : #b45309;
-    out property <brush> warn-soft: dark ? #362812 : #fef3c7;
-    out property <brush> ok: dark ? #34d399 : #047857;
-    out property <brush> ok-soft: dark ? #123328 : #d1fae5;
-}
-
 export global AppState {
     in property <string> app-name: "SceneGrid Studio";
     in property <string> app-version: "0.1.0";
@@ -121,6 +113,22 @@ export global AppState {
     in property <string> redo-label: "";
     in property <int> error-count: 0;
     in property <int> warning-count: 0;
+
+    in-out property <string> explorer-filter: "";
+    in property <bool> explorer-buses-expanded: true;
+    in property <bool> explorer-sounds-expanded: true;
+    in property <bool> explorer-banks-expanded: true;
+    in property <bool> explorer-snapshots-expanded: true;
+    in property <bool> explorer-events-expanded: true;
+    in property <bool> explorer-assets-expanded: true;
+    in property <bool> diagnostics-dock-expanded: false;
+
+    in property <[ExplorerEntityRow]> explorer-buses: [];
+    in property <[ExplorerEntityRow]> explorer-sounds: [];
+    in property <[ExplorerEntityRow]> explorer-banks: [];
+    in property <[ExplorerEntityRow]> explorer-snapshots: [];
+    in property <[ExplorerEntityRow]> explorer-events: [];
+    in property <[ExplorerEntityRow]> explorer-assets: [];
 
     in property <[BusRow]> buses: [];
     in property <[SoundRow]> sounds: [];
@@ -253,6 +261,18 @@ export global AppActions {
 
     callback select-tab(int);
     callback navigate-to-diagnostic(int);
+    callback toggle-diagnostics-dock();
+
+    callback set-explorer-filter(string);
+    callback clear-explorer-filter();
+    callback explorer-toggle-section(int);
+    callback explorer-new-entity(int);
+    callback explorer-select-bus(string);
+    callback explorer-select-sound(string);
+    callback explorer-select-bank(string);
+    callback explorer-select-snapshot(string);
+    callback explorer-select-event(string);
+    callback explorer-select-asset(string);
 
     callback set-bus-filter(string);
     callback clear-bus-filter();

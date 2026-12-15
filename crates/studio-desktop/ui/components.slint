@@ -1,0 +1,116 @@
+import { Button, LineEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+export component BadgePill inherits Rectangle {
+    in property <string> label;
+    in property <color> fg: Theme.text-secondary;
+    in property <color> bg: Theme.bg-surface-elevated;
+    in property <color> border: Theme.border-default;
+
+    background: root.bg;
+    border-color: root.border;
+    border-width: 1px;
+    border-radius: Theme.radius-badge;
+    height: 18px;
+
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+
+        Text {
+            text: root.label;
+            color: root.fg;
+            font-size: Theme.font-xs;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component SectionCard inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle: "";
+
+    background: Theme.bg-surface;
+    border-color: Theme.border-default;
+    border-width: 1px;
+    border-radius: Theme.radius-lg;
+
+    VerticalLayout {
+        padding: Theme.space-md;
+        spacing: Theme.space-sm;
+
+        VerticalLayout {
+            spacing: 2px;
+
+            Text {
+                text: root.title;
+                color: Theme.text-primary;
+                font-size: Theme.font-lg;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+
+            if root.subtitle != "" : Text {
+                text: root.subtitle;
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                wrap: word-wrap;
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.border-subtle;
+        }
+
+        @children
+    }
+}
+
+export component SubPanel inherits Rectangle {
+    background: Theme.bg-surface-elevated;
+    border-color: Theme.border-subtle;
+    border-width: 1px;
+    border-radius: Theme.radius-md;
+
+    @children
+}
+
+export component FieldLabel inherits Text {
+    color: Theme.text-secondary;
+    font-size: Theme.font-sm;
+    font-weight: 600;
+    vertical-alignment: center;
+    width: 115px;
+}
+
+export component FilterBar inherits HorizontalLayout {
+    in property <string> placeholder: "Filter...";
+    in-out property <string> query: "";
+    in property <int> shown-count: 0;
+    in property <int> total-count: 0;
+    callback query-changed(string);
+    callback clear-clicked();
+
+    spacing: Theme.space-sm;
+
+    LineEdit {
+        horizontal-stretch: 1;
+        placeholder-text: root.placeholder;
+        text <=> root.query;
+        edited(value) => { root.query-changed(value); }
+    }
+
+    if root.query != "" : Text {
+        text: "Showing \{root.shown-count} / \{root.total-count}";
+        color: Theme.text-secondary;
+        font-size: Theme.font-sm;
+        vertical-alignment: center;
+    }
+
+    if root.query != "" : Button {
+        text: "Clear";
+        clicked => { root.clear-clicked(); }
+    }
+}
