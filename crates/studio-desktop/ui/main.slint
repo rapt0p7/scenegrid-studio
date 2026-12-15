@@ -336,6 +336,10 @@ export component MainWindow inherits Window {
                                 WorkspaceHeader {
                                     title: "Bus Editor";
                                     subtitle: "Configure gain, aux sends, biquad/reverb filters, and sidechain compression routing.";
+                                    mode-badge: AppState.active-bus-id == "" ? "NEW" : "";
+                                    action-label: "New Bus";
+                                    action-icon: IconSet.Plus;
+                                    action-clicked => { AppActions.explorer-new-entity(0); }
                                 }
 
                                 HorizontalLayout {
@@ -345,6 +349,7 @@ export component MainWindow inherits Window {
                                     StudioLineEdit {
                                         horizontal-stretch: 1;
                                         min-width: 120px;
+                                        read-only: AppState.active-bus-id != "";
                                         placeholder-text: "e.g. master";
                                         text <=> AppState.bus-form-id;
                                     }
@@ -368,7 +373,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                if AppState.active-bus-id != "" && AppState.bus-form-id == AppState.active-bus-id : RenameStrip {
+                                if AppState.active-bus-id != "" : RenameStrip {
                                     label: "Rename Bus";
                                     new-id <=> AppState.bus-rename-input;
                                     rename-requested(new-id) => { AppActions.rename-bus(new-id); }
@@ -421,7 +426,7 @@ export component MainWindow inherits Window {
                                     }
                                     Rectangle { horizontal-stretch: 1; }
                                     StudioButton {
-                                        label: "Save Bus";
+                                        label: AppState.active-bus-id == "" ? "Create Bus" : "Save Bus";
                                         icon: IconSet.Save;
                                         variant: "primary";
                                         clicked => { AppActions.save-bus(); }
@@ -496,8 +501,8 @@ export component MainWindow inherits Window {
                                 }
 
                                 for row in AppState.buses : Rectangle {
-                                    background: row.id == AppState.bus-form-id ? Theme.bg-selected : Theme.bg-surface-elevated;
-                                    border-color: row.id == AppState.bus-form-id ? Theme.accent-border : Theme.border-subtle;
+                                    background: row.id == AppState.active-bus-id ? Theme.bg-selected : Theme.bg-surface-elevated;
+                                    border-color: row.id == AppState.active-bus-id ? Theme.accent-border : Theme.border-subtle;
                                     border-width: 1px;
                                     border-radius: Theme.radius-md;
 
@@ -551,6 +556,10 @@ export component MainWindow inherits Window {
                                 WorkspaceHeader {
                                     title: "Leaf Sound Editor";
                                     subtitle: "Sound routing, WAV asset stem, bank membership, voice policy, ducking, and 3D spatial.";
+                                    mode-badge: AppState.active-sound-id == "" ? "NEW" : "";
+                                    action-label: "New Sound";
+                                    action-icon: IconSet.Plus;
+                                    action-clicked => { AppActions.explorer-new-entity(1); }
                                 }
 
                                 HorizontalLayout {
@@ -560,6 +569,7 @@ export component MainWindow inherits Window {
                                     StudioLineEdit {
                                         horizontal-stretch: 1;
                                         min-width: 140px;
+                                        read-only: AppState.active-sound-id != "";
                                         placeholder-text: "e.g. ping";
                                         text <=> AppState.sound-form-id;
                                     }
@@ -574,7 +584,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                if AppState.active-sound-id != "" && AppState.sound-form-id == AppState.active-sound-id : RenameStrip {
+                                if AppState.active-sound-id != "" : RenameStrip {
                                     label: "Rename Sound";
                                     new-id <=> AppState.sound-rename-input;
                                     rename-requested(new-id) => { AppActions.rename-sound(new-id); }
@@ -873,7 +883,7 @@ export component MainWindow inherits Window {
                                         clicked => { AppActions.reset-sound-form(); }
                                     }
                                     StudioButton {
-                                        label: "Save Leaf Sound";
+                                        label: AppState.active-sound-id == "" ? "Create Leaf Sound" : "Save Leaf Sound";
                                         icon: IconSet.Save;
                                         variant: "primary";
                                         clicked => { AppActions.save-sound(); }
@@ -904,8 +914,8 @@ export component MainWindow inherits Window {
                                 }
 
                                 for row in AppState.sounds : Rectangle {
-                                    background: row.id == AppState.sound-form-id ? Theme.bg-selected : Theme.bg-surface-elevated;
-                                    border-color: row.id == AppState.sound-form-id ? Theme.accent-border : Theme.border-subtle;
+                                    background: row.id == AppState.active-sound-id ? Theme.bg-selected : Theme.bg-surface-elevated;
+                                    border-color: row.id == AppState.active-sound-id ? Theme.accent-border : Theme.border-subtle;
                                     border-width: 1px;
                                     border-radius: Theme.radius-md;
 
@@ -955,6 +965,10 @@ export component MainWindow inherits Window {
                                 WorkspaceHeader {
                                     title: "Bank Editor";
                                     subtitle: "Group leaf sounds into loadable runtime banks (map key is authoritative).";
+                                    mode-badge: AppState.active-bank-id == "" ? "NEW" : "";
+                                    action-label: "New Bank";
+                                    action-icon: IconSet.Plus;
+                                    action-clicked => { AppActions.explorer-new-entity(2); }
                                 }
 
                                 HorizontalLayout {
@@ -964,12 +978,13 @@ export component MainWindow inherits Window {
                                     StudioLineEdit {
                                         horizontal-stretch: 1;
                                         min-width: 140px;
+                                        read-only: AppState.active-bank-id != "";
                                         placeholder-text: "e.g. core";
                                         text <=> AppState.bank-form-id;
                                     }
                                 }
 
-                                if AppState.active-bank-id != "" && AppState.bank-form-id == AppState.active-bank-id : RenameStrip {
+                                if AppState.active-bank-id != "" : RenameStrip {
                                     label: "Rename Bank";
                                     new-id <=> AppState.bank-rename-input;
                                     rename-requested(new-id) => { AppActions.rename-bank(new-id); }
@@ -1016,7 +1031,7 @@ export component MainWindow inherits Window {
                                     }
                                     Rectangle { horizontal-stretch: 1; }
                                     StudioButton {
-                                        label: "Save Bank";
+                                        label: AppState.active-bank-id == "" ? "Create Bank" : "Save Bank";
                                         icon: IconSet.Save;
                                         variant: "primary";
                                         clicked => { AppActions.save-bank(); }
@@ -1047,8 +1062,8 @@ export component MainWindow inherits Window {
                                 }
 
                                 for row in AppState.banks : Rectangle {
-                                    background: row.id == AppState.bank-form-id ? Theme.bg-selected : Theme.bg-surface-elevated;
-                                    border-color: row.id == AppState.bank-form-id ? Theme.accent-border : Theme.border-subtle;
+                                    background: row.id == AppState.active-bank-id ? Theme.bg-selected : Theme.bg-surface-elevated;
+                                    border-color: row.id == AppState.active-bank-id ? Theme.accent-border : Theme.border-subtle;
                                     border-width: 1px;
                                     border-radius: Theme.radius-md;
 
@@ -1087,6 +1102,10 @@ export component MainWindow inherits Window {
                                 WorkspaceHeader {
                                     title: "Snapshot Editor";
                                     subtitle: "Author bus gain, filter, and send overrides for mixer states and modifiers.";
+                                    mode-badge: AppState.active-snapshot-id == "" ? "NEW" : "";
+                                    action-label: "New Snapshot";
+                                    action-icon: IconSet.Plus;
+                                    action-clicked => { AppActions.explorer-new-entity(3); }
                                 }
 
                                 HorizontalLayout {
@@ -1096,6 +1115,7 @@ export component MainWindow inherits Window {
                                     StudioLineEdit {
                                         horizontal-stretch: 1;
                                         min-width: 96px;
+                                        read-only: AppState.active-snapshot-id != "";
                                         placeholder-text: "underwater";
                                         text <=> AppState.snap-form-id;
                                     }
@@ -1118,7 +1138,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                if AppState.active-snapshot-id != "" && AppState.snap-form-id == AppState.active-snapshot-id : RenameStrip {
+                                if AppState.active-snapshot-id != "" : RenameStrip {
                                     label: "Rename Snap";
                                     new-id <=> AppState.snap-rename-input;
                                     rename-requested(new-id) => { AppActions.rename-snapshot(new-id); }
@@ -1136,7 +1156,7 @@ export component MainWindow inherits Window {
                                     }
                                     Rectangle { horizontal-stretch: 1; }
                                     StudioButton {
-                                        label: "Save Bus Override";
+                                        label: AppState.active-snapshot-id == "" ? "Create Snapshot" : "Save Bus Override";
                                         icon: IconSet.Save;
                                         variant: "primary";
                                         compact: true;
@@ -1395,8 +1415,8 @@ export component MainWindow inherits Window {
                                 }
 
                                 for row in AppState.snapshots : Rectangle {
-                                    background: row.id == AppState.snap-form-id ? Theme.bg-selected : Theme.bg-surface-elevated;
-                                    border-color: row.id == AppState.snap-form-id ? Theme.accent-border : Theme.border-subtle;
+                                    background: row.id == AppState.active-snapshot-id ? Theme.bg-selected : Theme.bg-surface-elevated;
+                                    border-color: row.id == AppState.active-snapshot-id ? Theme.accent-border : Theme.border-subtle;
                                     border-width: 1px;
                                     border-radius: Theme.radius-md;
 
@@ -1435,6 +1455,10 @@ export component MainWindow inherits Window {
                                 WorkspaceHeader {
                                     title: "Event Editor";
                                     subtitle: "Ordered event actions, playback/mixer/bank commands, delay, probability, and tags.";
+                                    mode-badge: AppState.active-event-id == "" ? "NEW" : "";
+                                    action-label: "New Event";
+                                    action-icon: IconSet.Plus;
+                                    action-clicked => { AppActions.explorer-new-entity(4); }
                                 }
 
                                 if AppState.event-form-deferred-notice != "" : Rectangle {
@@ -1472,6 +1496,7 @@ export component MainWindow inherits Window {
                                     StudioLineEdit {
                                         horizontal-stretch: 1;
                                         min-width: 120px;
+                                        read-only: AppState.active-event-id != "";
                                         placeholder-text: "e.g. play_ping";
                                         text <=> AppState.event-form-id;
                                     }
@@ -1496,7 +1521,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                if AppState.active-event-id != "" && AppState.event-form-id == AppState.active-event-id : RenameStrip {
+                                if AppState.active-event-id != "" : RenameStrip {
                                     label: "Rename Event";
                                     new-id <=> AppState.event-rename-input;
                                     rename-requested(new-id) => { AppActions.rename-event(new-id); }
@@ -1722,7 +1747,7 @@ export component MainWindow inherits Window {
                                     StudioButton {
                                         label: AppState.event-form-selected-action-index >= 0
                                             ? "Update Action #\{AppState.event-form-selected-action-index + 1}"
-                                            : "Save Action";
+                                            : (AppState.active-event-id == "" ? "Create Event" : "Save Action");
                                         icon: IconSet.Save;
                                         variant: "primary";
                                         clicked => { AppActions.save-event-action(); }

@@ -1515,6 +1515,7 @@ impl DesktopController {
             None
         };
 
+        let trimmed_id = self.bus_form.id.trim().to_string();
         let input = BusUpsertInput {
             id: self.bus_form.id.clone(),
             gain,
@@ -1524,7 +1525,10 @@ impl DesktopController {
             sidechain,
         };
         match self.core.upsert_bus_from_input(input) {
-            Ok(()) => self.finish_mutation("Saved bus configuration."),
+            Ok(()) => {
+                self.bus_form.id = trimmed_id;
+                self.finish_mutation("Saved bus configuration.");
+            }
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -1570,7 +1574,22 @@ impl DesktopController {
 
     pub fn remove_bus(&mut self, id: &str) {
         match self.core.remove_bus(id) {
-            Ok(_) => self.finish_mutation(format!("Removed bus '{id}'.")),
+            Ok(_) => {
+                self.finish_mutation(format!("Removed bus '{id}'."));
+                if self.bus_form.id.trim() == id.trim() {
+                    if let Some(first_bus) = self.snapshot.buses.first().map(|b| b.id.clone()) {
+                        self.select_bus(&first_bus);
+                    } else {
+                        self.bus_rename_input.clear();
+                        self.bus_form = BusFormState {
+                            id: String::new(),
+                            gain: "1.0".to_string(),
+                            send_gain: "0.5".to_string(),
+                            ..BusFormState::default()
+                        };
+                    }
+                }
+            }
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -1716,6 +1735,7 @@ impl DesktopController {
         let tail = optional_trimmed(&self.sound_form.tail);
         let has_panner = self.sound_form.has_panner.then_some(true);
 
+        let trimmed_id = self.sound_form.id.trim().to_string();
         let input = LeafSoundUpsertInput {
             id: self.sound_form.id.clone(),
             bus_id: self.sound_form.bus_id.clone(),
@@ -1737,7 +1757,10 @@ impl DesktopController {
         };
 
         match self.core.upsert_leaf_sound_from_input(input) {
-            Ok(()) => self.finish_mutation("Saved leaf sound configuration."),
+            Ok(()) => {
+                self.sound_form.id = trimmed_id;
+                self.finish_mutation("Saved leaf sound configuration.");
+            }
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -1815,12 +1838,16 @@ impl DesktopController {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        let trimmed_id = self.bank_form.id.trim().to_string();
         let input = BankUpsertInput {
             id: self.bank_form.id.clone(),
             sounds,
         };
         match self.core.upsert_bank_from_input(input) {
-            Ok(()) => self.finish_mutation("Saved bank configuration."),
+            Ok(()) => {
+                self.bank_form.id = trimmed_id;
+                self.finish_mutation("Saved bank configuration.");
+            }
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -1835,7 +1862,16 @@ impl DesktopController {
 
     pub fn remove_bank(&mut self, id: &str) {
         match self.core.remove_bank(id) {
-            Ok(_) => self.finish_mutation(format!("Removed bank '{id}'.")),
+            Ok(_) => {
+                self.finish_mutation(format!("Removed bank '{id}'."));
+                if self.bank_form.id.trim() == id.trim() {
+                    if let Some(first_bank) = self.snapshot.banks.first().map(|b| b.id.clone()) {
+                        self.select_bank(&first_bank);
+                    } else {
+                        self.reset_bank_form();
+                    }
+                }
+            }
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -12300,6 +12336,181 @@ mod tests {
             evt_snap.options,
             vec!["(missing) ghost_snap", "broken_snap"]
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_locked_id_and_new_entity_lifecycle_across_all_five_editors() {
+        let root = temp_dir("m53b-locked-id-new-mode");
+        let wav_path = root.join("raw/ping.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 24_000)).unwrap();
+
+        let proj_path = root.join("project.studio.json");
+        let mut ctrl = DesktopController::new();
+        // New project starts with unsaved form defaults ("master" bus, "core" bank) in creation mode.
+        assert_eq!(ctrl.active_bus_id(), None);
+        assert_eq!(ctrl.active_bank_id(), None);
+        ctrl.save_bus();
+        ctrl.save_bank();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.has_unsaved_changes);
+        let saved_rev = ctrl.history_state().current_revision;
+
+        // 1. Bus: Edit Existing (locked) -> + New Bus (unlocked, clean) -> Save -> Delete transition
+        assert_eq!(ctrl.active_bus_id(), Some("master"));
+        ctrl.start_new_entity(TAB_BUSES);
+        assert_eq!(ctrl.active_tab, TAB_BUSES);
+        assert_eq!(ctrl.active_bus_id(), None);
+        assert!(ctrl.bus_form.id.is_empty());
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.history_state().current_revision, saved_rev);
+
+        ctrl.bus_form.id = "  sfx  ".to_string();
+        ctrl.bus_form.gain = "0.8".to_string();
+        ctrl.save_bus();
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.bus_form.id, "sfx");
+        assert_eq!(ctrl.active_bus_id(), Some("sfx"));
+
+        ctrl.remove_bus("sfx");
+        assert_eq!(ctrl.active_bus_id(), Some("master"));
+        ctrl.remove_bus("master");
+        assert_eq!(ctrl.active_bus_id(), None);
+        assert!(ctrl.bus_form.id.is_empty());
+
+        // Restore master bus for subsequent domains.
+        ctrl.bus_form.id = "master".to_string();
+        ctrl.bus_form.gain = "1.0".to_string();
+        ctrl.save_bus();
+        assert_eq!(ctrl.active_bus_id(), Some("master"));
+
+        // 2. Sound: + New Sound -> Save -> Clear Form -> Select Existing -> Delete transition
+        ctrl.save_project();
+        let saved_rev = ctrl.history_state().current_revision;
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.start_new_entity(TAB_SOUNDS);
+        assert_eq!(ctrl.active_tab, TAB_SOUNDS);
+        assert_eq!(ctrl.active_sound_id(), None);
+        assert!(ctrl.sound_form.id.is_empty());
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.history_state().current_revision, saved_rev);
+
+        ctrl.sound_form.id = "  ping  ".to_string();
+        ctrl.sound_form.bus_id = "master".to_string();
+        ctrl.sound_form.source_path = "raw/ping.wav".to_string();
+        ctrl.sound_form.bank_id = "core".to_string();
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.sound_form.id, "ping");
+        assert_eq!(ctrl.active_sound_id(), Some("ping"));
+
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+        ctrl.reset_sound_form();
+        assert_eq!(ctrl.active_sound_id(), None);
+        assert!(ctrl.sound_form.id.is_empty());
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.select_sound("ping");
+        assert_eq!(ctrl.active_sound_id(), Some("ping"));
+        ctrl.remove_sound("ping");
+        assert_eq!(ctrl.active_sound_id(), None);
+        assert!(ctrl.sound_form.id.is_empty());
+
+        // 3. Bank: Edit Existing (locked) -> + New Bank -> Save -> Delete transition
+        assert_eq!(ctrl.active_bank_id(), Some("core"));
+        ctrl.save_project();
+        let saved_rev = ctrl.history_state().current_revision;
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.start_new_entity(TAB_BANKS);
+        assert_eq!(ctrl.active_tab, TAB_BANKS);
+        assert_eq!(ctrl.active_bank_id(), None);
+        assert!(ctrl.bank_form.id.is_empty());
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.history_state().current_revision, saved_rev);
+
+        ctrl.bank_form.id = "  sfx_bank  ".to_string();
+        ctrl.save_bank();
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.bank_form.id, "sfx_bank");
+        assert_eq!(ctrl.active_bank_id(), Some("sfx_bank"));
+
+        ctrl.remove_bank("sfx_bank");
+        assert_eq!(ctrl.active_bank_id(), Some("core"));
+        ctrl.remove_bank("core");
+        assert_eq!(ctrl.active_bank_id(), None);
+        assert!(ctrl.bank_form.id.is_empty());
+
+        // 4. Snapshot: + New Snapshot -> Save -> Select -> Delete transition
+        ctrl.save_project();
+        let saved_rev = ctrl.history_state().current_revision;
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.start_new_entity(TAB_SNAPSHOTS);
+        assert_eq!(ctrl.active_tab, TAB_SNAPSHOTS);
+        assert_eq!(ctrl.active_snapshot_id(), None);
+        assert!(ctrl.snapshot_form.id.is_empty());
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.history_state().current_revision, saved_rev);
+
+        ctrl.snapshot_form.id = "  underwater  ".to_string();
+        ctrl.snapshot_form.bus_id = "master".to_string();
+        ctrl.snapshot_form.gain = "0.4".to_string();
+        ctrl.save_snapshot_bus_override();
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.snapshot_form.id, "underwater");
+        assert_eq!(ctrl.active_snapshot_id(), Some("underwater"));
+
+        ctrl.start_new_entity(TAB_SNAPSHOTS);
+        ctrl.snapshot_form.id = "pause".to_string();
+        ctrl.snapshot_form.bus_id = "master".to_string();
+        ctrl.snapshot_form.gain = "0.2".to_string();
+        ctrl.save_snapshot_bus_override();
+        assert_eq!(ctrl.active_snapshot_id(), Some("pause"));
+
+        ctrl.remove_snapshot("pause");
+        assert_eq!(ctrl.active_snapshot_id(), Some("underwater"));
+        ctrl.remove_snapshot("underwater");
+        assert_eq!(ctrl.active_snapshot_id(), None);
+        assert!(ctrl.snapshot_form.id.is_empty());
+
+        // 5. Event: + New Event -> Save -> Clear Form -> Select -> Delete transition
+        ctrl.save_project();
+        let saved_rev = ctrl.history_state().current_revision;
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.start_new_entity(TAB_EVENTS);
+        assert_eq!(ctrl.active_tab, TAB_EVENTS);
+        assert_eq!(ctrl.active_event_id(), None);
+        assert!(ctrl.event_form.id.is_empty());
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.history_state().current_revision, saved_rev);
+
+        ctrl.event_form.id = "  play_ping  ".to_string();
+        ctrl.event_form.action_index = EVENT_ACTION_PLAY_INDEX;
+        ctrl.event_form.target = "ping".to_string();
+        ctrl.save_event_action();
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.event_form.id, "play_ping");
+        assert_eq!(ctrl.active_event_id(), Some("play_ping"));
+
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+        ctrl.reset_event_form();
+        assert_eq!(ctrl.active_event_id(), None);
+        assert!(ctrl.event_form.id.is_empty());
+        assert!(!ctrl.has_unsaved_changes);
+
+        ctrl.select_event("play_ping");
+        assert_eq!(ctrl.active_event_id(), Some("play_ping"));
+        ctrl.remove_event("play_ping");
+        assert_eq!(ctrl.active_event_id(), None);
+        assert!(ctrl.event_form.id.is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }
