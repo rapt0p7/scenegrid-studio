@@ -29,10 +29,19 @@ pub enum SaveFileDialogResult {
     Error(String),
 }
 
+/// Outcome of requesting a native multi-file open dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MultiFileDialogResult {
+    Selected(Vec<String>),
+    Cancelled,
+    Error(String),
+}
+
 /// Injectable dialog abstraction allowing headless controller tests without OS GUIs.
 pub trait DesktopDialogs {
     fn pick_open_studio_project(&self, initial_path: &str) -> OpenFileDialogResult;
     fn pick_open_wav_file(&self, initial_dir_hint: Option<&Path>) -> OpenFileDialogResult;
+    fn pick_open_wav_files(&self, initial_dir_hint: Option<&Path>) -> MultiFileDialogResult;
     #[cfg(test)]
     fn pick_save_studio_project(
         &self,
@@ -54,6 +63,10 @@ impl DesktopDialogs for SystemDialogs {
 
     fn pick_open_wav_file(&self, initial_dir_hint: Option<&Path>) -> OpenFileDialogResult {
         pick_open_wav_file(initial_dir_hint)
+    }
+
+    fn pick_open_wav_files(&self, initial_dir_hint: Option<&Path>) -> MultiFileDialogResult {
+        pick_open_wav_files(initial_dir_hint)
     }
 
     #[cfg(test)]
@@ -330,6 +343,72 @@ fn resolve_save_dialog_defaults(
     (initial_dir, suggested_name)
 }
 
+#[cfg(any(target_os = "windows", test))]
+const WIN32_FNERR_BUFFERTOOSMALL: u32 = 0x3003;
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_win32_multi_open_buffer(buf: &[u16]) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut start = 0usize;
+    while start < buf.len() {
+        let end = match buf[start..].iter().position(|&c| c == 0) {
+            Some(0) => break,
+            Some(len) => start + len,
+            None => buf.len(),
+        };
+        segments.push(String::from_utf16_lossy(&buf[start..end]));
+        start = end + 1;
+    }
+
+    match segments.as_slice() {
+        [] => Vec::new(),
+        [single] => vec![single.clone()],
+        [dir, files @ ..] => {
+            let needs_sep = !dir.ends_with(['\\', '/']);
+            files
+                .iter()
+                .filter(|file| !file.is_empty())
+                .map(|file| {
+                    if needs_sep {
+                        format!("{dir}\\{file}")
+                    } else {
+                        format!("{dir}{file}")
+                    }
+                })
+                .collect()
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn win32_multi_open_dialog_outcome(
+    ok: i32,
+    extended_error: u32,
+    buf: &[u16],
+) -> MultiFileDialogResult {
+    if ok != 0 {
+        let paths = parse_win32_multi_open_buffer(buf);
+        if paths.is_empty() {
+            MultiFileDialogResult::Error(
+                "Windows multi-WAV open dialog returned no file paths.".to_string(),
+            )
+        } else {
+            MultiFileDialogResult::Selected(paths)
+        }
+    } else if extended_error == 0 {
+        MultiFileDialogResult::Cancelled
+    } else if extended_error == WIN32_FNERR_BUFFERTOOSMALL {
+        MultiFileDialogResult::Error(
+            "Too many WAV files were selected at once for the Windows dialog buffer (FNERR_BUFFERTOOSMALL); select fewer files per batch."
+                .to_string(),
+        )
+    } else {
+        MultiFileDialogResult::Error(format!(
+            "Windows multi-WAV open dialog failed (CommDlgExtendedError {extended_error:#010x})."
+        ))
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
     use std::ffi::OsString;
@@ -337,13 +416,14 @@ mod imp {
     use std::path::Path;
 
     use windows_sys::Win32::UI::Controls::Dialogs::{
-        CommDlgExtendedError, GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
-        OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        CommDlgExtendedError, FNERR_BUFFERTOOSMALL, GetOpenFileNameW, OFN_ALLOWMULTISELECT,
+        OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
 
-    use super::OpenFileDialogResult;
+    use super::{MultiFileDialogResult, OpenFileDialogResult};
 
     const BUFFER_CHARS: usize = 32_768;
+    const MULTI_BUFFER_CHARS: usize = 65_536;
 
     fn to_wide_null(s: &str) -> Vec<u16> {
         OsString::from(s)
@@ -479,6 +559,44 @@ mod imp {
         };
         win32_open_dialog_outcome(ok, extended_error, &file_buf)
     }
+
+    pub fn pick_open_wav_files(initial_dir_hint: Option<&Path>) -> MultiFileDialogResult {
+        const { assert!(super::WIN32_FNERR_BUFFERTOOSMALL == FNERR_BUFFERTOOSMALL) };
+
+        let _com_guard = match super::win_shell::init_com_sta("multi-WAV open dialog") {
+            Ok(guard) => guard,
+            Err(msg) => return MultiFileDialogResult::Error(msg),
+        };
+
+        let initial_dir = resolve_initial_dir(initial_dir_hint);
+        let filter = wide_filter(&[("WAV Audio (*.wav)", "*.wav"), ("All Files (*.*)", "*.*")]);
+        let title = to_wide_null("Import WAV Audio Files");
+        let mut file_buf = vec![0u16; MULTI_BUFFER_CHARS];
+
+        let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.nFilterIndex = 1;
+        ofn.lpstrFile = file_buf.as_mut_ptr();
+        ofn.nMaxFile = file_buf.len() as u32;
+        ofn.lpstrInitialDir = initial_dir
+            .as_ref()
+            .map_or(std::ptr::null(), |v| v.as_ptr());
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.Flags = OFN_ALLOWMULTISELECT
+            | OFN_EXPLORER
+            | OFN_FILEMUSTEXIST
+            | OFN_PATHMUSTEXIST
+            | OFN_NOCHANGEDIR;
+
+        let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+        let extended_error = if ok == 0 {
+            unsafe { CommDlgExtendedError() }
+        } else {
+            0
+        };
+        super::win32_multi_open_dialog_outcome(ok, extended_error, &file_buf)
+    }
 }
 
 pub fn pick_open_studio_project(initial_path: &str) -> OpenFileDialogResult {
@@ -570,6 +688,26 @@ pub fn pick_open_wav_file(initial_dir_hint: Option<&Path>) -> OpenFileDialogResu
     }
 }
 
+pub fn pick_open_wav_files(initial_dir_hint: Option<&Path>) -> MultiFileDialogResult {
+    core::cfg_select! {
+        target_os = "windows" => {
+            imp::pick_open_wav_files(initial_dir_hint)
+        }
+        target_os = "macos" => {
+            macos_file::pick_open_wav_files(initial_dir_hint)
+        }
+        target_os = "linux" => {
+            linux_file::pick_open_wav_files(initial_dir_hint)
+        }
+        _ => {
+            let _ = initial_dir_hint;
+            MultiFileDialogResult::Error(
+                "Native multi-WAV file chooser is not supported on this platform.".to_string(),
+            )
+        }
+    }
+}
+
 pub fn pick_folder(initial_dir: Option<&Path>, title: &str) -> FolderDialogResult {
     core::cfg_select! {
         target_os = "windows" => {
@@ -651,7 +789,7 @@ mod win_shell {
 
     type ComGuard = core::mem::DropGuard<(), fn(())>;
 
-    fn init_com_sta(context: &str) -> Result<ComGuard, String> {
+    pub(super) fn init_com_sta(context: &str) -> Result<ComGuard, String> {
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         if hr != S_OK && hr != S_FALSE {
             return Err(format!(
@@ -894,6 +1032,16 @@ enum NativeFileOutcome {
     Error(String),
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn parse_newline_delimited_paths(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .map(strip_matching_quotes)
+        .filter(|line| !line.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
 #[cfg(any(target_os = "macos", test))]
 const MACOS_OPEN_PROJECT_APPLESCRIPT: &str = "\
 on run argv\n\
@@ -916,6 +1064,24 @@ on run argv\n\
     else\n\
         return POSIX path of (choose file of type {\"com.microsoft.waveform-audio\", \"wav\"} with prompt promptTitle)\n\
     end if\n\
+end run";
+
+#[cfg(any(target_os = "macos", test))]
+const MACOS_OPEN_WAVS_APPLESCRIPT: &str = "\
+on run argv\n\
+    set promptTitle to item 1 of argv\n\
+    if (count of argv) > 1 then\n\
+        set startPath to POSIX file (item 2 of argv)\n\
+        set chosenFiles to choose file of type {\"com.microsoft.waveform-audio\", \"wav\"} with prompt promptTitle default location startPath with multiple selections allowed\n\
+    else\n\
+        set chosenFiles to choose file of type {\"com.microsoft.waveform-audio\", \"wav\"} with prompt promptTitle with multiple selections allowed\n\
+    end if\n\
+    set outPaths to {}\n\
+    repeat with f in chosenFiles\n\
+        set end of outPaths to POSIX path of f\n\
+    end repeat\n\
+    set AppleScript's text item delimiters to linefeed\n\
+    return outPaths as text\n\
 end run";
 
 #[cfg(any(target_os = "macos", test))]
@@ -963,6 +1129,15 @@ fn build_osascript_open_wav_args(initial_dir: Option<&Path>) -> Vec<OsString> {
     build_osascript_open_args(
         MACOS_OPEN_WAV_APPLESCRIPT,
         "Select WAV Audio Source",
+        initial_dir,
+    )
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn build_osascript_open_wavs_args(initial_dir: Option<&Path>) -> Vec<OsString> {
+    build_osascript_open_args(
+        MACOS_OPEN_WAVS_APPLESCRIPT,
+        "Import WAV Audio Files",
         initial_dir,
     )
 }
@@ -1029,6 +1204,29 @@ fn parse_osascript_open_file_output(
 }
 
 #[cfg(any(target_os = "macos", test))]
+fn parse_osascript_multi_file_output(
+    dialog_kind: &str,
+    success: bool,
+    stdout: &str,
+    stderr: &str,
+) -> MultiFileDialogResult {
+    if success {
+        let paths = parse_newline_delimited_paths(stdout);
+        if paths.is_empty() {
+            MultiFileDialogResult::Error(format!("macOS {dialog_kind} returned no file paths."))
+        } else {
+            MultiFileDialogResult::Selected(paths)
+        }
+    } else {
+        match parse_osascript_file_outcome(dialog_kind, false, stdout, stderr) {
+            NativeFileOutcome::Selected(_) => unreachable!(),
+            NativeFileOutcome::Cancelled => MultiFileDialogResult::Cancelled,
+            NativeFileOutcome::Error(msg) => MultiFileDialogResult::Error(msg),
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
 fn parse_osascript_save_file_output(
     success: bool,
     stdout: &str,
@@ -1048,11 +1246,12 @@ mod macos_file {
     use std::process::Command;
 
     use super::{
-        OpenFileDialogResult, SaveFileDialogResult, build_osascript_open_project_args,
-        build_osascript_open_wav_args, build_osascript_save_project_args,
-        parse_osascript_open_file_output, parse_osascript_save_file_output,
-        resolve_open_file_initial_dir, resolve_open_project_initial_dir,
-        resolve_save_dialog_defaults,
+        MultiFileDialogResult, OpenFileDialogResult, SaveFileDialogResult,
+        build_osascript_open_project_args, build_osascript_open_wav_args,
+        build_osascript_open_wavs_args, build_osascript_save_project_args,
+        parse_osascript_multi_file_output, parse_osascript_open_file_output,
+        parse_osascript_save_file_output, resolve_open_file_initial_dir,
+        resolve_open_project_initial_dir, resolve_save_dialog_defaults,
     };
 
     fn run_osascript(
@@ -1089,6 +1288,20 @@ mod macos_file {
                 parse_osascript_open_file_output("open WAV dialog", success, &stdout, &stderr)
             }
             Err(msg) => OpenFileDialogResult::Error(msg),
+        }
+    }
+
+    pub fn pick_open_wav_files(initial_dir_hint: Option<&Path>) -> MultiFileDialogResult {
+        let initial_dir = resolve_open_file_initial_dir(initial_dir_hint);
+        let args = build_osascript_open_wavs_args(initial_dir.as_deref());
+        match run_osascript(&args, "multi-WAV open dialog") {
+            Ok((success, stdout, stderr)) => parse_osascript_multi_file_output(
+                "multi-WAV open dialog",
+                success,
+                &stdout,
+                &stderr,
+            ),
+            Err(msg) => MultiFileDialogResult::Error(msg),
         }
     }
 
@@ -1274,6 +1487,21 @@ fn build_zenity_open_wav_args(initial_dir: Option<&Path>) -> Vec<OsString> {
 }
 
 #[cfg(any(target_os = "linux", test))]
+fn build_zenity_open_wavs_args(initial_dir: Option<&Path>) -> Vec<OsString> {
+    let mut args = vec![
+        OsString::from("--file-selection"),
+        OsString::from("--multiple"),
+        OsString::from("--separator=\n"),
+        OsString::from("--title=Import WAV Audio Files"),
+    ];
+    for filter in ZENITY_WAV_FILTERS {
+        args.push(OsString::from(filter));
+    }
+    append_zenity_dir_hint(&mut args, initial_dir);
+    args
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn save_target_hint(initial_dir: Option<&Path>, suggested_name: &str) -> PathBuf {
     match initial_dir.filter(|p| !p.is_empty()) {
         Some(dir) => dir.join(suggested_name),
@@ -1339,6 +1567,22 @@ fn build_kdialog_open_project_args(initial_dir: Option<&Path>) -> Vec<OsString> 
 #[cfg(any(target_os = "linux", test))]
 fn build_kdialog_open_wav_args(initial_dir: Option<&Path>) -> Vec<OsString> {
     build_kdialog_open_args(initial_dir, "Select WAV Audio Source", KDIALOG_WAV_FILTER)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn build_kdialog_open_wavs_args(initial_dir: Option<&Path>) -> Vec<OsString> {
+    let start_dir = initial_dir
+        .filter(|p| !p.is_empty())
+        .map_or_else(|| OsString::from("."), |p| p.as_os_str().to_os_string());
+    vec![
+        OsString::from("--title"),
+        OsString::from("Import WAV Audio Files"),
+        OsString::from("--multiple"),
+        OsString::from("--separate-output"),
+        OsString::from("--getopenfilename"),
+        start_dir,
+        OsString::from(KDIALOG_WAV_FILTER),
+    ]
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -1431,6 +1675,32 @@ fn parse_linux_open_file_output(
 }
 
 #[cfg(any(target_os = "linux", test))]
+fn parse_linux_multi_file_output(
+    backend_name: &str,
+    dialog_kind: &str,
+    code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> MultiFileDialogResult {
+    if code == Some(0) {
+        let paths = parse_newline_delimited_paths(stdout);
+        if paths.is_empty() {
+            MultiFileDialogResult::Error(format!(
+                "Linux {dialog_kind} ({backend_name}) returned no file paths."
+            ))
+        } else {
+            MultiFileDialogResult::Selected(paths)
+        }
+    } else {
+        match parse_linux_file_backend_output(backend_name, dialog_kind, code, stdout, stderr) {
+            NativeFileOutcome::Selected(_) => unreachable!(),
+            NativeFileOutcome::Cancelled => MultiFileDialogResult::Cancelled,
+            NativeFileOutcome::Error(msg) => MultiFileDialogResult::Error(msg),
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
 fn parse_linux_save_file_output(
     backend_name: &str,
     code: Option<i32>,
@@ -1460,12 +1730,12 @@ mod linux_file {
     use std::process::Command;
 
     use super::{
-        LinuxDialogBackend, OpenFileDialogResult, SaveFileDialogResult,
-        build_kdialog_open_project_args, build_kdialog_open_wav_args,
+        LinuxDialogBackend, MultiFileDialogResult, OpenFileDialogResult, SaveFileDialogResult,
+        build_kdialog_open_project_args, build_kdialog_open_wav_args, build_kdialog_open_wavs_args,
         build_kdialog_save_project_args, build_zenity_open_project_args,
-        build_zenity_open_wav_args, build_zenity_save_project_args, linux_backend_order,
-        linux_missing_file_backends_error, parse_linux_open_file_output,
-        parse_linux_save_file_output, resolve_open_file_initial_dir,
+        build_zenity_open_wav_args, build_zenity_open_wavs_args, build_zenity_save_project_args,
+        linux_backend_order, linux_missing_file_backends_error, parse_linux_multi_file_output,
+        parse_linux_open_file_output, parse_linux_save_file_output, resolve_open_file_initial_dir,
         resolve_open_project_initial_dir, resolve_save_dialog_defaults,
     };
 
@@ -1542,6 +1812,33 @@ mod linux_file {
                 parse_linux_open_file_output(program, "open WAV dialog", code, stdout, stderr)
             },
             OpenFileDialogResult::Error,
+        )
+    }
+
+    pub fn pick_open_wav_files(initial_dir_hint: Option<&Path>) -> MultiFileDialogResult {
+        let initial_dir = resolve_open_file_initial_dir(initial_dir_hint);
+        run_linux_file_dialog(
+            "multi-WAV open dialog",
+            |backend| match backend {
+                LinuxDialogBackend::Zenity => (
+                    "zenity",
+                    build_zenity_open_wavs_args(initial_dir.as_deref()),
+                ),
+                LinuxDialogBackend::KDialog => (
+                    "kdialog",
+                    build_kdialog_open_wavs_args(initial_dir.as_deref()),
+                ),
+            },
+            |program, code, stdout, stderr| {
+                parse_linux_multi_file_output(
+                    program,
+                    "multi-WAV open dialog",
+                    code,
+                    stdout,
+                    stderr,
+                )
+            },
+            MultiFileDialogResult::Error,
         )
     }
 
@@ -2272,5 +2569,176 @@ mod tests {
         assert!(!paths_refer_to_same_file(&file_a, &missing_a));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn multi_file_dialog_result_variants_are_constructible_and_distinct() {
+        let selected = MultiFileDialogResult::Selected(vec![
+            "raw/kick.wav".to_string(),
+            "raw/snare.wav".to_string(),
+        ]);
+        let cancelled = MultiFileDialogResult::Cancelled;
+        let error = MultiFileDialogResult::Error("multi-WAV dialog failed".to_string());
+        assert_ne!(selected, cancelled);
+        assert_ne!(selected, error);
+        assert_ne!(cancelled, error);
+    }
+
+    #[test]
+    fn win32_multi_open_parser_handles_single_multi_root_cancel_and_errors() {
+        // Single-file Explorer format: "<full_path>\0\0"
+        let mut single_buf: Vec<u16> = "C:\\audio\\ping.wav\0\0".encode_utf16().collect();
+        single_buf.resize(64, 0);
+        assert_eq!(
+            win32_multi_open_dialog_outcome(1, 0, &single_buf),
+            MultiFileDialogResult::Selected(vec!["C:\\audio\\ping.wav".to_string()])
+        );
+
+        // Multi-file Explorer format: "<dir>\0<file1>\0<file2>\0\0"
+        let mut multi_buf: Vec<u16> = "C:\\audio\0ping.wav\0boom.wav\0\0".encode_utf16().collect();
+        multi_buf.resize(64, 0);
+        assert_eq!(
+            win32_multi_open_dialog_outcome(1, 0, &multi_buf),
+            MultiFileDialogResult::Selected(vec![
+                "C:\\audio\\ping.wav".to_string(),
+                "C:\\audio\\boom.wav".to_string(),
+            ])
+        );
+
+        // Drive root directory already ends with backslash: "C:\\\0a.wav\0b.wav\0\0"
+        let root_buf: Vec<u16> = "C:\\\0a.wav\0b.wav\0\0".encode_utf16().collect();
+        assert_eq!(
+            parse_win32_multi_open_buffer(&root_buf),
+            vec!["C:\\a.wav".to_string(), "C:\\b.wav".to_string()]
+        );
+
+        let empty_buf = vec![0u16; 16];
+        std::assert_matches!(
+            win32_multi_open_dialog_outcome(1, 0, &empty_buf),
+            MultiFileDialogResult::Error(msg) if msg.contains("no file paths")
+        );
+        assert_eq!(
+            win32_multi_open_dialog_outcome(0, 0, &empty_buf),
+            MultiFileDialogResult::Cancelled
+        );
+        std::assert_matches!(
+            win32_multi_open_dialog_outcome(0, WIN32_FNERR_BUFFERTOOSMALL, &empty_buf),
+            MultiFileDialogResult::Error(msg) if msg.contains("FNERR_BUFFERTOOSMALL")
+        );
+        std::assert_matches!(
+            win32_multi_open_dialog_outcome(0, 0x3002, &empty_buf),
+            MultiFileDialogResult::Error(msg) if msg.contains("0x00003002")
+        );
+    }
+
+    #[test]
+    fn macos_multi_wav_osascript_args_and_output_parsing_cover_multi_cancel_and_errors() {
+        let with_dir = build_osascript_open_wavs_args(Some(Path::new("/tmp/raw")));
+        assert_eq!(with_dir[0], "-e");
+        assert!(
+            with_dir[1]
+                .to_string_lossy()
+                .contains("with multiple selections allowed")
+        );
+        assert_eq!(with_dir[2], "--");
+        assert_eq!(with_dir[3], "Import WAV Audio Files");
+        assert_eq!(with_dir[4], "/tmp/raw");
+
+        let without_dir = build_osascript_open_wavs_args(None);
+        assert_eq!(without_dir.len(), 4);
+
+        assert_eq!(
+            parse_osascript_multi_file_output(
+                "multi-WAV open dialog",
+                true,
+                "/tmp/raw/kick.wav\n/tmp/raw/snare.wav\n",
+                ""
+            ),
+            MultiFileDialogResult::Selected(vec![
+                "/tmp/raw/kick.wav".to_string(),
+                "/tmp/raw/snare.wav".to_string(),
+            ])
+        );
+        assert_eq!(
+            parse_osascript_multi_file_output(
+                "multi-WAV open dialog",
+                false,
+                "",
+                "execution error: User canceled. (-128)"
+            ),
+            MultiFileDialogResult::Cancelled
+        );
+        std::assert_matches!(
+            parse_osascript_multi_file_output("multi-WAV open dialog", true, " \n ", ""),
+            MultiFileDialogResult::Error(msg) if msg.contains("no file paths")
+        );
+        std::assert_matches!(
+            parse_osascript_multi_file_output("multi-WAV open dialog", false, "", "osascript boom"),
+            MultiFileDialogResult::Error(msg) if msg.contains("osascript boom")
+        );
+    }
+
+    #[test]
+    fn linux_multi_wav_backends_args_and_output_parsing_cover_zenity_kdialog_and_errors() {
+        let z_args = build_zenity_open_wavs_args(Some(Path::new("/tmp/raw")));
+        assert!(z_args.iter().any(|a| a == "--file-selection"));
+        assert!(z_args.iter().any(|a| a == "--multiple"));
+        assert!(z_args.iter().any(|a| a == "--separator=\n"));
+        assert!(z_args.iter().any(|a| a == "--title=Import WAV Audio Files"));
+        assert!(z_args.iter().any(|a| a == "--filename=/tmp/raw/"));
+
+        let k_args = build_kdialog_open_wavs_args(Some(Path::new("/tmp/raw")));
+        assert_eq!(k_args[0], "--title");
+        assert_eq!(k_args[1], "Import WAV Audio Files");
+        assert!(k_args.iter().any(|a| a == "--multiple"));
+        assert!(k_args.iter().any(|a| a == "--separate-output"));
+        assert!(k_args.iter().any(|a| a == "--getopenfilename"));
+        assert!(k_args.iter().any(|a| a == "/tmp/raw"));
+
+        assert_eq!(
+            parse_linux_multi_file_output(
+                "zenity",
+                "multi-WAV open dialog",
+                Some(0),
+                "/tmp/raw/a.wav\n/tmp/raw/b.wav\n",
+                ""
+            ),
+            MultiFileDialogResult::Selected(vec![
+                "/tmp/raw/a.wav".to_string(),
+                "/tmp/raw/b.wav".to_string(),
+            ])
+        );
+        assert_eq!(
+            parse_linux_multi_file_output("kdialog", "multi-WAV open dialog", Some(1), "", ""),
+            MultiFileDialogResult::Cancelled
+        );
+        assert_eq!(
+            parse_linux_multi_file_output("zenity", "multi-WAV open dialog", Some(5), "", ""),
+            MultiFileDialogResult::Cancelled
+        );
+        std::assert_matches!(
+            parse_linux_multi_file_output("zenity", "multi-WAV open dialog", Some(0), " \n", ""),
+            MultiFileDialogResult::Error(msg) if msg.contains("no file paths")
+        );
+        std::assert_matches!(
+            parse_linux_multi_file_output(
+                "zenity",
+                "multi-WAV open dialog",
+                Some(1),
+                "",
+                "Gtk-WARNING **: cannot open display:"
+            ),
+            MultiFileDialogResult::Error(msg) if msg.contains("cannot open display")
+        );
+        std::assert_matches!(
+            parse_linux_multi_file_output(
+                "kdialog",
+                "multi-WAV open dialog",
+                Some(2),
+                "",
+                "unexpected kdialog error"
+            ),
+            MultiFileDialogResult::Error(msg) if msg.contains("unexpected kdialog error")
+        );
     }
 }

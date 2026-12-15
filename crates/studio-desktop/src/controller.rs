@@ -3,12 +3,15 @@
 //! Uses only `StudioCore` and `studio_core::operations::*` — never parses WAVs,
 //! never computes PCM MiB, never builds SceneGrid JSON, and never calls filesystem APIs directly.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::Path;
 
 #[cfg(test)]
 use crate::dialogs::DesktopDialogs;
-use crate::dialogs::{self, FolderDialogResult, OpenFileDialogResult, SaveFileDialogResult};
+use crate::dialogs::{
+    self, FolderDialogResult, MultiFileDialogResult, OpenFileDialogResult, SaveFileDialogResult,
+};
 
 use studio_core::StudioCore;
 #[cfg(test)]
@@ -42,6 +45,7 @@ pub const MAX_MIXER_FADER_GAIN: f64 = 2.0;
 pub enum PendingProjectAction {
     NewProject,
     OpenProject(String),
+    ReloadProject,
     CloseWindow,
 }
 
@@ -657,6 +661,23 @@ pub struct AssetFormState {
     pub source_path: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchWavImportState {
+    pub auto_create_sounds: bool,
+    pub bus_id: String,
+    pub bank_id: String,
+}
+
+impl Default for BatchWavImportState {
+    fn default() -> Self {
+        Self {
+            auto_create_sounds: false,
+            bus_id: "master".to_string(),
+            bank_id: String::new(),
+        }
+    }
+}
+
 /// Pure-Rust view-model backing `MainWindow` without owning any domain logic.
 pub struct DesktopController {
     core: StudioCore,
@@ -683,6 +704,7 @@ pub struct DesktopController {
     pub snapshot_form: SnapshotFormState,
     pub event_form: EventFormState,
     pub asset_form: AssetFormState,
+    pub batch_import: BatchWavImportState,
     pub bus_rename_input: String,
     pub sound_rename_input: String,
     pub bank_rename_input: String,
@@ -760,6 +782,7 @@ impl DesktopController {
             snapshot_form: default_snapshot_form(),
             event_form: EventFormState::default(),
             asset_form: AssetFormState::default(),
+            batch_import: BatchWavImportState::default(),
             bus_rename_input: String::new(),
             sound_rename_input: String::new(),
             bank_rename_input: String::new(),
@@ -837,6 +860,9 @@ impl DesktopController {
             Some(PendingProjectAction::OpenProject(path)) => {
                 format!("You have unsaved changes. Save before opening '{path}'?")
             }
+            Some(PendingProjectAction::ReloadProject) => {
+                "You have unsaved changes. Save before reloading from disk (or Discard to reload disk changes)?".to_string()
+            }
             Some(PendingProjectAction::CloseWindow) => {
                 "You have unsaved changes. Save before closing SceneGrid Studio?".to_string()
             }
@@ -882,6 +908,25 @@ impl DesktopController {
             );
             false
         }
+    }
+
+    pub fn request_reload_project(&mut self) -> bool {
+        if self.pending_unsaved_action.is_some() {
+            return false;
+        }
+        let Some(active_path) = self.project_file_path().map(Path::to_path_buf) else {
+            self.set_error_banner("Cannot reload from disk: no project file is currently open.");
+            return false;
+        };
+        if self.has_unsaved_changes {
+            self.pending_unsaved_action = Some(PendingProjectAction::ReloadProject);
+            self.set_status_info(
+                "Unsaved changes pending: choose Save, Discard, or Cancel before reloading.",
+            );
+            return false;
+        }
+        self.reload_active_project_from_disk(&active_path);
+        !self.status_is_error
     }
 
     pub fn confirm_unsaved_discard(&mut self) -> bool {
@@ -1211,6 +1256,16 @@ impl DesktopController {
                 self.open_project_path(&path);
                 false
             }
+            PendingProjectAction::ReloadProject => {
+                if let Some(active_path) = self.project_file_path().map(Path::to_path_buf) {
+                    self.reload_active_project_from_disk(&active_path);
+                } else {
+                    self.set_error_banner(
+                        "Cannot reload from disk: no project file is currently open.",
+                    );
+                }
+                false
+            }
             PendingProjectAction::CloseWindow => {
                 self.allow_close_once = true;
                 true
@@ -1280,6 +1335,7 @@ impl DesktopController {
         self.reset_snapshot_form();
         self.reset_event_form();
         self.asset_form = AssetFormState::default();
+        self.batch_import = BatchWavImportState::default();
         self.clear_rename_inputs();
         self.sync_dirty_from_core();
         self.pending_unsaved_action = None;
@@ -1306,6 +1362,31 @@ impl DesktopController {
                 self.sync_dirty_from_core();
                 self.pending_unsaved_action = None;
                 self.refresh_snapshot(format!("Opened project '{cleaned}'."), false);
+                self.diagnostics_dock_expanded = !self.diagnostics.is_empty();
+                self.sync_forms_from_snapshot();
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    fn reload_active_project_from_disk(&mut self, path: &Path) {
+        match self.core.open_project_file(path) {
+            Ok(_) => {
+                let path_display = path.to_string_lossy().into_owned();
+                let filename = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("project");
+                self.mixer_preview_snapshot_id.clear();
+                self.project_path_input = path_display;
+                self.export_preview_title =
+                    "Reloaded project from disk (run Plan Export to preview).".to_string();
+                self.export_preview_lines.clear();
+                self.clear_all_filters();
+                self.clear_rename_inputs();
+                self.sync_dirty_from_core();
+                self.pending_unsaved_action = None;
+                self.refresh_snapshot(format!("Reloaded '{filename}' from disk."), false);
                 self.diagnostics_dock_expanded = !self.diagnostics.is_empty();
                 self.sync_forms_from_snapshot();
             }
@@ -2819,6 +2900,163 @@ impl DesktopController {
         }
     }
 
+    pub fn batch_import_bus_id_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(&self.available_bus_ids(), &self.batch_import.bus_id, false)
+    }
+
+    pub fn pick_batch_import_bus_id(&mut self, selection: &str) {
+        let bus_ids = self.available_bus_ids();
+        self.batch_import.bus_id = decode_reference_picker_selection(selection, &bus_ids);
+    }
+
+    pub fn batch_import_bank_id_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(&self.available_bank_ids(), &self.batch_import.bank_id, true)
+    }
+
+    pub fn pick_batch_import_bank_id(&mut self, selection: &str) {
+        let bank_ids = self.available_bank_ids();
+        self.batch_import.bank_id = decode_reference_picker_selection(selection, &bank_ids);
+    }
+
+    pub fn complete_batch_wav_import(&mut self, result: MultiFileDialogResult) {
+        let paths = match result {
+            MultiFileDialogResult::Selected(paths) => paths,
+            MultiFileDialogResult::Cancelled => {
+                self.set_status_info("Batch WAV import cancelled.");
+                return;
+            }
+            MultiFileDialogResult::Error(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+
+        if paths.is_empty() {
+            self.set_error_banner("No WAV files were selected.");
+            return;
+        }
+
+        let auto_create_sounds = self.batch_import.auto_create_sounds;
+        let target_bus = self.batch_import.bus_id.trim().to_string();
+        let target_bank = optional_trimmed(&self.batch_import.bank_id);
+
+        if auto_create_sounds {
+            if target_bus.is_empty() || !self.snapshot.buses.iter().any(|b| b.id == target_bus) {
+                self.set_error_banner(
+                    "Select a valid target Bus ID before importing with Auto-create Leaf Sounds.",
+                );
+                return;
+            }
+            if let Some(ref bank_id) = target_bank
+                && !self.snapshot.banks.iter().any(|b| b.id == *bank_id)
+            {
+                self.set_error_banner(format!(
+                    "Target Bank ID '{bank_id}' does not exist; choose '(none)' or an existing bank."
+                ));
+                return;
+            }
+        }
+
+        let mut seen_stems = BTreeSet::new();
+        let mut imported_assets = 0usize;
+        let mut created_sounds = 0usize;
+        let mut last_imported_stem: Option<String> = None;
+        let mut failures = Vec::new();
+
+        for raw_path in paths {
+            let stem = match derive_wav_batch_stem(&raw_path) {
+                Ok(stem) => stem,
+                Err(msg) => {
+                    failures.push(msg);
+                    continue;
+                }
+            };
+            if !seen_stems.insert(stem.clone()) {
+                failures.push(format!(
+                    "Skipped '{raw_path}': duplicate derived stem '{stem}' in selection."
+                ));
+                continue;
+            }
+
+            let source_path = self.preferred_wav_input_for(&raw_path);
+            let asset_input = WavAssetUpsertInput {
+                stem: stem.clone(),
+                source_path,
+            };
+            if let Err(err) = self.core.upsert_wav_asset_from_input(asset_input) {
+                failures.push(format!("Asset '{stem}': {err}"));
+                continue;
+            }
+            imported_assets += 1;
+            last_imported_stem = Some(stem.clone());
+
+            if auto_create_sounds {
+                let sound_input = LeafSoundUpsertInput {
+                    id: stem.clone(),
+                    bus_id: target_bus.clone(),
+                    asset_stem: Some(stem.clone()),
+                    source_path: None,
+                    bank_id: target_bank.clone(),
+                    manifest_priority_high: false,
+                    is_loop: false,
+                    pitch_var: None,
+                    volume_var: None,
+                    random_offset: None,
+                    voice_priority: None,
+                    voice_virtualization: None,
+                    chunk_is_looping: false,
+                    ducking: None,
+                    tail: None,
+                    spatial: None,
+                    has_panner: None,
+                };
+                match self.core.upsert_leaf_sound_from_input(sound_input) {
+                    Ok(()) => created_sounds += 1,
+                    Err(err) => failures.push(format!("Sound '{stem}': {err}")),
+                }
+            }
+        }
+
+        if imported_assets > 0 {
+            self.sync_dirty_from_core();
+            let mut summary = if auto_create_sounds {
+                format!(
+                    "Imported {imported_assets} WAV asset(s) ({created_sounds} leaf sound(s) created)."
+                )
+            } else {
+                format!("Imported {imported_assets} WAV asset(s).")
+            };
+            let has_failures = !failures.is_empty();
+            if has_failures {
+                let _ = write!(
+                    summary,
+                    " {} skipped/failed: {}",
+                    failures.len(),
+                    failures[0]
+                );
+            }
+            self.refresh_snapshot(summary, has_failures);
+            if let Some(stem) = last_imported_stem {
+                self.select_asset(&stem);
+            }
+        } else {
+            self.set_error_banner(format!(
+                "Batch WAV import failed ({} error(s)): {}",
+                failures.len(),
+                failures
+                    .first()
+                    .map_or("no valid WAV files", String::as_str)
+            ));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn batch_import_wavs_with_dialogs(&mut self, dialogs: &dyn DesktopDialogs) {
+        let initial_dir = self.open_wav_initial_dir();
+        let result = dialogs.pick_open_wav_files(initial_dir.as_deref());
+        self.complete_batch_wav_import(result);
+    }
+
     pub fn apply_export_settings(&mut self) {
         let mode = PackagingModeOption::from_index(self.packaging_mode_index);
         let export_output_dir = optional_trimmed(&self.export_output_dir_input);
@@ -3805,6 +4043,34 @@ impl DesktopController {
         if let Some(first_asset) = self.snapshot.assets.first().map(|a| a.stem.clone()) {
             self.select_asset(&first_asset);
         }
+
+        let current_batch_bus = self.batch_import.bus_id.trim();
+        if current_batch_bus.is_empty()
+            || !self
+                .snapshot
+                .buses
+                .iter()
+                .any(|b| b.id == current_batch_bus)
+        {
+            self.batch_import.bus_id = if self.snapshot.buses.iter().any(|b| b.id == "master") {
+                "master".to_string()
+            } else {
+                self.snapshot
+                    .buses
+                    .first()
+                    .map_or_else(|| "master".to_string(), |b| b.id.clone())
+            };
+        }
+        let current_batch_bank = self.batch_import.bank_id.trim();
+        if !current_batch_bank.is_empty()
+            && !self
+                .snapshot
+                .banks
+                .iter()
+                .any(|b| b.id == current_batch_bank)
+        {
+            self.batch_import.bank_id.clear();
+        }
     }
 
     fn reconcile_forms_after_history_change(&mut self) {
@@ -4057,6 +4323,9 @@ impl DesktopController {
                 if self.snapshot_form.send_target.trim() == from {
                     self.snapshot_form.send_target = to.to_string();
                 }
+                if self.batch_import.bus_id.trim() == from {
+                    self.batch_import.bus_id = to.to_string();
+                }
             }
             "sound" => {
                 if self.sound_form.id.trim() == from {
@@ -4066,6 +4335,9 @@ impl DesktopController {
             "bank" => {
                 if self.bank_form.id.trim() == from {
                     self.bank_form.id = to.to_string();
+                }
+                if self.batch_import.bank_id.trim() == from {
+                    self.batch_import.bank_id = to.to_string();
                 }
             }
             "snapshot" => {
@@ -4147,8 +4419,11 @@ impl DesktopController {
                         self.snapshot_form.bus_id = outcome.new_id.clone();
                     }
                     if prev_snap_send_target == old_id {
-                        self.snapshot_form.send_target = outcome.new_id;
+                        self.snapshot_form.send_target = outcome.new_id.clone();
                     }
+                }
+                if self.batch_import.bus_id.trim() == old_id {
+                    self.batch_import.bus_id = outcome.new_id;
                 }
             }
             Err(err) => self.handle_operation_error(err),
@@ -4226,7 +4501,10 @@ impl DesktopController {
                 if let Some(sid) = prev_sound_id {
                     self.select_sound(&sid);
                 } else if self.sound_form.bank_id.trim() == old_id {
-                    self.sound_form.bank_id = outcome.new_id;
+                    self.sound_form.bank_id = outcome.new_id.clone();
+                }
+                if self.batch_import.bank_id.trim() == old_id {
+                    self.batch_import.bank_id = outcome.new_id;
                 }
                 self.reload_selected_event_after_cross_rename();
             }
@@ -4564,6 +4842,36 @@ impl DesktopController {
         } else {
             MIXER_SUBVIEW_CONSOLE
         };
+    }
+
+    pub fn select_tab(&mut self, tab: i32) {
+        if (TAB_BUSES..=TAB_EXPORT).contains(&tab) {
+            self.active_tab = tab;
+        }
+    }
+
+    pub fn toggle_mixer_subview(&mut self) {
+        if self.active_tab == TAB_BUSES {
+            if self.mixer_subview_mode == MIXER_SUBVIEW_CONSOLE {
+                self.mixer_subview_mode = MIXER_SUBVIEW_INSPECTOR;
+                self.set_status_info("Switched to Bus Inspector.");
+            } else {
+                self.mixer_subview_mode = MIXER_SUBVIEW_CONSOLE;
+                self.set_status_info("Switched to Mixer Console.");
+            }
+        } else {
+            self.active_tab = TAB_BUSES;
+            self.mixer_subview_mode = MIXER_SUBVIEW_CONSOLE;
+            self.set_status_info("Switched to Mixer Console.");
+        }
+    }
+
+    pub fn mcp_config_snippet(&self) -> String {
+        format_mcp_config_snippet(self.project_dir())
+    }
+
+    pub fn notify_mcp_snippet_copied(&mut self) {
+        self.set_status_info("Copied MCP client config JSON to clipboard.");
     }
 
     pub fn set_mixer_preview_snapshot(&mut self, selection: &str) {
@@ -5159,6 +5467,75 @@ pub fn sanitize_path_input(raw: &str) -> String {
         trimmed = trimmed[1..trimmed.len() - 1].trim();
     }
     trimmed.to_string()
+}
+
+pub fn derive_wav_batch_stem(raw_path: &str) -> Result<String, String> {
+    let cleaned = sanitize_path_input(raw_path);
+    if cleaned.is_empty() {
+        return Err("Selected WAV file path is empty.".to_string());
+    }
+    let file_name = cleaned.rsplit(['/', '\\']).next().unwrap_or("").trim();
+    if file_name.len() <= 4 || !file_name[file_name.len() - 4..].eq_ignore_ascii_case(".wav") {
+        return Err(format!(
+            "Skipped '{file_name}': batch import only accepts .wav files."
+        ));
+    }
+    let raw_stem = &file_name[..file_name.len() - 4];
+    let mut normalized = String::with_capacity(raw_stem.len());
+    let mut prev_underscore = false;
+    for ch in raw_stem.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' {
+            normalized.push(ch.to_ascii_lowercase());
+            prev_underscore = false;
+        } else if !prev_underscore && !normalized.is_empty() {
+            normalized.push('_');
+            prev_underscore = true;
+        }
+    }
+    while normalized.ends_with('_') {
+        normalized.pop();
+    }
+    if normalized.is_empty()
+        || !normalized
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(format!(
+            "Skipped '{file_name}': could not derive a valid single-dot stem."
+        ));
+    }
+    Ok(normalized)
+}
+
+pub fn json_escape_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn format_mcp_config_snippet(project_dir: Option<&Path>) -> String {
+    let workspace = match project_dir {
+        Some(dir) if !dir.is_empty() => dir.to_string_lossy().into_owned(),
+        _ => "<project-dir>".to_string(),
+    };
+    let escaped_workspace = json_escape_string(&workspace);
+    format!(
+        "{{\n  \"mcpServers\": {{\n    \"scenegrid-studio\": {{\n      \"command\": \"studio-mcp\",\n      \"args\": [\"--workspace\", \"{escaped_workspace}\"]\n    }}\n  }}\n}}"
+    )
 }
 
 fn optional_trimmed(raw: &str) -> Option<String> {
@@ -6587,17 +6964,20 @@ mod tests {
     struct MockDialogs {
         open_project_result: RefCell<OpenFileDialogResult>,
         open_wav_result: RefCell<OpenFileDialogResult>,
+        open_wavs_result: RefCell<MultiFileDialogResult>,
         save_project_result: RefCell<SaveFileDialogResult>,
         folder_result: RefCell<FolderDialogResult>,
         source_wav_folder_result: RefCell<FolderDialogResult>,
         last_open_project_initial_path: RefCell<Option<String>>,
         last_open_wav_initial_dir: RefCell<Option<PathBuf>>,
+        last_open_wavs_initial_dir: RefCell<Option<PathBuf>>,
         last_save_initial_path: RefCell<Option<String>>,
         last_save_default_name: RefCell<Option<String>>,
         last_folder_initial_dir: RefCell<Option<PathBuf>>,
         last_source_wav_initial_dir: RefCell<Option<PathBuf>>,
         open_calls: std::cell::Cell<usize>,
         open_wav_calls: std::cell::Cell<usize>,
+        open_wavs_calls: std::cell::Cell<usize>,
         save_calls: std::cell::Cell<usize>,
         folder_calls: std::cell::Cell<usize>,
         source_wav_folder_calls: std::cell::Cell<usize>,
@@ -6608,17 +6988,20 @@ mod tests {
             Self {
                 open_project_result: RefCell::new(OpenFileDialogResult::Cancelled),
                 open_wav_result: RefCell::new(OpenFileDialogResult::Cancelled),
+                open_wavs_result: RefCell::new(MultiFileDialogResult::Cancelled),
                 save_project_result: RefCell::new(SaveFileDialogResult::Cancelled),
                 folder_result: RefCell::new(FolderDialogResult::Cancelled),
                 source_wav_folder_result: RefCell::new(FolderDialogResult::Cancelled),
                 last_open_project_initial_path: RefCell::new(None),
                 last_open_wav_initial_dir: RefCell::new(None),
+                last_open_wavs_initial_dir: RefCell::new(None),
                 last_save_initial_path: RefCell::new(None),
                 last_save_default_name: RefCell::new(None),
                 last_folder_initial_dir: RefCell::new(None),
                 last_source_wav_initial_dir: RefCell::new(None),
                 open_calls: std::cell::Cell::new(0),
                 open_wav_calls: std::cell::Cell::new(0),
+                open_wavs_calls: std::cell::Cell::new(0),
                 save_calls: std::cell::Cell::new(0),
                 folder_calls: std::cell::Cell::new(0),
                 source_wav_folder_calls: std::cell::Cell::new(0),
@@ -6637,6 +7020,12 @@ mod tests {
             self.open_wav_calls.update(|v| v + 1);
             *self.last_open_wav_initial_dir.borrow_mut() = initial_dir_hint.map(Path::to_path_buf);
             self.open_wav_result.borrow().clone()
+        }
+
+        fn pick_open_wav_files(&self, initial_dir_hint: Option<&Path>) -> MultiFileDialogResult {
+            self.open_wavs_calls.update(|v| v + 1);
+            *self.last_open_wavs_initial_dir.borrow_mut() = initial_dir_hint.map(Path::to_path_buf);
+            self.open_wavs_result.borrow().clone()
         }
 
         fn pick_save_studio_project(
@@ -13410,5 +13799,314 @@ mod tests {
         assert_eq!(ctrl.active_tab, TAB_BUSES);
         assert_eq!(ctrl.mixer_subview_mode, MIXER_SUBVIEW_INSPECTOR);
         assert_eq!(ctrl.bus_form.id, "sfx");
+    }
+
+    #[test]
+    fn batch_wav_stem_derivation_sanitizes_and_rejects_invalid_inputs() {
+        assert_eq!(
+            derive_wav_batch_stem("C:\\raw\\Kick Drum (v2).WAV").unwrap(),
+            "kick_drum_v2"
+        );
+        assert_eq!(
+            derive_wav_batch_stem("/tmp/audio/laser-01.my.take.wav").unwrap(),
+            "laser-01_my_take"
+        );
+        assert!(derive_wav_batch_stem("").is_err());
+        assert!(derive_wav_batch_stem("C:\\raw\\notes.ogg").is_err());
+        assert!(derive_wav_batch_stem("/tmp/raw/...wav").is_err());
+    }
+
+    #[test]
+    fn batch_wav_import_registers_assets_and_optionally_creates_sounds_and_handles_cancel_error() {
+        let root = temp_dir("batch-wav-import");
+        let raw_dir = root.join("raw");
+        fs::create_dir_all(&raw_dir).unwrap();
+        let kick = raw_dir.join("Kick 01.wav");
+        let snare = raw_dir.join("Snare-Dry.wav");
+        let hihat = raw_dir.join("hihat.wav");
+        let bad_ext = raw_dir.join("readme.txt");
+        let wav_bytes = make_test_wav(1, 48_000, 16, 4_800);
+        fs::write(&kick, &wav_bytes).unwrap();
+        fs::write(&snare, &wav_bytes).unwrap();
+        fs::write(&hihat, &wav_bytes).unwrap();
+        fs::write(&bad_ext, b"not wav").unwrap();
+
+        let proj_path = root.join("batch.studio.json");
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.bus_form = BusFormState {
+            id: "sfx".to_string(),
+            gain: "0.85".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.bank_form = BankFormState {
+            id: "combat".to_string(),
+            sounds: String::new(),
+        };
+        ctrl.save_bank();
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Cancelled & Error dialogs do not mutate state or dirty flag.
+        let dialogs = MockDialogs::new();
+        *dialogs.open_wavs_result.borrow_mut() = MultiFileDialogResult::Cancelled;
+        ctrl.batch_import_wavs_with_dialogs(&dialogs);
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert!(ctrl.snapshot.assets.is_empty());
+
+        *dialogs.open_wavs_result.borrow_mut() =
+            MultiFileDialogResult::Error("simulated dialog error".to_string());
+        ctrl.batch_import_wavs_with_dialogs(&dialogs);
+        assert!(ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert!(ctrl.snapshot.assets.is_empty());
+
+        // Assets-only mode: imports WAVs without creating leaf sounds.
+        ctrl.batch_import.auto_create_sounds = false;
+        *dialogs.open_wavs_result.borrow_mut() = MultiFileDialogResult::Selected(vec![
+            kick.to_string_lossy().into_owned(),
+            snare.to_string_lossy().into_owned(),
+        ]);
+        ctrl.batch_import_wavs_with_dialogs(&dialogs);
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.has_unsaved_changes);
+        assert!(ctrl.status_banner.contains("Imported 2 WAV asset(s)."));
+        assert_eq!(ctrl.snapshot.assets.len(), 2);
+        assert!(ctrl.snapshot.sounds.is_empty());
+        assert!(
+            ctrl.snapshot
+                .assets
+                .iter()
+                .any(|a| a.stem == "kick_01" && a.source_path == "raw/Kick 01.wav")
+        );
+        assert!(
+            ctrl.snapshot
+                .assets
+                .iter()
+                .any(|a| a.stem == "snare-dry" && a.source_path == "raw/Snare-Dry.wav")
+        );
+
+        // Refuses cleanly without mutation if auto_create_sounds is enabled with invalid bus.
+        ctrl.batch_import.auto_create_sounds = true;
+        ctrl.batch_import.bus_id = "missing_bus".to_string();
+        ctrl.complete_batch_wav_import(MultiFileDialogResult::Selected(vec![
+            hihat.to_string_lossy().into_owned(),
+        ]));
+        assert!(ctrl.status_is_error);
+        assert_eq!(ctrl.snapshot.assets.len(), 2);
+        assert!(ctrl.snapshot.sounds.is_empty());
+
+        // Auto-create Leaf Sounds routed to 'sfx' bus and 'combat' bank, skipping bad_ext.
+        ctrl.pick_batch_import_bus_id("sfx");
+        ctrl.pick_batch_import_bank_id("combat");
+        ctrl.complete_batch_wav_import(MultiFileDialogResult::Selected(vec![
+            hihat.to_string_lossy().into_owned(),
+            bad_ext.to_string_lossy().into_owned(),
+        ]));
+        assert!(ctrl.status_is_error); // partial failure reported cleanly
+        assert!(
+            ctrl.status_banner
+                .contains("Imported 1 WAV asset(s) (1 leaf sound(s) created).")
+        );
+        assert!(ctrl.status_banner.contains("1 skipped/failed"));
+        assert_eq!(ctrl.snapshot.assets.len(), 3);
+        let hihat_sound = ctrl
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == "hihat")
+            .expect("hihat leaf sound should be created");
+        assert_eq!(hihat_sound.bus_id, "sfx");
+        assert_eq!(hihat_sound.asset_stem, "hihat");
+        assert_eq!(hihat_sound.bank_id, "combat");
+
+        let sfx_channel = ctrl
+            .mixer_channels()
+            .into_iter()
+            .find(|c| c.bus_id == "sfx")
+            .unwrap();
+        assert_eq!(sfx_channel.sound_count, 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reload_project_from_disk_handles_unsaved_guard_clean_reload_and_unopened_project() {
+        let root = temp_dir("reload-disk");
+        let proj_path = root.join("live_mcp.studio.json");
+
+        // Refuses cleanly when no project file path is open.
+        let mut unsaved_ctrl = DesktopController::new();
+        assert!(!unsaved_ctrl.request_reload_project());
+        assert!(unsaved_ctrl.status_is_error);
+        assert!(unsaved_ctrl.status_banner.contains("no project file"));
+
+        // Save an initial project to disk.
+        let mut ctrl = DesktopController::new();
+        ctrl.project_name_input = "Initial Name".to_string();
+        ctrl.apply_metadata();
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Simulate external studio-mcp write on disk.
+        let mut disk_core = StudioCore::new();
+        disk_core.open_project_file(&proj_path).unwrap();
+        disk_core
+            .upsert_bus_from_input(BusUpsertInput {
+                id: "ambience".to_string(),
+                gain: 0.65,
+                send_target: None,
+                send_gain: None,
+                filter: None,
+                sidechain: None,
+            })
+            .unwrap();
+        disk_core.save_active_project().unwrap();
+
+        // Clean reload picks up disk edits immediately.
+        assert!(ctrl.request_reload_project());
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert!(
+            ctrl.status_banner
+                .contains("Reloaded 'live_mcp.studio.json'")
+        );
+        assert!(ctrl.snapshot.buses.iter().any(|b| b.id == "ambience"));
+
+        // Dirty reload triggers unsaved guard; Cancel preserves in-memory edits.
+        ctrl.bus_form = BusFormState {
+            id: "ui_temp".to_string(),
+            gain: "0.9".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        assert!(ctrl.has_unsaved_changes);
+        assert!(!ctrl.request_reload_project());
+        assert_eq!(
+            ctrl.pending_unsaved_action,
+            Some(PendingProjectAction::ReloadProject)
+        );
+        assert!(
+            ctrl.unsaved_prompt_message()
+                .contains("reloading from disk")
+        );
+
+        ctrl.confirm_unsaved_cancel();
+        assert_eq!(ctrl.pending_unsaved_action, None);
+        assert!(ctrl.has_unsaved_changes);
+        assert!(ctrl.snapshot.buses.iter().any(|b| b.id == "ui_temp"));
+
+        // External disk edit while still dirty -> Discard loads disk state cleanly.
+        disk_core
+            .upsert_bus_from_input(BusUpsertInput {
+                id: "dialogue".to_string(),
+                gain: 1.0,
+                send_target: None,
+                send_gain: None,
+                filter: None,
+                sidechain: None,
+            })
+            .unwrap();
+        disk_core.save_active_project().unwrap();
+
+        assert!(!ctrl.request_reload_project());
+        assert!(!ctrl.confirm_unsaved_discard());
+        assert!(!ctrl.has_unsaved_changes);
+        assert!(!ctrl.snapshot.buses.iter().any(|b| b.id == "ui_temp"));
+        assert!(ctrl.snapshot.buses.iter().any(|b| b.id == "dialogue"));
+
+        // Dirty -> Save writes local edits and reloads cleanly.
+        ctrl.bus_form = BusFormState {
+            id: "music".to_string(),
+            gain: "0.75".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        assert!(ctrl.has_unsaved_changes);
+        assert!(!ctrl.request_reload_project());
+        assert!(!ctrl.confirm_unsaved_save());
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert!(ctrl.snapshot.buses.iter().any(|b| b.id == "music"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mcp_config_snippet_and_navigation_shortcuts_behave_cleanly() {
+        let unsaved = DesktopController::new();
+        assert_eq!(
+            unsaved.mcp_config_snippet(),
+            concat!(
+                "{\n",
+                "  \"mcpServers\": {\n",
+                "    \"scenegrid-studio\": {\n",
+                "      \"command\": \"studio-mcp\",\n",
+                "      \"args\": [\"--workspace\", \"<project-dir>\"]\n",
+                "    }\n",
+                "  }\n",
+                "}"
+            )
+        );
+
+        let win_snippet =
+            format_mcp_config_snippet(Some(Path::new(r#"C:\Audio\My "Game" Project"#)));
+        assert_eq!(
+            win_snippet,
+            concat!(
+                "{\n",
+                "  \"mcpServers\": {\n",
+                "    \"scenegrid-studio\": {\n",
+                "      \"command\": \"studio-mcp\",\n",
+                "      \"args\": [\"--workspace\", \"C:\\\\Audio\\\\My \\\"Game\\\" Project\"]\n",
+                "    }\n",
+                "  }\n",
+                "}"
+            )
+        );
+        assert_eq!(json_escape_string("a\tb\nc\u{0007}"), "a\\tb\\nc\\u0007");
+
+        let mut ctrl = DesktopController::new();
+        assert_eq!(ctrl.active_tab, TAB_BUSES);
+        assert_eq!(ctrl.mixer_subview_mode, MIXER_SUBVIEW_CONSOLE);
+
+        // Toggle Console <-> Inspector while on TAB_BUSES.
+        ctrl.toggle_mixer_subview();
+        assert_eq!(ctrl.active_tab, TAB_BUSES);
+        assert_eq!(ctrl.mixer_subview_mode, MIXER_SUBVIEW_INSPECTOR);
+
+        ctrl.toggle_mixer_subview();
+        assert_eq!(ctrl.active_tab, TAB_BUSES);
+        assert_eq!(ctrl.mixer_subview_mode, MIXER_SUBVIEW_CONSOLE);
+
+        // From another tab, Ctrl+M switches to TAB_BUSES Console; Ctrl+1..7 switches valid tabs only.
+        ctrl.select_tab(TAB_EVENTS);
+        assert_eq!(ctrl.active_tab, TAB_EVENTS);
+        ctrl.select_tab(99);
+        assert_eq!(ctrl.active_tab, TAB_EVENTS);
+
+        ctrl.mixer_subview_mode = MIXER_SUBVIEW_INSPECTOR;
+        ctrl.toggle_mixer_subview();
+        assert_eq!(ctrl.active_tab, TAB_BUSES);
+        assert_eq!(ctrl.mixer_subview_mode, MIXER_SUBVIEW_CONSOLE);
     }
 }

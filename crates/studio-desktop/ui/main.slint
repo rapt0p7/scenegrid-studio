@@ -90,6 +90,44 @@ export component MainWindow inherits Window {
                     }
                     return accept;
                 }
+                if !event.modifiers.shift {
+                    if event.text == "1" {
+                        if !event.repeat { AppActions.select-tab(0); }
+                        return accept;
+                    }
+                    if event.text == "2" {
+                        if !event.repeat { AppActions.select-tab(1); }
+                        return accept;
+                    }
+                    if event.text == "3" {
+                        if !event.repeat { AppActions.select-tab(2); }
+                        return accept;
+                    }
+                    if event.text == "4" {
+                        if !event.repeat { AppActions.select-tab(3); }
+                        return accept;
+                    }
+                    if event.text == "5" {
+                        if !event.repeat { AppActions.select-tab(4); }
+                        return accept;
+                    }
+                    if event.text == "6" {
+                        if !event.repeat { AppActions.select-tab(5); }
+                        return accept;
+                    }
+                    if event.text == "7" {
+                        if !event.repeat { AppActions.select-tab(6); }
+                        return accept;
+                    }
+                    if event.text == "m" || event.text == "M" {
+                        if !event.repeat { AppActions.toggle-mixer-subview(); }
+                        return accept;
+                    }
+                    if event.text == "r" || event.text == "R" {
+                        if !event.repeat { AppActions.reload-project(); }
+                        return accept;
+                    }
+                }
             }
             reject
         }
@@ -160,6 +198,13 @@ export component MainWindow inherits Window {
                             icon: IconSet.FolderOpen;
                             compact: true;
                             clicked => { AppActions.open-project(); }
+                        }
+                        StudioButton {
+                            label: "Reload";
+                            icon: IconSet.RefreshCw;
+                            compact: true;
+                            enabled: AppState.project-file-path != "" && AppState.unsaved-prompt-message == "";
+                            clicked => { AppActions.reload-project(); }
                         }
                         StudioButton {
                             label: "Save";
@@ -296,7 +341,7 @@ export component MainWindow inherits Window {
                         }
 
                         Text {
-                            text: "Ctrl+Z/Y | Ctrl+S";
+                            text: "Ctrl+1-7 | Ctrl+M | Ctrl+R | Ctrl+S | Ctrl+Z/Y";
                             color: Theme.text-muted;
                             font-family: Theme.font-mono;
                             font-size: Theme.font-xs;
@@ -1913,6 +1958,59 @@ export component MainWindow inherits Window {
                                     subtitle: "PCM .wav references, float32 PCM MiB footprints, manifest priority, and CLI alias entries.";
                                 }
 
+                                SubPanel {
+                                    VerticalLayout {
+                                        padding: Theme.space-sm;
+                                        spacing: 6px;
+                                        alignment: start;
+
+                                        HorizontalLayout {
+                                            spacing: Theme.space-sm;
+                                            cross-axis-alignment: center;
+
+                                            StudioButton {
+                                                label: "Import WAVs...";
+                                                icon: IconSet.FolderPlus;
+                                                variant: "primary";
+                                                compact: true;
+                                                clicked => { AppActions.batch-import-wavs(); }
+                                            }
+
+                                            StudioCheckBox {
+                                                text: "Auto-create Leaf Sounds";
+                                                checked <=> AppState.batch-import-auto-create-sounds;
+                                            }
+
+                                            Rectangle { horizontal-stretch: 1; }
+                                        }
+
+                                        if AppState.batch-import-auto-create-sounds : HorizontalLayout {
+                                            spacing: Theme.space-sm;
+                                            cross-axis-alignment: center;
+
+                                            FieldLabel { text: "Target Bus"; width: 82px; }
+                                            ReferencePicker {
+                                                horizontal-stretch: 1;
+                                                min-width: 112px;
+                                                options: AppState.batch-import-bus-id-options;
+                                                current-index <=> AppState.batch-import-bus-id-index;
+                                                is-missing: AppState.batch-import-bus-id-missing;
+                                                selected(value) => { AppActions.pick-batch-import-bus-id(value); }
+                                            }
+
+                                            FieldLabel { text: "Bank (opt)"; width: 72px; }
+                                            ReferencePicker {
+                                                horizontal-stretch: 1;
+                                                min-width: 112px;
+                                                options: AppState.batch-import-bank-id-options;
+                                                current-index <=> AppState.batch-import-bank-id-index;
+                                                is-missing: AppState.batch-import-bank-id-missing;
+                                                selected(value) => { AppActions.pick-batch-import-bank-id(value); }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
                                     cross-axis-alignment: center;
@@ -2160,6 +2258,101 @@ export component MainWindow inherits Window {
                                                 variant: "primary";
                                                 compact: true;
                                                 clicked => { AppActions.apply-metadata(); }
+                                            }
+                                        }
+                                    }
+
+                                    SubPanel {
+                                        VerticalLayout {
+                                            padding: Theme.space-sm;
+                                            spacing: 6px;
+                                            alignment: start;
+
+                                            HorizontalLayout {
+                                                spacing: Theme.space-sm;
+                                                cross-axis-alignment: center;
+
+                                                LucideIcon {
+                                                    icon: IconSet.Terminal;
+                                                    size: Theme.icon-sm;
+                                                    stroke: Theme.accent;
+                                                }
+
+                                                Text {
+                                                    text: "MCP Client Config (studio-mcp)";
+                                                    color: Theme.text-primary;
+                                                    font-size: Theme.font-md;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+
+                                                BadgePill {
+                                                    label: AppState.project-file-path != "" ? "ACTIVE DIR" : "UNSAVED";
+                                                    fg: AppState.project-file-path != "" ? Theme.success : Theme.warning;
+                                                    bg: AppState.project-file-path != "" ? Theme.success-subtle : Theme.warning-subtle;
+                                                    border: AppState.project-file-path != "" ? Theme.success-border : Theme.warning-border;
+                                                }
+
+                                                Rectangle { horizontal-stretch: 1; }
+
+                                                StudioButton {
+                                                    label: "Copy JSON";
+                                                    icon: IconSet.Copy;
+                                                    compact: true;
+                                                    enabled: AppState.mcp-config-snippet != "";
+                                                    clicked => {
+                                                        mcp-snippet-input.select-all();
+                                                        mcp-snippet-input.copy();
+                                                        AppActions.notify-mcp-snippet-copied();
+                                                    }
+                                                }
+                                            }
+
+                                            Text {
+                                                text: "Point an external MCP client at this workspace; press Reload (Ctrl+R) to refresh external disk edits.";
+                                                color: Theme.text-muted;
+                                                font-size: Theme.font-sm;
+                                                wrap: word-wrap;
+                                            }
+
+                                            Rectangle {
+                                                height: mcp-snippet-input.preferred-height + Theme.space-sm * 2;
+                                                background: Theme.bg-input;
+                                                border-color: Theme.border-subtle;
+                                                border-width: 1px;
+                                                border-radius: Theme.radius-sm;
+
+                                                ContextMenuArea {
+                                                    Menu {
+                                                        MenuItem {
+                                                            title: "Copy";
+                                                            enabled: mcp-snippet-input.has-selection;
+                                                            activated => { mcp-snippet-input.copy(); }
+                                                        }
+                                                        MenuItem {
+                                                            title: "Select All";
+                                                            enabled: !AppState.mcp-config-snippet.is-empty;
+                                                            activated => { mcp-snippet-input.select-all(); }
+                                                        }
+                                                    }
+
+                                                    HorizontalLayout {
+                                                        padding: Theme.space-sm;
+
+                                                        mcp-snippet-input := TextInput {
+                                                            width: 100%;
+                                                            text: AppState.mcp-config-snippet;
+                                                            read-only: true;
+                                                            single-line: false;
+                                                            wrap: word-wrap;
+                                                            color: Theme.text-secondary;
+                                                            font-family: Theme.font-mono;
+                                                            font-size: Theme.font-sm;
+                                                            selection-background-color: Theme.accent;
+                                                            selection-foreground-color: Theme.text-on-accent;
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }

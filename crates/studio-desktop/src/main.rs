@@ -17,7 +17,7 @@ use controller::{
     DesktopController, OpenProjectDialogAction, SaveProjectDialogAction,
     format_event_action_summary,
 };
-use dialogs::{DesktopDialogs, OpenFileDialogResult, SaveFileDialogResult};
+use dialogs::{DesktopDialogs, MultiFileDialogResult, OpenFileDialogResult, SaveFileDialogResult};
 
 slint::include_modules!();
 
@@ -76,11 +76,17 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_diagnostics_dock_expanded(ctrl.diagnostics_dock_expanded);
 
     state.set_studio_format_version(ctrl.snapshot.summary.studio_format_version.clone().into());
+    state.set_project_file_path(
+        ctrl.project_file_path()
+            .map_or_default(|p| p.to_string_lossy().into_owned())
+            .into(),
+    );
     state.set_project_path_input(ctrl.project_path_input.clone().into());
     state.set_project_name(ctrl.project_name_input.clone().into());
     state.set_target_console_version(ctrl.target_console_version_input.clone().into());
     state.set_target_console_commit(ctrl.target_console_commit_input.clone().into());
     state.set_source_wav_dir(ctrl.source_wav_dir_input.clone().into());
+    state.set_mcp_config_snippet(ctrl.mcp_config_snippet().into());
 
     state.set_status_banner(ctrl.status_banner.clone().into());
     state.set_status_is_error(ctrl.status_is_error);
@@ -287,6 +293,7 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
 
     state.set_asset_form_stem(ctrl.asset_form.stem.clone().into());
     state.set_asset_form_source_path(ctrl.asset_form.source_path.clone().into());
+    state.set_batch_import_auto_create_sounds(ctrl.batch_import.auto_create_sounds);
 
     // Sync Reference Picker options, indices, and missing-reference flags (options before index)
     let bus_send_picker = ctrl.bus_send_target_picker();
@@ -328,6 +335,16 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_event_snapshot_options(string_model(event_snapshot_picker.options));
     state.set_event_snapshot_index(event_snapshot_picker.selected_index);
     state.set_event_snapshot_missing(event_snapshot_picker.is_missing);
+
+    let batch_bus_picker = ctrl.batch_import_bus_id_picker();
+    state.set_batch_import_bus_id_options(string_model(batch_bus_picker.options));
+    state.set_batch_import_bus_id_index(batch_bus_picker.selected_index);
+    state.set_batch_import_bus_id_missing(batch_bus_picker.is_missing);
+
+    let batch_bank_picker = ctrl.batch_import_bank_id_picker();
+    state.set_batch_import_bank_id_options(string_model(batch_bank_picker.options));
+    state.set_batch_import_bank_id_index(batch_bank_picker.selected_index);
+    state.set_batch_import_bank_id_missing(batch_bank_picker.is_missing);
 
     let ducking_bus_opts = ctrl.ducking_bus_picker_options();
     let ducking_bus_len = ducking_bus_opts.len();
@@ -445,6 +462,7 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
 
     ctrl.asset_form.stem = state.get_asset_form_stem().into();
     ctrl.asset_form.source_path = state.get_asset_form_source_path().into();
+    ctrl.batch_import.auto_create_sounds = state.get_batch_import_auto_create_sounds();
 
     ctrl.packaging_mode_index = state.get_packaging_mode_index();
     ctrl.export_output_dir_input = state.get_export_output_dir().into();
@@ -754,9 +772,11 @@ macro_rules! bind_filter_actions {
 }
 
 type SaveDialogCompletion = Box<dyn FnOnce(SaveFileDialogResult)>;
+type MultiWavDialogCompletion = Box<dyn FnOnce(MultiFileDialogResult)>;
 
 thread_local! {
     static PENDING_SAVE_COMPLETION: RefCell<Option<SaveDialogCompletion>> = const { RefCell::new(None) };
+    static PENDING_MULTI_WAV_COMPLETION: RefCell<Option<MultiWavDialogCompletion>> = const { RefCell::new(None) };
 }
 
 fn run_folder_dialog_flow(
@@ -957,6 +977,74 @@ fn run_save_dialog_flow(
     false
 }
 
+fn run_batch_import_wavs_dialog_flow(
+    ui_weak: &slint::Weak<MainWindow>,
+    ctrl_ref: &Rc<RefCell<DesktopController>>,
+    dialog_open: &Arc<AtomicBool>,
+) {
+    if dialog_open.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(ui) = ui_weak.upgrade() else {
+        return;
+    };
+    let initial_dir = {
+        let mut c = ctrl_ref.borrow_mut();
+        pull_forms_from_ui(&ui, &mut c);
+        c.open_wav_initial_dir()
+    };
+
+    dialog_open.store(true, Ordering::Release);
+
+    let completion_ui_weak = ui_weak.clone();
+    let completion_ctrl_ref = Rc::clone(ctrl_ref);
+    let completion_dialog_open = Arc::clone(dialog_open);
+    PENDING_MULTI_WAV_COMPLETION.with_borrow_mut(|slot| {
+        *slot = Some(Box::new(move |result: MultiFileDialogResult| {
+            let _dialog_guard =
+                core::mem::DropGuard::new(Arc::clone(&completion_dialog_open), |flag| {
+                    flag.store(false, Ordering::Release);
+                });
+            let Some(ui) = completion_ui_weak.upgrade() else {
+                return;
+            };
+            let mut c = completion_ctrl_ref.borrow_mut();
+            c.complete_batch_wav_import(result);
+            sync_state_to_ui(&ui, &c);
+        }));
+    });
+
+    let worker_dialog_open = Arc::clone(dialog_open);
+    let spawn_res = std::thread::Builder::new()
+        .name("scenegrid-open-wavs-dialog".to_string())
+        .spawn(move || {
+            let worker_guard = core::mem::DropGuard::new(Arc::clone(&worker_dialog_open), |flag| {
+                flag.store(false, Ordering::Release);
+            });
+            let result = dialogs::SystemDialogs.pick_open_wav_files(initial_dir.as_deref());
+            let queued = slint::invoke_from_event_loop(move || {
+                if let Some(finish) = PENDING_MULTI_WAV_COMPLETION.with_borrow_mut(Option::take) {
+                    finish(result);
+                }
+            });
+            if queued.is_ok() {
+                let _ = core::mem::DropGuard::dismiss(worker_guard);
+            }
+        });
+
+    if let Err(err) = spawn_res {
+        let _ = PENDING_MULTI_WAV_COMPLETION.with_borrow_mut(Option::take);
+        dialog_open.store(false, Ordering::Release);
+        if let Some(ui) = ui_weak.upgrade() {
+            let mut c = ctrl_ref.borrow_mut();
+            c.complete_batch_wav_import(MultiFileDialogResult::Error(format!(
+                "Failed to launch multi-WAV file dialog thread: {err}"
+            )));
+            sync_state_to_ui(&ui, &c);
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let ctrl = Rc::new(RefCell::new(DesktopController::new()));
     let dialog_open = Arc::new(AtomicBool::new(false));
@@ -995,6 +1083,22 @@ fn main() -> Result<(), Box<dyn Error>> {
                 &dialog_open_ref,
                 DesktopController::prepare_open_project,
             );
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let dialog_open_ref = Arc::clone(&dialog_open);
+        actions.on_reload_project(move || {
+            if dialog_open_ref.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_forms_from_ui(&ui, &mut c);
+                let _ = c.request_reload_project();
+                sync_state_to_ui(&ui, &c);
+            }
         });
     }
     {
@@ -1061,6 +1165,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         on_apply_metadata,
         |c: &mut DesktopController| c.apply_metadata()
     );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_notify_mcp_snippet_copied,
+        |c: &mut DesktopController| c.notify_mcp_snippet_copied()
+    );
     {
         let ui_weak = ui.as_weak();
         let ctrl_ref = Rc::clone(&ctrl);
@@ -1094,16 +1205,38 @@ fn main() -> Result<(), Box<dyn Error>> {
         });
     }
 
-    bind_arg_action!(
-        actions,
-        ui,
-        ctrl,
-        on_select_tab,
-        i32,
-        |c: &mut DesktopController, tab: i32| {
-            c.active_tab = tab;
-        }
-    );
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let dialog_open_ref = Arc::clone(&dialog_open);
+        actions.on_select_tab(move |tab: i32| {
+            if dialog_open_ref.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_forms_from_ui(&ui, &mut c);
+                c.select_tab(tab);
+                sync_state_to_ui(&ui, &c);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let dialog_open_ref = Arc::clone(&dialog_open);
+        actions.on_toggle_mixer_subview(move || {
+            if dialog_open_ref.load(Ordering::Acquire) {
+                return;
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_forms_from_ui(&ui, &mut c);
+                c.toggle_mixer_subview();
+                sync_state_to_ui(&ui, &c);
+            }
+        });
+    }
     bind_arg_action!(
         actions,
         ui,
@@ -1820,6 +1953,34 @@ fn main() -> Result<(), Box<dyn Error>> {
             );
         });
     }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let dialog_open_ref = Arc::clone(&dialog_open);
+        actions.on_batch_import_wavs(move || {
+            run_batch_import_wavs_dialog_flow(&ui_weak, &ctrl_ref, &dialog_open_ref);
+        });
+    }
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_batch_import_bus_id,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_batch_import_bus_id(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_batch_import_bank_id,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_batch_import_bank_id(selection.as_str());
+        }
+    );
     bind_arg_action!(
         actions,
         ui,
