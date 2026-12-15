@@ -44,6 +44,29 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_app_version(status.version.into());
     state.set_scenegrid_status(status.scenegrid.status.label().into());
     state.set_active_tab(ctrl.active_tab);
+    state.set_mixer_subview_mode(ctrl.mixer_subview_mode);
+    state.set_mixer_preview_snapshot_id(ctrl.mixer_preview_snapshot_id.clone().into());
+    state.set_mixer_snapshot_options(string_model(ctrl.mixer_snapshot_options()));
+    state.set_mixer_snapshot_index(ctrl.mixer_snapshot_selected_index());
+    let mixer_rows: Vec<MixerChannelRow> = ctrl
+        .mixer_channels()
+        .into_iter()
+        .map(|ch| MixerChannelRow {
+            bus_id: ch.bus_id.into(),
+            is_selected: ch.is_selected,
+            effective_gain: ch.effective_gain as f32,
+            base_gain: ch.base_gain as f32,
+            gain_label: ch.gain_label.into(),
+            has_filter: ch.has_filter,
+            filter_badge: ch.filter_badge.into(),
+            filter_detail: ch.filter_detail.into(),
+            sidechain_enabled: ch.sidechain_enabled,
+            is_overridden: ch.is_overridden,
+            sends_summary: ch.sends_summary.into(),
+            sound_count: ch.sound_count,
+        })
+        .collect();
+    state.set_mixer_channels(ModelRc::new(VecModel::from(mixer_rows)));
     state.set_explorer_buses_expanded(ctrl.explorer_buses_expanded);
     state.set_explorer_sounds_expanded(ctrl.explorer_sounds_expanded);
     state.set_explorer_banks_expanded(ctrl.explorer_banks_expanded);
@@ -1283,6 +1306,65 @@ fn main() -> Result<(), Box<dyn Error>> {
         |c: &mut DesktopController, idx: i32| {
             c.set_bus_filter_type_index(idx);
         }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_set_mixer_subview_mode,
+        i32,
+        |c: &mut DesktopController, mode: i32| {
+            c.set_mixer_subview_mode(mode);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_set_mixer_preview_snapshot,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.set_mixer_preview_snapshot(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_mixer_select_bus,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.mixer_select_bus(id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_mixer_edit_bus,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.mixer_edit_bus(id.as_str());
+        }
+    );
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_mixer_commit_bus_gain(move |bus_id: SharedString, new_gain: f32| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_forms_from_ui(&ui, &mut c);
+                c.commit_mixer_bus_gain(bus_id.as_str(), f64::from(new_gain));
+                sync_state_to_ui(&ui, &c);
+            }
+        });
+    }
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_mixer_open_preview_snapshot,
+        |c: &mut DesktopController| c.open_mixer_preview_snapshot()
     );
     bind_arg_action!(
         actions,

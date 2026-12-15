@@ -19,12 +19,14 @@ import {
 } from "components.slint";
 import { ProjectExplorer } from "explorer.slint";
 import { DiagnosticsDock } from "diagnostics_dock.slint";
+import { MixerSubviewToggle, VisualMixerView } from "mixer_view.slint";
 
 export {
     AppState,
     AppActions,
     ExplorerEntityRow,
     BusRow,
+    MixerChannelRow,
     SoundRow,
     BankRow,
     SnapshotRow,
@@ -334,13 +336,28 @@ export component MainWindow inherits Window {
                             // TAB 0: BUSES
                             if AppState.active-tab == 0 : SectionCard {
                                 WorkspaceHeader {
-                                    title: "Bus Editor";
-                                    subtitle: "Configure gain, aux sends, biquad/reverb filters, and sidechain compression routing.";
-                                    mode-badge: AppState.active-bus-id == "" ? "NEW" : "";
+                                    title: AppState.mixer-subview-mode == 0 ? "Mixer Console" : "Bus Editor";
+                                    subtitle: AppState.mixer-subview-mode == 0
+                                        ? "Interactive bus faders, aux sends, FX/SC status, and live snapshot preview."
+                                        : "Configure gain, aux sends, biquad/reverb filters, and sidechain compression routing.";
+                                    mode-badge: AppState.mixer-subview-mode == 0
+                                        ? (AppState.mixer-preview-snapshot-id != "" ? "PREVIEW" : "")
+                                        : (AppState.active-bus-id == "" ? "NEW" : "");
                                     action-label: "New Bus";
                                     action-icon: IconSet.Plus;
                                     action-clicked => { AppActions.explorer-new-entity(0); }
+
+                                    MixerSubviewToggle {
+                                        active-mode: AppState.mixer-subview-mode;
+                                        mode-selected(mode) => { AppActions.set-mixer-subview-mode(mode); }
+                                    }
                                 }
+
+                                if AppState.mixer-subview-mode == 0 : VisualMixerView {}
+
+                                if AppState.mixer-subview-mode == 1 : VerticalLayout {
+                                    spacing: Theme.space-sm;
+                                    alignment: start;
 
                                 HorizontalLayout {
                                     spacing: Theme.space-sm;
@@ -548,6 +565,7 @@ export component MainWindow inherits Window {
                                             clicked => { AppActions.remove-bus(row.id); }
                                         }
                                     }
+                                }
                                 }
                             }
 

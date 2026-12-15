@@ -18,6 +18,21 @@ export struct BusRow {
     has-sidechain: bool,
 }
 
+export struct MixerChannelRow {
+    bus-id: string,
+    is-selected: bool,
+    effective-gain: float,
+    base-gain: float,
+    gain-label: string,
+    has-filter: bool,
+    filter-badge: string,
+    filter-detail: string,
+    sidechain-enabled: bool,
+    is-overridden: bool,
+    sends-summary: string,
+    sound-count: int,
+}
+
 export struct SoundRow {
     id: string,
     bus-id: string,
@@ -156,6 +171,13 @@ export global AppState {
     in property <string> active-bus-id: "";
     in property <string> active-sound-id: "";
     in property <string> active-bank-id: "";
+
+    // Visual Mixer Console state (M5.4)
+    in property <int> mixer-subview-mode: 0;
+    in property <string> mixer-preview-snapshot-id: "";
+    in property <[string]> mixer-snapshot-options: [];
+    in-out property <int> mixer-snapshot-index: 0;
+    in property <[MixerChannelRow]> mixer-channels: [];
     in-out property <string> bus-rename-input: "";
     in-out property <string> sound-rename-input: "";
     in-out property <string> bank-rename-input: "";
@@ -349,6 +371,13 @@ export global AppActions {
     callback remove-bus-send(string, string);
     callback select-bus(string);
     callback bus-filter-type-changed(int);
+
+    callback set-mixer-subview-mode(int);
+    callback set-mixer-preview-snapshot(string);
+    callback mixer-select-bus(string);
+    callback mixer-edit-bus(string);
+    callback mixer-commit-bus-gain(string, float);
+    callback mixer-open-preview-snapshot();
 
     callback save-sound();
     callback rename-sound(string);

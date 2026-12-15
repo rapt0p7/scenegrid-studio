@@ -1,0 +1,668 @@
+import { ScrollView } from "std-widgets.slint";
+import { IconSet, LucideIcon } from "icons.slint";
+import { Theme } from "theme.slint";
+import { AppState, AppActions, MixerChannelRow } from "types.slint";
+import { BadgePill, IconButton, StudioButton, StudioComboBox, SubPanel } from "components.slint";
+
+export component MixerSubviewToggle inherits Rectangle {
+    in property <int> active-mode: 0;
+    callback mode-selected(int);
+
+    height: Theme.button-sm-height;
+    preferred-width: toggle-layout.preferred-width;
+    min-width: toggle-layout.min-width;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    background: Theme.bg-input;
+    border-color: Theme.border-default;
+    border-width: 1px;
+    border-radius: Theme.radius-sm;
+
+    toggle-layout := HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        cross-axis-alignment: center;
+
+        console-btn := Rectangle {
+            height: Theme.button-sm-height - 4px;
+            preferred-width: console-label.preferred-width + 14px;
+            min-width: console-label.min-width + 14px;
+            border-radius: Theme.radius-badge;
+            background: root.active-mode == 0
+                ? Theme.accent
+                : (console-touch.has-hover ? Theme.bg-hover : transparent);
+
+            console-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.mode-selected(0); }
+            }
+
+            HorizontalLayout {
+                padding-left: 7px;
+                padding-right: 7px;
+                alignment: center;
+                cross-axis-alignment: center;
+
+                console-label := Text {
+                    text: "Console";
+                    color: root.active-mode == 0
+                        ? Theme.text-on-accent
+                        : (console-touch.has-hover ? Theme.text-primary : Theme.text-secondary);
+                    font-size: Theme.font-sm;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        inspector-btn := Rectangle {
+            height: Theme.button-sm-height - 4px;
+            preferred-width: inspector-label.preferred-width + 14px;
+            min-width: inspector-label.min-width + 14px;
+            border-radius: Theme.radius-badge;
+            background: root.active-mode == 1
+                ? Theme.accent
+                : (inspector-touch.has-hover ? Theme.bg-hover : transparent);
+
+            inspector-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.mode-selected(1); }
+            }
+
+            HorizontalLayout {
+                padding-left: 7px;
+                padding-right: 7px;
+                alignment: center;
+                cross-axis-alignment: center;
+
+                inspector-label := Text {
+                    text: "Inspector";
+                    color: root.active-mode == 1
+                        ? Theme.text-on-accent
+                        : (inspector-touch.has-hover ? Theme.text-primary : Theme.text-secondary);
+                    font-size: Theme.font-sm;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+component MixerChannelStrip inherits Rectangle {
+    in property <MixerChannelRow> channel;
+    in property <bool> preview-active: false;
+    callback select-bus(string);
+    callback edit-bus(string);
+    callback commit-gain(string, float);
+
+    private property <bool> dragging: false;
+    private property <float> drag-gain: 1.0;
+    private property <float> display-gain: root.dragging ? root.drag-gain : root.channel.effective-gain;
+    private property <float> fader-ratio: max(0.0, min(1.0, root.display-gain / 2.0));
+    private property <bool> accent-override: root.channel.is-overridden || (root.preview-active && root.dragging);
+
+    pure function gain-from-y(py: length) -> float {
+        let norm = max(0.0, min(1.0, 1.0 - ((py - 10px) / 132px)));
+        return Math.round(norm * 200.0) / 100.0;
+    }
+
+    pure function format-linear-two(g: float) -> string {
+        let h = Math.round(max(0.0, g) * 100.0);
+        let whole = Math.floor(h / 100.0);
+        let frac = h - whole * 100;
+        if frac < 10 {
+            return "\{whole}.0\{frac}";
+        }
+        return "\{whole}.\{frac}";
+    }
+
+    pure function format-gain-live(g: float) -> string {
+        let clamped = max(0.0, min(2.0, g));
+        let h = Math.round(clamped * 100.0);
+        if h <= 0 {
+            return "0.00  -inf dB";
+        }
+        let lin = format-linear-two(h / 100.0);
+        let db10 = Math.round(200.0 * Math.log(h / 100.0, 10.0));
+        if db10 == 0 {
+            return "\{lin}  0.0 dB";
+        }
+        let abs-db10 = db10 < 0 ? -db10 : db10;
+        let db-whole = Math.floor(abs-db10 / 10.0);
+        let db-frac = abs-db10 - db-whole * 10;
+        if db10 > 0 {
+            return "\{lin}  +\{db-whole}.\{db-frac} dB";
+        }
+        return "\{lin}  -\{db-whole}.\{db-frac} dB";
+    }
+
+    width: 132px;
+    height: 332px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    background: root.channel.is-selected ? Theme.bg-selected-subtle : Theme.bg-surface;
+    border-width: 1px;
+    border-color: root.channel.is-selected
+        ? Theme.accent
+        : (root.channel.is-overridden ? Theme.override-border : Theme.border-default);
+    border-radius: Theme.radius-md;
+
+    VerticalLayout {
+        padding: Theme.space-sm;
+        spacing: Theme.space-xs;
+        alignment: start;
+
+        // 1. Header: Bus ID + Edit button
+        HorizontalLayout {
+            height: 22px;
+            spacing: Theme.space-xs;
+            cross-axis-alignment: center;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 22px;
+
+                header-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.select-bus(root.channel.bus-id); }
+                }
+
+                HorizontalLayout {
+                    cross-axis-alignment: center;
+
+                    Text {
+                        text: root.channel.bus-id;
+                        color: root.channel.is-selected ? Theme.text-primary : Theme.text-secondary;
+                        font-family: Theme.font-sans;
+                        font-size: Theme.font-md;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            IconButton {
+                box-size: 22px;
+                icon-size: Theme.icon-xs;
+                icon: IconSet.Pencil;
+                variant: "default";
+                accessible-text: "Edit bus \{root.channel.bus-id}";
+                clicked => { root.edit-bus(root.channel.bus-id); }
+            }
+        }
+
+        // 2. Sound count subheader
+        Rectangle {
+            height: 14px;
+
+            count-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.select-bus(root.channel.bus-id); }
+            }
+
+            HorizontalLayout {
+                cross-axis-alignment: center;
+
+                Text {
+                    text: root.channel.sound-count == 1 ? "1 snd" : "\{root.channel.sound-count} snd";
+                    color: Theme.text-muted;
+                    font-family: Theme.font-mono;
+                    font-size: Theme.font-xs;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // 3. Fixed-height Badge Row (FX / SC / OVR)
+        HorizontalLayout {
+            height: Theme.badge-height;
+            spacing: 4px;
+            alignment: start;
+            cross-axis-alignment: center;
+
+            if root.channel.filter-badge != "" : BadgePill {
+                label: root.channel.filter-badge;
+                fg: (root.channel.filter-badge == "FX OVR" || root.channel.filter-badge == "FX CLR")
+                    ? Theme.override
+                    : Theme.fx;
+                bg: (root.channel.filter-badge == "FX OVR" || root.channel.filter-badge == "FX CLR")
+                    ? Theme.override-subtle
+                    : Theme.fx-subtle;
+                border: (root.channel.filter-badge == "FX OVR" || root.channel.filter-badge == "FX CLR")
+                    ? Theme.override-border
+                    : Theme.fx-border;
+            }
+
+            if root.channel.sidechain-enabled : BadgePill {
+                label: "SC";
+                fg: Theme.sidechain;
+                bg: Theme.sidechain-subtle;
+                border: Theme.sidechain-border;
+            }
+
+            if root.channel.is-overridden : BadgePill {
+                label: "OVR";
+                fg: Theme.override;
+                bg: Theme.override-subtle;
+                border: Theme.override-border;
+            }
+        }
+
+        // 4. Compact filter detail line
+        Text {
+            height: 14px;
+            text: root.channel.filter-detail != "" ? root.channel.filter-detail : "—";
+            color: root.channel.filter-detail != ""
+                ? ((root.channel.filter-badge == "FX OVR" || root.channel.filter-badge == "FX CLR")
+                    ? Theme.override
+                    : Theme.text-secondary)
+                : Theme.text-muted;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-xs;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        // 5. Interactive Vertical Fader
+        HorizontalLayout {
+            height: 152px;
+            spacing: Theme.space-xs;
+            alignment: center;
+
+            // Scale labels
+            Rectangle {
+                width: 28px;
+                height: 152px;
+
+                Text {
+                    x: 0px;
+                    y: 4px;
+                    width: 26px;
+                    height: 12px;
+                    text: "2.0";
+                    color: Theme.text-muted;
+                    font-family: Theme.font-mono;
+                    font-size: Theme.font-xs;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    x: 0px;
+                    y: 70px;
+                    width: 26px;
+                    height: 12px;
+                    text: "1.0";
+                    color: Theme.text-secondary;
+                    font-family: Theme.font-mono;
+                    font-size: Theme.font-xs;
+                    font-weight: 700;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    x: 0px;
+                    y: 103px;
+                    width: 26px;
+                    height: 12px;
+                    text: "0.5";
+                    color: Theme.text-muted;
+                    font-family: Theme.font-mono;
+                    font-size: Theme.font-xs;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    x: 0px;
+                    y: 136px;
+                    width: 26px;
+                    height: 12px;
+                    text: "0.0";
+                    color: Theme.text-muted;
+                    font-family: Theme.font-mono;
+                    font-size: Theme.font-xs;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Track + fill + draggable thumb
+            Rectangle {
+                width: 56px;
+                height: 152px;
+
+                // Top / unity / 0.5 / bottom scale ticks
+                Rectangle {
+                    x: 6px;
+                    y: 10px;
+                    width: 44px;
+                    height: 1px;
+                    background: Theme.border-subtle;
+                }
+                Rectangle {
+                    x: 4px;
+                    y: 76px;
+                    width: 48px;
+                    height: 1px;
+                    background: Theme.border-wire;
+                }
+                Rectangle {
+                    x: 10px;
+                    y: 109px;
+                    width: 36px;
+                    height: 1px;
+                    background: Theme.border-subtle;
+                }
+                Rectangle {
+                    x: 6px;
+                    y: 142px;
+                    width: 44px;
+                    height: 1px;
+                    background: Theme.border-subtle;
+                }
+
+                // Recessed fader slot
+                Rectangle {
+                    x: 24px;
+                    y: 10px;
+                    width: 8px;
+                    height: 132px;
+                    background: Theme.bg-input;
+                    border-color: Theme.border-default;
+                    border-width: 1px;
+                    border-radius: Theme.radius-sm;
+                }
+
+                // Filled gain meter bar
+                Rectangle {
+                    x: 25px;
+                    width: 6px;
+                    height: root.fader-ratio * 130px;
+                    y: 11px + (130px - self.height);
+                    border-radius: Theme.radius-badge;
+                    background: root.accent-override ? Theme.override : Theme.accent;
+                }
+
+                // Draggable fader cap / thumb
+                Rectangle {
+                    x: 11px;
+                    width: 34px;
+                    height: 16px;
+                    y: 10px + (1.0 - root.fader-ratio) * 132px - 8px;
+                    background: root.dragging
+                        ? Theme.bg-active
+                        : (fader-touch.has-hover ? Theme.bg-surface-alt : Theme.bg-surface-elevated);
+                    border-width: 1px;
+                    border-color: root.dragging
+                        ? (root.accent-override ? Theme.override : Theme.accent)
+                        : (root.accent-override ? Theme.override-border : Theme.border-strong);
+                    border-radius: Theme.radius-badge;
+
+                    Rectangle {
+                        x: 6px;
+                        y: 7px;
+                        width: 22px;
+                        height: 2px;
+                        border-radius: 1px;
+                        background: root.accent-override ? Theme.override : Theme.accent;
+                    }
+                }
+
+                fader-touch := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+
+                    pointer-event(ev) => {
+                        if ev.kind == PointerEventKind.cancel {
+                            root.dragging = false;
+                        } else if ev.button == PointerEventButton.left {
+                            if ev.kind == PointerEventKind.down {
+                                root.dragging = true;
+                                root.drag-gain = root.gain-from-y(self.mouse-y);
+                            } else if ev.kind == PointerEventKind.up && root.dragging {
+                                root.dragging = false;
+                                root.commit-gain(root.channel.bus-id, root.drag-gain);
+                            }
+                        }
+                    }
+
+                    moved => {
+                        if root.dragging {
+                            root.drag-gain = root.gain-from-y(self.mouse-y);
+                        }
+                    }
+
+                    double-clicked => {
+                        root.dragging = false;
+                        root.drag-gain = 1.0;
+                        root.commit-gain(root.channel.bus-id, 1.0);
+                    }
+                }
+            }
+        }
+
+        // 6. Linear + dB Readout
+        VerticalLayout {
+            height: 30px;
+            spacing: 0px;
+            alignment: center;
+
+            Text {
+                height: 16px;
+                text: root.dragging
+                    ? root.format-gain-live(root.drag-gain)
+                    : root.channel.gain-label;
+                color: root.accent-override ? Theme.override : Theme.text-primary;
+                font-family: Theme.font-mono;
+                font-size: Theme.font-xs;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Text {
+                height: 14px;
+                text: root.channel.is-overridden
+                    ? "base: \{root.format-linear-two(root.channel.base-gain)}"
+                    : "";
+                color: Theme.text-muted;
+                font-family: Theme.font-mono;
+                font-size: Theme.font-xs;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        // 7. Divider
+        Rectangle {
+            height: 1px;
+            background: Theme.border-subtle;
+        }
+
+        // 8. Sends Footer
+        Text {
+            height: 30px;
+            text: root.channel.sends-summary == "Direct"
+                ? "Direct"
+                : "Sends: \{root.channel.sends-summary}";
+            color: root.channel.sends-summary == "Direct" ? Theme.text-muted : Theme.text-secondary;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+    }
+}
+
+export component VisualMixerView inherits VerticalLayout {
+    spacing: Theme.space-sm;
+    alignment: start;
+
+    // Mixer Control Bar
+    SubPanel {
+        VerticalLayout {
+            padding: Theme.space-sm;
+            spacing: Theme.space-xs;
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+
+                LucideIcon {
+                    icon: IconSet.Layers;
+                    size: Theme.icon-sm;
+                    stroke: AppState.mixer-preview-snapshot-id != "" ? Theme.override : Theme.text-muted;
+                }
+
+                Text {
+                    text: "Snapshot Preview";
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-sm;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    horizontal-stretch: 0;
+                }
+
+                StudioComboBox {
+                    width: 184px;
+                    model: AppState.mixer-snapshot-options;
+                    current-index <=> AppState.mixer-snapshot-index;
+                    selected(value) => { AppActions.set-mixer-preview-snapshot(value); }
+                }
+
+                if AppState.mixer-preview-snapshot-id != "" : StudioButton {
+                    label: "Open Snapshot";
+                    icon: IconSet.ArrowRight;
+                    compact: true;
+                    clicked => { AppActions.mixer-open-preview-snapshot(); }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            if AppState.mixer-preview-snapshot-id != "" : Rectangle {
+                height: 26px;
+                background: Theme.override-subtle;
+                border-color: Theme.override-border;
+                border-width: 1px;
+                border-radius: Theme.radius-sm;
+
+                HorizontalLayout {
+                    padding-left: Theme.space-sm;
+                    padding-right: Theme.space-sm;
+                    spacing: Theme.space-xs;
+                    cross-axis-alignment: center;
+
+                    BadgePill {
+                        label: "OVR";
+                        fg: Theme.override;
+                        bg: Theme.bg-panel;
+                        border: Theme.override-border;
+                    }
+
+                    Text {
+                        text: "Previewing Snapshot: \{AppState.mixer-preview-snapshot-id} — faders edit snapshot gain overrides";
+                        color: Theme.override;
+                        font-size: Theme.font-sm;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+
+    if AppState.mixer-channels.length == 0 : SubPanel {
+        HorizontalLayout {
+            padding: Theme.space-md;
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+
+            LucideIcon {
+                icon: IconSet.SlidersHorizontal;
+                size: Theme.icon-md;
+                stroke: Theme.text-muted;
+            }
+
+            Text {
+                text: "No buses defined in this project yet. Click '+ New Bus' to create one.";
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+        }
+    }
+
+    // Horizontal Scrollable Channel Strip Deck
+    if AppState.mixer-channels.length > 0 : Rectangle {
+        height: 362px;
+        background: Theme.bg-board;
+        border-color: Theme.border-subtle;
+        border-width: 1px;
+        border-radius: Theme.radius-md;
+
+        deck-scroll := ScrollView {
+            width: 100%;
+            height: 100%;
+            vertical-scrollbar-policy: ScrollBarPolicy.always-off;
+            horizontal-scrollbar-policy: ScrollBarPolicy.as-needed;
+            mouse-drag-pan-enabled: false;
+
+            HorizontalLayout {
+                padding: Theme.space-sm;
+                spacing: Theme.space-sm;
+                alignment: start;
+
+                for ch in AppState.mixer-channels : MixerChannelStrip {
+                    channel: ch;
+                    preview-active: AppState.mixer-preview-snapshot-id != "";
+                    select-bus(id) => { AppActions.mixer-select-bus(id); }
+                    edit-bus(id) => { AppActions.mixer-edit-bus(id); }
+                    commit-gain(id, gain) => { AppActions.mixer-commit-bus-gain(id, gain); }
+                }
+            }
+        }
+    }
+
+    // Compact Footer Bar
+    HorizontalLayout {
+        height: 18px;
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+
+        Text {
+            text: AppState.active-bus-id != ""
+                ? "Selected: \{AppState.active-bus-id}  |  Buses: \{AppState.bus-count}"
+                : "Buses: \{AppState.bus-count}";
+            color: Theme.text-secondary;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-xs;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
+
+        Text {
+            text: "Drag fader to adjust • Double-click for 0.0 dB unity";
+            color: Theme.text-muted;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-xs;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+    }
+}
