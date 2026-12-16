@@ -473,3 +473,284 @@ Target a strict, verified subset across all three user-selectable packaging mode
   - Snapshot `filter` and `sends` overrides must represent a 3-state model (`Inherit` / omitted vs. `Override(value)` vs. `Clear` / explicit JSON `null`) cleanly in `.studio.json` without emitting `null` when inherited.
   - Existing M1/M2 `.studio.json` fixtures (`minimal-valid`, `multi-bus-basic`) must continue to deserialize without migration and export **byte-identical** Combined JSON, Split JSON, ES/TS Barrel, and `aliases.json` outputs.
   - Studio metadata (`studio_format_version`, `target_console_version`, `target_console_commit`, local paths) remains strictly confined to `.studio.json` and is never emitted into any SceneGrid payload.
+
+---
+
+## 11. M6 Audited Contract — Composite Sound Types (Pinned at `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5`)
+
+> **Audit scope:** Read-only inspection of `rapt0p7/scenegrid-console` at pinned commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (`@scene-grid/engine@0.3.0`) via `git show` / `git grep` covering `packages/mcp-server/generated/schema.json` (Draft-07), `@scene-grid/engine` TypeScript ports, `ConsistencyChecker` validation rules and tests, and runtime handlers (`AudioRouter`, `ContainerPlaybackPolicy`, `SwitchPlaybackPolicy`, `ScattererOrchestrator`, `BankManagerAdapter`, `SoundController`, `AudioEngine`, `AudioEventOrchestrator`, `RTPCManager`) prior to M6 Rust, MCP, or Slint implementation.
+
+### 11.1 Container (`isContainer: true`)
+
+**Audited Console sources (`7dfbcb35`):**
+- `packages/engine/src/Domain/Configuration/Ports/ISoundConfig.ts` (`IBaseSoundConfig` L17–23, `ContainerMode` L50, `ContainerSourceItem` L52, `IContainerSoundConfig` L87–93)
+- `packages/mcp-server/generated/schema.json` (`IContainerSoundConfig` L692–772, `ContainerMode` L773–776, `ContainerSourceItem` L777–795)
+- `packages/engine/src/Domain/Validation/Rules/SoundMapRule.ts` (L38–57), `ContainerSoundRule.ts` (L7–20), `ContainerSourcesRule.ts` (L7–55), `BankSystemRule.ts` (L54–91), `OrphanManifestRule.ts` (L24–35)
+- `packages/engine/src/Domain/Validation/Core/ValidationContext.ts` (`validateTuple` L93–110, `isContainer` L126–128)
+- `packages/engine/src/Domain/Router/AudioRouter.ts` (`applyConfigToPlayback` L86–98, `play` L104–143, `getTailSoundId` L225–233, `handleContainer` L275–323)
+- `packages/engine/src/Domain/Managers/ContainerPlaybackPolicy.ts` (L10–74) & `Domain/Router/VariationResolver.ts` (L11–36)
+
+**Draft-07 `schema.json` & TypeScript Port Constraints:**
+- `IContainerSoundConfig extends IBaseSoundConfig`:
+  - **Required fields (`schema.json` L771):**
+    - `isContainer`: `boolean`, `const: true` (`schema.json` L727–730).
+    - `mode`: `$ref: #/definitions/ContainerMode` (`schema.json` L773–776) — exact enum `"random" | "random_no_repeat" | "sequence"`.
+    - `sources`: `array` of `ContainerSourceItem` (`schema.json` L734–739; **no `minItems` in `schema.json`**).
+      - `ContainerSourceItem` (`schema.json` L777–795; `ISoundConfig.ts` L52): `anyOf`:
+        1. `SoundId` (`string`); or
+        2. `{ "id": SoundId, "weight": number }` with `"required": ["id", "weight"]` (no `minimum`/`exclusiveMinimum` in `schema.json`).
+  - **Optional fields:**
+    - `busId`: `BusId` (`string`) — optional routing override.
+    - `volumeRange`: 2-element tuple `[min: number, max: number]` (`minItems: 2`, `maxItems: 2`; no numeric bounds in `schema.json`, L740–754).
+    - `pitchRange`: 2-element tuple `[min: number, max: number]` (`minItems: 2`, `maxItems: 2`; no numeric bounds in `schema.json`, L755–769).
+    - Inherited from `IBaseSoundConfig`: `variation` (`IVariationConfig`), `ducking` (`IDuckingConfig`), `rtpc` (`Partial<Record<RTPCTargetProperty, IRTPCConfig>>`), `tail` (`SoundId`).
+  - **Fields NOT declared on `IContainerSoundConfig`:** No `history`, `noRepeatCount`, `isLoop`, `voice`, `spatial`, `hasPanner`, or `volume` fields exist in TS or `schema.json`.
+
+**`ConsistencyChecker` (`ContainerSoundRule`, `ContainerSourcesRule`, `SoundMapRule`, `BankSystemRule`) — Errors vs. Warnings:**
+- **Errors:**
+  - `mode`: `assertRequiredType('soundMap.<id>.mode', cfg.mode, 'string')` (`ContainerSoundRule.ts` L12). *Schema vs. rule gap:* `ContainerSoundRule` does **not** check enum membership (`'random' | 'random_no_repeat' | 'sequence'`); `schema.json` enforces the enum.
+  - `sources`: required array (`ContainerSourcesRule.ts` L9); empty `[]` -> error `'"soundMap.<id>.sources" cannot be empty.'` (L12–15); `null`/`undefined` item -> error (L20–23); item neither `string` nor plain `object` -> error (L43–48); object item requires `id: string` (L32); if `weight` is defined, requires `number` and `weight > 0` (`<= 0` -> error `'Weight at "<itemPath>.weight" must be > 0.'`, L35–41).
+    - *Schema vs. rule gap on `weight`:* `ContainerSourcesRule.ts` L35 (`if (isDefined(obj.weight))`) and `ContainerPlaybackPolicy.ts` L52 (`s.weight ?? 1`) allow omitting `weight` on `{ id }`, whereas Draft-07 `schema.json` L792 (`"required": ["id", "weight"]`) and `ISoundConfig.ts` L52 **require** `weight` on object source items. Studio must always emit plain `SoundId` strings for unweighted items or `{ "id": ..., "weight": <number > 0> }` for weighted items.
+  - `volumeRange` / `pitchRange` (when defined): `context.validateTuple` (`ValidationContext.ts` L93–110) — error if not a 2-number array `[min, max]` or if `min > max` (no non-negative/positive/finite bounds enforced).
+  - `busId` (optional): exempt from missing-`busId` error (`SoundMapRule.ts` L49); if defined, must be `string` and exist in `config.buses` (L44–48).
+  - `ducking` / `rtpc` (when defined): validated by `DuckingTargetRule` and `RTPCRule` (`SoundMapRule.ts` L19, L53).
+- **Warnings:**
+  - Missing source target: `ContainerSourcesRule.ts` L50–52 emits **warning** (not error) when `targetId` is absent from both `manifest` and `soundMap` (`'Source item at "<itemPath>" references missing sound "<targetId>".'`).
+  - Cross-bank children: `BankSystemRule.ts` L69–90 emits **warning** when direct `sources` resolve to >1 bank (`'Container/Scatterer "<id>" uses sounds from different banks: [...]. Ensure they are loaded together to avoid missing sounds.'`). Inspects direct `sources` only; ignores targets not listed in any bank.
+  - Ghost ducking: `GhostDuckingRule.ts` L18–45 emits **warning** when both `ducking` and `busId` are set and `busId` resolves to gain `0` in a snapshot.
+- **Not checked by `ConsistencyChecker`:** Nested composite refs are permitted; self-references and multi-hop composite cycles are **not** checked (Studio preflight must detect and reject cycles); `tail` and `variation` are not checked.
+
+**Runtime Behavior & Audited Quirks (`7dfbcb35`):**
+- **Parent-vs-child field precedence (`AudioRouter.ts` L86–98, L307–324):** `handleContainer()` applies `VariationResolver.apply(config, options, this.prng)` first, recurses into `this.play(nextSource, finalOptions, depth + 1)` (max recursion guard `depth > 10` at L105 & L281), and then calls `applyConfigToPlayback(playbackResult, config)` **after** the child:
+  - `busId`: omitted inherits the selected child's effective bus; supplied **overrides** the child's bus via a second `routeToBus(playbackId, config.busId)` call.
+  - `ducking` & `rtpc`: applied **additively** on top of any child `ducking`/`rtpc`.
+  - `variation`: applied **before** recursing, so parent and child `pitchVar`/`volumeVar` combine sequentially (note `IControllerPlayOptions` in `ISoundController.ts` L11–18 has no `volume` parameter, so `finalOptions.volume` is not forwarded to `soundController.play()`).
+  - `tail`: **ignored at runtime on a Container** — `getTailSoundId()` (`AudioRouter.ts` L225–233) resolves `soundController.getSoundId(playbackId)` (the leaf child ID), not the Container ID.
+  - `spatial` / `hasPanner`: read exclusively from the leaf child config inside `AudioEngine.createSoundInstance()` (L537, L554–555).
+- **Quirk 1 — `volumeRange` and `pitchRange` are unused at runtime (`7dfbcb35`):** Both fields are typed in `ISoundConfig.ts` (L91–92), present in `schema.json` (L740–769), and validated by `ContainerSoundRule.ts` (L16–17), but **zero runtime files read them** (`AudioRouter.ts`, `VariationResolver.ts`, and `ContainerPlaybackPolicy.ts` never inspect `volumeRange` or `pitchRange`). Studio should preserve/export them for schema parity and may surface an informational/preflight quirk warning when set.
+- **Quirk 2 — `random_no_repeat` with exactly 2 sources loops infinitely on the 3rd play (`ContainerPlaybackPolicy.ts` L38, L66–73):** `evaluateNext()` retains up to 2 recent indices (`nextHistory = [nextIndex, ...history].slice(0, 2)`), while `calculateNoRepeat()` only short-circuits `if (sources.length <= 1) return 0;` before looping `do { index = calculateWeightedRandom(sources); } while (history.includes(index));`. With `sources.length === 2`, after 2 plays `history` contains both indices `[1, 0]` and the `do...while` never terminates. Studio preflight should emit a clear quirk warning when `mode == 'random_no_repeat'` and `sources.len() == 2`.
+- **Note on `sequence` mode:** `ContainerPlaybackPolicy.ts` L26–28 cycles `(lastIndex + 1) % length` and ignores `weight` on weighted items.
+
+---
+
+### 11.2 Layered (`isLayered: true`)
+
+**Audited Console sources (`7dfbcb35`):**
+- `packages/engine/src/Domain/Configuration/Ports/ISoundConfig.ts` (`ILayerConfig` L108–113, `ILayeredSoundConfig` L115–120)
+- `packages/mcp-server/generated/schema.json` (`ILayeredSoundConfig` L796–817, `ILayerConfig` L818–835)
+- `packages/engine/src/Domain/Validation/Rules/SoundMapRule.ts` (L44–51), `LayeredSoundRule.ts` (L6–29), `BankSystemRule.ts` (L54–64), `OrphanManifestRule.ts` (L16–23)
+- `packages/engine/src/Domain/Router/AudioRouter.ts` (`handleLayering` L325–360)
+- `packages/engine/src/Infrastructure/loader/SoundController.ts` (`play` L105–157), `BankManagerAdapter.ts` (`collectSoundEntries` L154–176, `unloadBank` L116–137)
+- `packages/engine/src/Domain/Shared/Ports/ISoundController.ts` (`IControllerPlayOptions` L11–18)
+- `packages/engine/src/Application/AudioEngine.ts` (`createSoundRegistry` L515–523, `createSoundInstance` L525–559)
+
+**Draft-07 `schema.json` & TypeScript Port Constraints:**
+- `ILayeredSoundConfig` does **not** extend `IBaseSoundConfig` (`ISoundConfig.ts` L115–120).
+- **Required fields (`schema.json` L816):**
+  - `isLayered`: `boolean`, `const: true` (`schema.json` L799–802).
+  - `busId`: `BusId` (`string`, required, L803–805).
+  - `layers`: `array` of `ILayerConfig` (L809–814; **no `minItems` in `schema.json`**).
+- **Optional fields:**
+  - `ducking`: `IDuckingConfig` (L806–808).
+- **Fields NOT declared on `ILayeredSoundConfig`:** No `variation`, `rtpc`, `tail`, `spatial`, `hasPanner`, `isLoop`, or `voice`.
+- **`ILayerConfig` item shape (`schema.json` L818–835; `ISoundConfig.ts` L108–113) — ALL 4 fields required in TS and `schema.json`:**
+  - `src`: `SoundId` (`string`) — **required**.
+  - `delay`: `Milliseconds` (`number`) — **required** (no `minimum` in `schema.json`).
+  - `volume`: `number` — **required** (no bounds in `schema.json`).
+  - `rate`: `number` — **required** (no bounds in `schema.json`).
+
+**`ConsistencyChecker` (`LayeredSoundRule`, `SoundMapRule`, `BankSystemRule`, `OrphanManifestRule`) — Errors vs. Warnings:**
+- **Errors:**
+  - `busId`: required (`SoundMapRule.ts` L49–50: `'Sound "<id>" has no busId'`) and must exist in `config.buses` (L46–47).
+  - `layers`: required array (`LayeredSoundRule.ts` L9); empty `[]` is **not** flagged by `LayeredSoundRule` or `schema.json` (Studio preflight should reject empty `layers`).
+  - Each `layers[i]` (`LayeredSoundRule.ts` L11–26): must be plain `object` (L13); `src` required `string` (L14); `delay` optional `number` (L15); `volume` optional `number` (L16); **`rate` is not checked at all** by `LayeredSoundRule`, and no numeric bounds (`delay >= 0`, `volume >= 0`, `rate > 0`) are enforced.
+    - *Schema vs. rule gap:* Draft-07 `schema.json` L834 requires all four fields (`["src", "delay", "volume", "rate"]`), whereas `LayeredSoundRule` treats `delay`/`volume` as optional and ignores `rate`. Studio **must always emit all four fields** on every layer (e.g., defaults `delay: 0`, `volume: 1.0`, `rate: 1.0`).
+  - Missing `layer.src`: **error** (stronger than Container/Switch/Scatterer warnings): `'Layered sound "<id>" references missing audio "<src>"'` when `layer.src` is absent from both `manifest` and `soundMap` (`LayeredSoundRule.ts` L18–24).
+  - **Bank membership (`BankSystemRule.ts` L54–64):** `Layered` is **not** exempted at line 55 (`isContainer || isScatterer || isSwitch` only). Every `Layered` sound **must belong to exactly 1 bank**, otherwise `BankSystemRule` emits **error**: `'Sound "<id>" exists in SoundMap but is not assigned to any Bank. It will never be loaded.'` Duplication across >1 bank emits `'Critical: Sound "<id>" is duplicated in multiple banks: [...]'` (L47–51).
+  - `ducking` (optional): checked by `DuckingTargetRule` (`SoundMapRule.ts` L19).
+- **Warnings:**
+  - Zero warnings emitted by `LayeredSoundRule`.
+  - `BankSystemRule.ts` L69 does **not** emit cross-bank warnings for `Layered` (only for `Container` and `Scatterer`).
+  - `GhostDuckingRule.ts` L18–45 warns if `ducking` is set and the layered sound's `busId` has gain `0` in a snapshot.
+- **Not checked by `ConsistencyChecker`:** Does not reject composite `layer.src` targets or cycles/self-references (critical runtime discrepancy below).
+
+**`BankSystemRule` + `sound-manifest.json` + Runtime Behavior for `Layered` (`7dfbcb35`):**
+1. **Why `Layered` requires 1 bank yet MUST NOT have a WAV `manifest` entry:**
+   - `BankSystemRule.ts` L54–64 requires every non-`Container`/non-`Scatterer`/non-`Switch` `soundMap` entry — including `Layered` — to appear in exactly 1 bank's `sounds[]` (valid because L38 accepts any key in `soundMap` or `manifest`).
+   - Simultaneously, `OrphanManifestRule.ts` L16–23 only adds each `layer.src` to `referenced` — **not** the `Layered` sound's own key! Emitting a `sound-manifest.json` entry for a `Layered` sound ID triggers an `OrphanManifestRule` **warning** (`'Manifest sound "<id>" is not referenced in SoundMap'`), failing `verify.mjs --fail-on-warnings`.
+   - At runtime, `BankManagerAdapter.collectSoundEntries()` (`BankManagerAdapter.ts` L161–163) checks `const soundMeta = this.soundManifest[soundId]; if (!isDefined(soundMeta)) continue;` — cleanly skipping the `Layered` ID during `loadBank()` while loading the referenced leaf WAV assets from `manifest`.
+   - **M6 requirement:** Studio must assign every `Layered` sound to **exactly 1 bank** (and never emit `sound-manifest.json`, `audio-sizes.json`, or `aliases.json` entries for the `Layered` sound itself).
+2. **Critical runtime constraint — `layer.src` MUST be a manifest-backed sound (`Leaf`, or `SmartLoop` in M8), NOT another composite:**
+   - `AudioRouter.handleLayering()` (`AudioRouter.ts` L325–360) calls `this.soundController.play(layer.src, ...)` **directly** rather than recursing through `this.play(layer.src, ...)`.
+   - `AudioEngine.createSoundRegistry()` (`AudioEngine.ts` L515–523) registers **only** keys present in `this.config.manifest`.
+   - If `layer.src` points to a `Container`, `Layered`, `Switch`, or `Scatterer`, `soundController.play()` finds no registry entry (`SoundController.ts` L116–119) and silently returns `null` (dropping the layer). Studio preflight should reject composite `layer.src` references as an error.
+3. **Layer routing & `layer.volume` runtime quirk (`AudioRouter.ts` L325–360; `ISoundController.ts` L11–18):**
+   - `handleLayering()` applies the **Layered** config (`this.applyConfigToPlayback(playbackId, config)`, L355), routing all layers to the Layered sound's `busId` and firing the Layered sound's `ducking` (child leaf `busId`/`ducking`/`rtpc`/`variation` are bypassed, while `AudioEngine.createSoundInstance()` still reads `spatial`/`hasPanner`/`voice` from `soundMap[layer.src]`).
+   - `layer.delay` (ms -> `when`) and `layer.rate` (`rate`) are applied at runtime.
+   - **Quirk — `layer.volume` is NOT applied at runtime in `7dfbcb35`:** `handleLayering()` passes `{ ...options, ...layer }` into `VariationResolver.apply()`, but `IControllerPlayOptions` (`ISoundController.ts` L11–18) has no `volume` field and `handleLayering()` never calls `soundController.setVolume()`. Because `schema.json` L834 requires `volume`, Studio must still author and export numeric `volume` (default `1.0`) and may surface a non-blocking quirk warning when `volume != 1.0`.
+
+---
+
+### 11.3 Switch (`isSwitch: true`)
+
+**Audited Console sources (`7dfbcb35`):**
+- `packages/engine/src/Domain/Configuration/Ports/ISoundConfig.ts` (`IBaseSoundConfig` L17–23, `ISwitchSoundConfig` L95–106)
+- `packages/mcp-server/generated/schema.json` (`GameParamId` L219–221, `ISwitchSoundConfig` L836–893)
+- `packages/engine/src/Domain/Validation/Rules/SoundMapRule.ts` (L44–57), `SwitchSoundRule.ts` (L8–55), `BankSystemRule.ts` (L54–64), `OrphanManifestRule.ts` (L36–46)
+- `packages/engine/src/Domain/Validation/Core/ValidationContext.ts` (L31, `isSwitch` L134–136)
+- `packages/engine/src/Domain/Validation/Rules/__tests__/SwitchSoundRule.test.ts` (L20–54)
+- `packages/engine/src/Domain/Router/AudioRouter.ts` (`handleSwitch` L362–407) & `Domain/Router/__tests__/AudioRouter.test.ts` (L1280–1322)
+- `packages/engine/src/Domain/Managers/SwitchPlaybackPolicy.ts` (L9–56)
+- `packages/engine/src/Infrastructure/state/SwitchHistoryRegistry.ts` (L5–37) & `Kernel/RTPC/RTPCManager.ts` (`getValue` L80)
+
+**Draft-07 `schema.json` & TypeScript Port Constraints:**
+- `ISwitchSoundConfig extends IBaseSoundConfig`:
+  - **Required fields (`schema.json` L891):**
+    - `isSwitch`: `boolean`, `const: true` (`schema.json` L871–874).
+    - `switchGroup`: `GameParamId` (`string`, L875–877; no `minLength` in `schema.json`).
+    - `switches`: `object` with `additionalProperties: SoundId` (`Record<string, SoundId>`, L878–883; empty `{}` allowed by `schema.json`).
+  - **Optional fields:**
+    - `busId`: `BusId` (`string`, L839–841) — omitted inherits child bus; supplied overrides child bus.
+    - `defaultSwitch`: `SoundId` (`string`, L884–886).
+    - `hysteresis`: `number` (L887–889; no `minimum` in `schema.json`).
+    - Inherited from `IBaseSoundConfig`: `variation`, `ducking`, `rtpc`, `tail`.
+  - **Fields NOT declared on `ISwitchSoundConfig`:** No `spatial`, `hasPanner`, `isLoop`, or `voice`.
+
+**`ConsistencyChecker` (`SwitchSoundRule`, `SoundMapRule`, `BankSystemRule`) — Errors vs. Warnings:**
+- **Errors:**
+  - `switchGroup`: required `string` (`SwitchSoundRule.ts` L11).
+  - **`switchGroup` vs. `rtpcManifest` (`SwitchSoundRule.ts` L13–17; `ValidationContext.ts` L31; `SwitchSoundRule.test.ts` L20–54):**
+    - `ValidationContext` defaults omitted `rtpcManifest` to `{}`.
+    - `SwitchSoundRule` checks `if (typeof cfg.switchGroup === 'string' && Object.keys(context.config.rtpcManifest).length > 0)` and errors (`'Switch "<id>" uses unknown switchGroup (RTPC param) "<group>".'`) **only when `rtpcManifest` is non-empty**!
+    - **M6-vs-M7 consequence:** When `rtpcManifest` is omitted or empty `{}` (the exact state of Studio exports in M6 before M7 introduces `rtpcManifest`), `SwitchSoundRule` **skips the `rtpcManifest` check with 0 errors and 0 warnings**. A valid M6 `Switch` passes `verify.mjs --fail-on-warnings` without emitting `rtpcManifest`. Once M7 populates `rtpcManifest`, every `switchGroup` must match a declared `rtpcManifest` key.
+  - `switches`: must be plain non-null, non-array `object` (L19–22; aborts sub-checks on failure); every value `switches[stateKey]` must be `string` (`assertRequiredType`, L31).
+  - `defaultSwitch` (when defined): must be `string` (`assertRequiredType`, L39).
+  - `hysteresis` (when defined): must be `number` (`assertOptionalType`, L47) and `>= 0` (`< 0` -> error `'Switch "<id>" hysteresis cannot be negative.'`, L48–50; `0` is valid).
+  - `busId` (optional): exempt from missing-`busId` error (`SoundMapRule.ts` L49); if defined, must be `string` and exist in `config.buses` (L44–48).
+  - `ducking` / `rtpc` (when defined): validated by `DuckingTargetRule` and `RTPCRule`.
+- **Warnings:**
+  - Empty `switches` AND omitted `defaultSwitch` (`SwitchSoundRule.ts` L26–28): **warning** `'Switch "<id>" has empty switches and no defaultSwitch.'`. (Empty `switches: {}` with a valid `defaultSwitch`, or non-empty `switches` with omitted `defaultSwitch`, both emit 0 warnings.)
+  - Missing target in `switches[stateKey]` (`SwitchSoundRule.ts` L33–35): **warning** `'Switch "<id>" references missing source "<targetId>".'` (absent from both `manifest` and `soundMap`).
+  - Missing `defaultSwitch` target (`SwitchSoundRule.ts` L41–43): **warning** `'Switch "<id>" references missing defaultSwitch "<defaultSwitch>".'` (absent from both `manifest` and `soundMap`).
+  - Ghost ducking: `GhostDuckingRule` warns when both `ducking` and `busId` are set and `busId` resolves to gain `0` in a snapshot.
+- **Not checked by `ConsistencyChecker`:** Nested composites are permitted (`AudioRouter.handleSwitch` recurses via `this.play(nextSource, finalOptions, depth + 1)`); cycles/self-references are **not** checked (Studio preflight must reject cycles); cross-bank child warnings are **not** emitted by `BankSystemRule` for `Switch`; empty string `switchGroup: ""` is not rejected by Console (Studio preflight should require non-empty `switchGroup`).
+
+**Runtime Behavior & Audited Quirks (`7dfbcb35`):**
+- **`busId` inheritance vs. override (`AudioRouter.ts` L393–408; `AudioRouter.test.ts` L1281–1322):** Identical to Container — child plays first, then parent `applyConfigToPlayback()` runs. Omitting `busId` follows the child's effective bus; supplying `busId` overrides it. `ducking`/`rtpc` apply additively; `variation` applies before recursion; `tail` on Switch is ignored at runtime (`getTailSoundId()` inspects the leaf child ID).
+- **State evaluation (`SwitchPlaybackPolicy.ts` L11–55; `AudioRouter.ts` L368–374):**
+  - `currentValue = switchHistoryRegistry.getOverride(name) ?? rtpcAdapter.getValue(config.switchGroup)`. `RTPCManager.getValue()` (`RTPCManager.ts` L80) returns `0` for unknown/unregistered params.
+  - **String value** (only reachable via `setSwitchOverride`): exact key lookup `config.switches[currentValue] ?? config.defaultSwitch ?? null`.
+  - **Numeric value** (standard RTPC path): extracts keys where `!Number.isNaN(Number(k))`, sorts ascending, initializes `targetKey = keys[0]` (lowest numeric key — even when `currentValue < keys[0]`), and selects the greatest numeric key `<= currentValue`.
+  - **`defaultSwitch` & string-keyed switch nuance:** If `switches` contains any numeric key, numeric evaluation never yields `targetKey === null`, so `defaultSwitch` is only reached when `switches` has zero numeric keys (empty `{}` or string-only keys such as `{ "wood": ..., "stone": ... }`) or on an unmatched string override. Because RTPC values are always numeric, a string-only `switches` map evaluated via RTPC always falls back to `defaultSwitch` (or blocks if omitted) unless overridden via `setSwitchOverride`.
+  - **Hysteresis (`SwitchPlaybackPolicy.ts` L35–47):** Active only for numeric evaluation when `hysteresis > 0` and previous `currentSwitchKey` was numeric: upward switch requires `currentValue >= targetKey + hysteresis`; downward switch requires `currentValue <= prevKey - hysteresis`.
+
+---
+
+### 11.4 Scatterer (`isScatterer: true`)
+
+**Audited Console sources (`7dfbcb35`):**
+- `packages/engine/src/Domain/Configuration/Ports/ISoundConfig.ts` (`IScattererSyncConfig` L131–134, `IScattererSoundConfig` L136–147)
+- `packages/mcp-server/generated/schema.json` (`QuantizeType` L643–684, `GridDivision` L685–688, `Pulses` L689–691, `IScattererSoundConfig` L894–975, `IScattererSyncConfig` L976–987)
+- `packages/engine/src/Domain/Validation/Rules/SoundMapRule.ts` (L38–43), `ScattererSoundRule.ts` (L12–66), `ContainerSourcesRule.ts` (L7–55), `QuantizeRule.ts` (L7–75), `BankSystemRule.ts` (L54–91), `OrphanManifestRule.ts` (L24–35)
+- `packages/engine/src/Domain/Router/AudioRouter.ts` (`handleScatterer` L257–273, `stop` L170–185, `getTailSoundId` L225–233)
+- `packages/engine/src/Domain/Orchestration/ScattererOrchestrator.ts` (L23–151)
+
+**Draft-07 `schema.json` & TypeScript Port Constraints:**
+- `IScattererSoundConfig extends Omit<IBaseSoundConfig, 'busId'>`:
+  - **`busId` is excluded** in TypeScript (`ISoundConfig.ts` L140) and omitted from `IScattererSoundConfig.properties` (`schema.json` L896–972).
+  - **Required fields (`schema.json` L973):**
+    - `isScatterer`: `boolean`, `const: true` (`schema.json` L926–929).
+    - `sources`: `array` of `ContainerSourceItem` (`SoundId` or `{ id: SoundId, weight: number }`, L930–935; no `minItems` in `schema.json`).
+    - `spawnRate`: 2-element tuple `[min: Milliseconds, max: Milliseconds]` (`minItems: 2`, `maxItems: 2`, L936–950; no `minimum` in `schema.json`).
+  - **Optional fields:**
+    - `scatterDistance`: 2-element tuple `[min: number, max: number]` (`minItems: 2`, `maxItems: 2`, L951–965; no `minimum` in `schema.json`).
+    - `maxPolyphony`: `number` (L966–968; no `minimum` or `integer` constraint in `schema.json`).
+    - `sync`: `IScattererSyncConfig` (`schema.json` L976–987, `"required": ["quantize", "referenceTrackId"]`):
+      - `quantize`: `QuantizeType` (`"Immediate" | "NextBeat" | "NextBar" | { "type": "NextGridDivision", "division": "1/4" | "1/8" | "1/16" | "1/32" } | { "type": "ExactPulse", "pulseOffset": number }`, L643–691).
+      - `referenceTrackId`: `SoundId` (`string`, L982–984).
+    - Inherited from `Omit<IBaseSoundConfig, 'busId'>`: `variation`, `ducking`, `rtpc`, `tail`.
+  - *Schema vs. rule gap on `busId`:* Because `IScattererSoundConfig` does **not** declare `"additionalProperties": false`, Draft-07 `schema.json` does **not** reject a stray `busId` on a Scatterer; `SoundMapRule` enforces the prohibition.
+
+**`ConsistencyChecker` (`SoundMapRule`, `ScattererSoundRule`, `ContainerSourcesRule`, `QuantizeRule`, `BankSystemRule`) — Errors vs. Warnings:**
+- **Errors:**
+  - **`busId` forbidden (`SoundMapRule.ts` L38–43):** If `'busId' in baseCfg && isDefined(baseCfg.busId)` -> **error**: `'Scatterer "<id>" does not support "busId"; scatterer voices inherit routing from child sounds.'`.
+  - `sources`: validated by `ContainerSourcesRule` (required non-empty array; string or `{ id: string, weight?: number }` with `weight > 0`).
+  - `spawnRate`: `context.validateTuple('soundMap.<id>.spawnRate', cfg.spawnRate)` (`ScattererSoundRule.ts` L24) — 2-number tuple `[min, max]` with `min <= max` (Console does not check `min >= 0`; Studio preflight should enforce `min >= 0` and `max > 0`).
+  - `scatterDistance` (optional): `context.validateTuple('soundMap.<id>.scatterDistance', cfg.scatterDistance)` (L25–27) — 2-number tuple `[min, max]` with `min <= max` (Console does not check `min >= 0`; Studio preflight should enforce `min >= 0`).
+  - `maxPolyphony` (optional): `assertOptionalType(..., 'number')` and `<= 0` -> **error** `'Scatterer "<id>" maxPolyphony must be strictly greater than 0.'` (L29–35). Studio should enforce positive integers (`>= 1`).
+  - `sync` (optional, L37–63):
+    - Requires plain `object` (L38).
+    - `sync.quantize`: validated via `QuantizeRule` (`required: true`, L42) — enforces all 5 `QuantizeType` forms (`Immediate`, `NextBeat`, `NextBar`, `NextGridDivision` with `1/4|1/8|1/16|1/32`, `ExactPulse` with finite `pulseOffset >= 0`).
+    - `sync.referenceTrackId`: required `string` (L45); must exist in `config.soundMap` (L57–59 error) **and** satisfy `context.isSmartLoop(refCfg)` (L51–55 error: `'Scatterer sync reference track "<refId>" at "<syncPath>" must be a smartLoop sound to provide a music grid.'`).
+    - **M6-vs-M8 boundary:** Because `ScattererSoundRule` unconditionally requires `sync.referenceTrackId` to reference a `SmartLoop` sound (even when `quantize: "Immediate"`), no `Scatterer` with `sync` populated can pass `ConsistencyChecker` until M8 adds `SmartLoop`. In M6, `Scatterer.sync` must be omitted (`None`) for valid exports, and Studio preflight must reject any populated `sync` whose target is not a `SmartLoop` (or reject `sync` with a clear M8 dependency diagnostic until M8 lands).
+  - `ducking` / `rtpc` (when defined): validated by `DuckingTargetRule` and `RTPCRule` (`GhostDuckingRule` skips scatterers since `busId` is absent).
+- **Warnings:**
+  - Missing source target: `ContainerSourcesRule.ts` L50–52 **warning**.
+  - Cross-bank children: `BankSystemRule.ts` L69–90 **warning** (`'Container/Scatterer "<id>" uses sounds from different banks: [...]'`).
+- **Not checked by `ConsistencyChecker`:** Nested composites are permitted; cycles/self-references are **not** checked (Studio preflight must reject cycles).
+
+**Runtime Behavior & Audited Quirks (`7dfbcb35`):**
+- **Virtual session voice (`AudioRouter.ts` L257–273; `ScattererOrchestrator.ts` L36–151):**
+  - `handleScatterer()` creates a virtual voice (`soundController.playVirtual(name)`) and starts a session in `ScattererOrchestrator`. Spawned child sounds are played via `this.router.play(evaluation.soundId)` and inherit routing/bus/ducking/variation from their child configs (`AudioRouter.test.ts` L1324–1343).
+  - Stopping the scatterer via `router.stop(scattererId)` removes the virtual voice (`SoundController.ts` L228–230); `ScattererOrchestrator.tick()` drops the session on the next tick (already-spawned child voices finish naturally). Pausing/resuming the scatterer pauses/resumes spawning while accumulating `deltaTime` to avoid time debt (`ScattererOrchestrator.ts` L63–66).
+- **Quirk 1 — Inherited `variation`, `ducking`, and `rtpc` on a Scatterer are unused at runtime (`AudioRouter.ts` L257–273):** `handleScatterer()` never calls `applyConfigToPlayback()` or `VariationResolver.apply()`. Studio should avoid exposing misleading scatterer-level `variation`/`ducking` controls (or warn if present in loaded projects). Conversely, `tail` **does** fire when `router.stop(scattererId)` runs with `allowTail: true`, because the virtual voice's `soundId` equals the Scatterer ID (`AudioRouter.ts` L180–182, L225–233).
+- **Quirk 2 — Stateless source selection (`ScattererOrchestrator.ts` L82–88):** `spawn()` passes a synthetic `{ isContainer: true, mode: 'random_no_repeat', sources }` to `containerPolicy.evaluateNext()` **without** passing prior state (`currentState` is always `undefined`), so it behaves as weighted random with empty history (and therefore does **not** trigger Container's 2-source `random_no_repeat` infinite loop).
+- **Polyphony & 3D positioning (`ScattererOrchestrator.ts` L43, L78–80, L92–110):** Omitting `maxPolyphony` disables the spawn cap (`isDefined(session.config.maxPolyphony)` is false, though the backing array is preallocated to length `16`). `scatterDistance` generates random polar coordinates on the XZ plane (`y = 0`) and calls `soundController.setPosition(id, x, 0, z)` (only audible as 3D positioning when the spawned child leaf sound enables `spatial`).
+
+---
+
+### 11.5 Cross-Cutting Contracts: `BankSystemRule`, Manifests, Events, Mutual Exclusivity & Safe Rename
+
+#### Bank Membership & Asset Manifest Matrix (All Sound Kinds at `7dfbcb35`)
+
+| Sound Kind | `busId` (`SoundMapRule.ts`) | `BankSystemRule.ts` (L54–64) | `sound-manifest.json` & `audio-sizes.json` (`OrphanManifestRule.ts`) | `aliases.json` | Cross-Bank Child Warning (`BankSystemRule.ts` L69–90) |
+|---|---|---|---|---|---|
+| **Leaf** | Required | **Required (exact 1 bank)** | **Required** (own key) | Yes (when enabled) | N/A |
+| **SmartLoop** *(M8)* | Required | **Required (exact 1 bank)** | **Required** (own key) | Yes (when enabled) | N/A |
+| **Layered** | Required | **Required (exact 1 bank)** *(not exempted at L55)* | **MUST NOT emit** (own key triggers orphan warning; layers reference child keys) | **MUST NOT emit** | Not emitted by Console *(Studio may warn)* |
+| **Container** | Optional (override) | **Exempt** (omit from banks) | **MUST NOT emit** | **MUST NOT emit** | **Warning** (direct `sources` across >1 bank) |
+| **Switch** | Optional (override) | **Exempt** (omit from banks) | **MUST NOT emit** | **MUST NOT emit** | Not emitted by Console *(Studio may warn)* |
+| **Scatterer** | **Forbidden** (error) | **Exempt** (omit from banks) | **MUST NOT emit** | **MUST NOT emit** | **Warning** (direct `sources` across >1 bank) |
+
+- **Orphaned manifest entries & RAM quota:** `OrphanManifestRule.ts` (L16–58) never marks a composite sound's own key as referenced, so any manifest entry emitted for a `Container`, `Layered`, `Switch`, or `Scatterer` ID produces a warning (`'Manifest sound "<key>" is not referenced in SoundMap'`). `RamQuotaRule.ts` (L18–33) iterates over `manifest` only, so composites contribute `0` MiB directly (their leaf children are accounted for once via their own manifest entries). `verify.mjs` (L224–231) additionally asserts every `manifest[*].url` exists on disk under `--package-dir`.
+- **Empty `banks: {}`:** `BankSystemRule.ts` L11–14 emits a warning (`'No banks defined...'`).
+
+#### Events, `tail`, Ducking, Spatial & Mutual Exclusivity
+
+- **`EventsRule` (`EventsRule.ts` L103–137; `ValidationContext.ts` L112–115):**
+  - `play`, `stop`, `pause`, `resume` call `checkTargetExists`, which accepts any key in `soundMap` (all 4 composites included) or `manifest` with 0 errors and 0 warnings.
+  - **Runtime caveat (`AudioRouter.ts` L170–205, L235–255; `AudioEventOrchestrator.ts` L167–201):** `play` works for all 4 composite kinds (returning `PlaybackId` or `PlaybackId[]`, both tracked by `handlePlayAction` when `tags` are present so `cancel_pending` stops them). However, `stop`/`pause`/`resume` targeting a string `SoundId` match `soundController.getSoundId(playbackId) === target`: this works for `Leaf` and `Scatterer` (virtual voice ID = scatterer ID), but is a **no-op at runtime** for `Container`, `Layered`, and `Switch` (whose active voices are registered under the resolved leaf child IDs).
+- **`tail` (`AudioRouter.ts` L211–233):** Not validated by `ConsistencyChecker`. A `Leaf` (or `Scatterer`) may target a composite sound as its `tail` (`spawnTailForPlayback()` calls `this.play(config.tail)`), whereas `tail` authored *on* a `Container` or `Switch` is never triggered at runtime.
+- **`DuckingTargetRule` (`DuckingTargetRule.ts` L9–38) & `GhostDuckingRule` (`GhostDuckingRule.ts` L15–46):** `DuckingTargetRule` checks `'ducking' in cfg` for all sound kinds (errors on unknown bus or `sidechain.enabled !== true`). `GhostDuckingRule` checks any sound with both `ducking` and a valid `busId` (`Leaf`, `Layered`, and `Container`/`Switch` when `busId` is set; skips `Scatterer` and bus-less `Container`/`Switch`).
+- **`SpatialSettingsRule` (`SpatialSettingsRule.ts` L10–43):** Checks `'spatial' in cfg` on any entry, but `spatial` and `hasPanner` are declared only on leaf `ISoundConfig` in TS/`schema.json` and read only from leaf child configs at runtime. Studio must not emit `spatial` or `hasPanner` on composite sounds.
+- **Mutual exclusivity of sound-kind flags:**
+  - `SmartLoop` has **no** `isSmartLoop` boolean flag (`ValidationContext.isSmartLoop` L130 checks `'smartLoop' in cfg`).
+  - Neither Draft-07 `schema.json` (`AnySoundConfig` uses `anyOf` L370–391 with no `additionalProperties: false` on any sound config) nor `ConsistencyChecker` (`SoundMapRule.ts` L55–57 runs all 7 sub-rules independently) enforces mutual exclusivity of `isContainer`, `isLayered`, `isSwitch`, `isScatterer`, and `smartLoop`.
+  - Furthermore, `AudioRouter.play()` (`isContainer > isLayered > isSwitch > isScatterer > Leaf`) and `OrphanManifestRule` (`isLayered > isContainer/isScatterer > isSwitch > isSmartLoop > Leaf`) resolve overlapping flags in **conflicting orders**.
+  - Studio's single-kind `SoundKind` model guarantees strict mutual exclusivity and emits at most one composite discriminator flag per `soundMap` entry.
+
+#### M5.1 Safe Rename Cross-References Required in M6
+
+- **`rename_sound(old_id, new_id)`** — in addition to existing `sounds.<id>.tail`, `banks.<bankId>.sounds[idx]`, and `events.<eventId>.actions[idx].target` (`play`/`stop`/`pause`/`resume`), M6 must also update:
+  1. `Container`: `sounds.<id>.sources[idx]` (both bare `SoundId` and weighted `{ id, weight }` entries).
+  2. `Layered`: `sounds.<id>.layers[idx].src`.
+  3. `Switch`: `sounds.<id>.switches[<stateKey>]` (map values only; keys are state/threshold identifiers, not sound IDs) and `sounds.<id>.defaultSwitch`.
+  4. `Scatterer`: `sounds.<id>.sources[idx]` (bare and weighted entries) and `sounds.<id>.sync.referenceTrackId` (when `sync` is present, future-proofing for M8).
+  - **Leaf-only `explicit_stem_mapping` guard:** `StudioCore::rename_sound()` must only update `explicit_stem_mapping = asset_stem != new_id` on `Leaf` sounds (never on composite sounds, which have no `asset_stem`).
+- **`rename_bus(old_id, new_id)`** — must update `sound.bus_id` whenever `Some(old_id)` across `Leaf`, `Layered`, and optional-override `Container`/`Switch` sounds (skipping `Scatterer`), plus `sound.ducking.target` on all sound kinds supporting `ducking`.
+- **`rename_bank`, `rename_snapshot`, `rename_event`:** No new composite sound references (`banks.<bankId>.sounds[]` already holds `Layered` IDs transparently).
+
+---
+
+### 11.6 Cross-Format Mapping, Backward Compatibility & M6-vs-M7/M8 Boundary Summary
+
+- **Combined JSON (`scenegrid.config.json`):** Composite sounds serialize inside `soundMap` with their exact discriminator (`isContainer: true`, `isLayered: true`, `isSwitch: true`, `isScatterer: true`) and schema-required properties; they are omitted from `manifest` and `precalculatedSizes`. `Layered` sound IDs appear in 1 bank in `banks`; `Container`/`Switch`/`Scatterer` IDs are omitted from `banks`.
+- **Split JSON (`buses.json`, `snapshots.json`, `sound-map.json`, `events.json`, `banks.json`, `sound-manifest.json`, `audio-sizes.json`):** Identical per-domain shapes; no new split files are added in M6.
+- **ES / TypeScript Barrel (`SoundMap.ts`, `BankManifest.ts`, `index.ts`, ...):**
+  - `SoundMap.ts` wraps the normalized `soundMap` JSON in `export default <json> as const;` (including stringified numeric switch keys such as `"0": "kickDrum"`, which satisfy `Record<string | number, SoundId>`).
+  - **Opt-in `SceneGridRegistry['SoundIds']` (`keyof typeof SoundMap`):** Automatically includes all composite sound IDs with zero changes to `index.ts` augmentation syntax (`AudioEngine.play`/`stop`/`pause`/`resume` autocomplete composite IDs alongside leaf IDs).
+- **Backward compatibility for M1–M5 `.studio.json` & golden outputs:**
+  - All new composite fields on `SoundConfig` must be additive and optional (`#[serde(default, skip_serializing_if = "Option::is_none")]`), while preserving seamless deserialization of existing M1–M5 leaf `SoundConfig` entries (`kind: "leaf"`, string `bus_id`, string `asset_stem`) so existing fixtures (`minimal-valid`, `multi-bus-basic`, `m3-mixing-and-events`) deserialize without migration and export **byte-identical** Combined JSON, Split JSON, TS Barrel, and `aliases.json` outputs.
+- **M6-vs-M7/M8 boundary summary:**
+  - **M6 vs. M7 (`rtpcManifest`):** `Switch.switchGroup` requires no `rtpcManifest` in M6 (`SwitchSoundRule.ts` L13 skips lookup when `rtpcManifest` is empty `{}`). Inline `rtpc` on composite sounds remains deferred to M7.
+  - **M6 vs. M8 (`SmartLoop`):** `Scatterer.sync` requires `referenceTrackId` to target a `SmartLoop` sound (`ScattererSoundRule.ts` L49–60), so `sync` cannot pass `ConsistencyChecker` until M8 lands; M6 exports scatterers with `sync` omitted and rejects/defers `sync` in preflight until M8 introduces `SmartLoop`.
