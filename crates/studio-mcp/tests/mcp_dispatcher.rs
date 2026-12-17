@@ -14,9 +14,10 @@ use studio_core::operations::{
     BankUpsertInput, BiquadFilterType, BusFilterConfig, BusSidechainConfig, BusUpsertInput,
     ContainerMode, ContainerSoundUpsertInput, ContainerSourceItem, DuckingTarget, EventActionInput,
     ExportConfigUpdate, LayerConfig, LayeredSoundUpsertInput, LeafSoundUpsertInput, OperationError,
-    PackagingModeOption, ProjectMetadataUpdate, SnapshotBusGainInput, SnapshotBusOverrideInput,
-    SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig, SpatialConfig,
-    SpatialDistanceModel, SpatialPanningModel, SpatialSetting, WavAssetUpsertInput,
+    PackagingModeOption, ProjectMetadataUpdate, ScattererSoundUpsertInput, SnapshotBusGainInput,
+    SnapshotBusOverrideInput, SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig,
+    SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting,
+    SwitchSoundUpsertInput, WavAssetUpsertInput,
 };
 use studio_mcp::{McpAdapter, McpToolDispatcher, McpToolError, list_tools};
 
@@ -114,6 +115,8 @@ fn list_tools_catalog_is_complete_unique_deterministic_and_dispatchable() {
         "upsert_leaf_sound",
         "upsert_container_sound",
         "upsert_layered_sound",
+        "upsert_switch_sound",
+        "upsert_scatterer_sound",
         "rename_sound",
         "remove_sound",
         "upsert_wav_asset",
@@ -1539,6 +1542,219 @@ fn container_and_layered_mcp_dispatcher_parity_with_rename_and_undo_redo() {
     })
     .unwrap();
     core.rename_sound("step_a", "step_alpha").unwrap();
+    core.rename_bus("sfx", "combat_sfx").unwrap();
+    core.undo().unwrap();
+    core.redo().unwrap();
+
+    let direct_out = ws.path.join("out-direct");
+    core.export_wav_package(&direct_out).unwrap();
+
+    assert_eq!(
+        collect_relative_files(&mcp_out),
+        collect_relative_files(&direct_out)
+    );
+    assert_eq!(
+        dispatcher.core().save_project_to_string().unwrap(),
+        core.save_project_to_string().unwrap()
+    );
+}
+
+#[test]
+fn switch_and_scatterer_tools_author_refactor_undo_redo_and_match_direct_core_byte_for_byte() {
+    let ws = TempDirGuard::new("switch-scatterer-parity");
+    for stem in ["wood_step", "stone_step", "bird_chirp", "bird_tail"] {
+        write_pcm_wav(&ws.path.join(format!("wavs/{stem}.wav")), 2400, 1, 48_000);
+    }
+
+    let mut dispatcher = McpToolDispatcher::new(&ws.path).unwrap();
+    dispatcher
+        .call_tool("create_project", json!({ "project_name": "sw-sct-parity" }))
+        .unwrap();
+    dispatcher
+        .call_tool("upsert_bus", json!({ "id": "master", "gain": 1.0 }))
+        .unwrap();
+    dispatcher
+        .call_tool(
+            "upsert_bus",
+            json!({
+                "id": "sfx",
+                "gain": 0.9,
+                "send_target": "master",
+                "send_gain": 1.0
+            }),
+        )
+        .unwrap();
+
+    for stem in ["wood_step", "stone_step", "bird_chirp", "bird_tail"] {
+        dispatcher
+            .call_tool(
+                "upsert_leaf_sound",
+                json!({
+                    "id": stem,
+                    "bus_id": "sfx",
+                    "source_path": format!("wavs/{stem}.wav"),
+                    "bank_id": "core"
+                }),
+            )
+            .unwrap();
+    }
+
+    dispatcher
+        .call_tool(
+            "upsert_switch_sound",
+            json!({
+                "id": "footstep_switch",
+                "bus_id": "sfx",
+                "switch_group": "surface",
+                "switches": { "0": "wood_step", "1": "stone_step" },
+                "default_switch": "wood_step",
+                "hysteresis": 0.1
+            }),
+        )
+        .unwrap();
+    dispatcher
+        .call_tool(
+            "upsert_scatterer_sound",
+            json!({
+                "id": "ambient_birds",
+                "sources": ["bird_chirp", { "id": "wood_step", "weight": 2.0 }],
+                "spawn_rate": [150.0, 450.0],
+                "scatter_distance": [2.0, 12.0],
+                "max_polyphony": 4,
+                "tail": "bird_tail"
+            }),
+        )
+        .unwrap();
+
+    // Reject bus_id on upsert_scatterer_sound (deny_unknown_fields).
+    let forbidden_bus_err = dispatcher
+        .call_tool(
+            "upsert_scatterer_sound",
+            json!({
+                "id": "bad_sct",
+                "bus_id": "sfx",
+                "sources": ["bird_chirp"],
+                "spawn_rate": [100.0, 200.0]
+            }),
+        )
+        .unwrap_err();
+    assert_matches!(forbidden_bus_err, McpToolError::InvalidArguments { .. });
+
+    // Safe Rename + Undo/Redo.
+    let r_sound = dispatcher
+        .call_tool(
+            "rename_sound",
+            json!({ "old_id": "wood_step", "new_id": "oak_step" }),
+        )
+        .unwrap();
+    assert_eq!(r_sound["changed"], json!(true));
+    assert_eq!(r_sound["updated_references"], json!(4));
+
+    let r_bus = dispatcher
+        .call_tool(
+            "rename_bus",
+            json!({ "old_id": "sfx", "new_id": "combat_sfx" }),
+        )
+        .unwrap();
+    assert_eq!(r_bus["changed"], json!(true));
+    assert_eq!(r_bus["updated_references"], json!(5));
+
+    dispatcher.call_tool("undo", json!({})).unwrap();
+    dispatcher.call_tool("redo", json!({})).unwrap();
+
+    let diag = dispatcher
+        .call_tool("preflight_diagnostics", json!({}))
+        .unwrap();
+    assert_eq!(diag["is_valid"], json!(true));
+    assert_eq!(diag["error_count"], json!(0));
+    assert_eq!(diag["warning_count"], json!(0));
+
+    let mcp_out = ws.path.join("out-mcp");
+    dispatcher
+        .call_tool("export_wav_package", json!({ "output_dir": "out-mcp" }))
+        .unwrap();
+
+    // Mirror exact sequence via direct StudioCore calls.
+    let mut core = StudioCore::new();
+    core.create_project("sw-sct-parity");
+    core.set_project_dir(&ws.path);
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "master".to_string(),
+        gain: 1.0,
+        send_target: None,
+        send_gain: None,
+        filter: None,
+        sidechain: None,
+    })
+    .unwrap();
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "sfx".to_string(),
+        gain: 0.9,
+        send_target: Some("master".to_string()),
+        send_gain: Some(1.0),
+        filter: None,
+        sidechain: None,
+    })
+    .unwrap();
+    for stem in ["wood_step", "stone_step", "bird_chirp", "bird_tail"] {
+        core.upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+            id: stem.to_string(),
+            bus_id: "sfx".to_string(),
+            asset_stem: None,
+            source_path: Some(format!("wavs/{stem}.wav")),
+            bank_id: Some("core".to_string()),
+            manifest_priority_high: false,
+            is_loop: false,
+            pitch_var: None,
+            volume_var: None,
+            random_offset: None,
+            voice_priority: None,
+            voice_virtualization: None,
+            chunk_is_looping: false,
+            ducking: None,
+            tail: None,
+            spatial: None,
+            has_panner: None,
+        })
+        .unwrap();
+    }
+    core.upsert_switch_sound_from_input(SwitchSoundUpsertInput {
+        id: "footstep_switch".to_string(),
+        bus_id: Some("sfx".to_string()),
+        switch_group: "surface".to_string(),
+        switches: BTreeMap::from([
+            ("0".to_string(), "wood_step".to_string()),
+            ("1".to_string(), "stone_step".to_string()),
+        ]),
+        default_switch: Some("wood_step".to_string()),
+        hysteresis: Some(0.1),
+        pitch_var: None,
+        volume_var: None,
+        random_offset: None,
+        ducking: None,
+        tail: None,
+    })
+    .unwrap();
+    core.upsert_scatterer_sound_from_input(ScattererSoundUpsertInput {
+        id: "ambient_birds".to_string(),
+        sources: vec![
+            ContainerSourceItem::SoundId("bird_chirp".to_string()),
+            ContainerSourceItem::Weighted {
+                id: "wood_step".to_string(),
+                weight: 2.0,
+            },
+        ],
+        spawn_rate: [150.0, 450.0],
+        scatter_distance: Some([2.0, 12.0]),
+        max_polyphony: Some(4),
+        pitch_var: None,
+        volume_var: None,
+        random_offset: None,
+        ducking: None,
+        tail: Some("bird_tail".to_string()),
+    })
+    .unwrap();
+    core.rename_sound("wood_step", "oak_step").unwrap();
     core.rename_bus("sfx", "combat_sfx").unwrap();
     core.undo().unwrap();
     core.redo().unwrap();

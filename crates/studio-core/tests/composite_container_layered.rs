@@ -503,27 +503,38 @@ fn layered_validation_enforces_bank_membership_leaf_src_bounds_and_quirks() {
 }
 
 #[test]
-fn deferred_switch_scatterer_and_smart_loop_remain_rejected() {
+fn deferred_smart_loop_remains_rejected_while_unconfigured_switch_scatterer_require_config() {
     let mut proj = StudioProject::new("deferred-check");
     proj.buses.insert("master".to_string(), BusConfig::new(1.0));
-    for (id, kind) in [
-        ("sw", SoundKind::Switch),
-        ("sc", SoundKind::Scatterer),
-        ("sl", SoundKind::SmartLoop),
+    for (id, kind, expected_code) in [
+        (
+            "sw",
+            SoundKind::Switch,
+            DiagnosticCode::MissingCompositeConfig,
+        ),
+        (
+            "sc",
+            SoundKind::Scatterer,
+            DiagnosticCode::MissingCompositeConfig,
+        ),
+        (
+            "sl",
+            SoundKind::SmartLoop,
+            DiagnosticCode::DeferredFeatureUnsupported,
+        ),
     ] {
         let mut s = SoundConfig::leaf("master", "ping");
         s.kind = kind;
         proj.sounds.insert(id.to_string(), s);
-    }
-
-    let report = validate_project(&proj);
-    for id in ["sw", "sc", "sl"] {
+        let report = validate_project(&proj);
         assert!(
             report
                 .errors()
-                .any(|d| d.code == DiagnosticCode::DeferredFeatureUnsupported && d.entity_id == id),
-            "expected DeferredFeatureUnsupported for {id}"
+                .any(|d| d.code == expected_code && d.entity_id == id),
+            "expected {expected_code:?} for {id} in {:?}",
+            report.diagnostics
         );
+        proj.sounds.remove(id);
     }
 }
 

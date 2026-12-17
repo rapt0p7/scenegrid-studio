@@ -17,8 +17,9 @@ use operations::{
     ExportConfigUpdate, ExportOutcomeView, ExportPlanPreview, HistoryActionOutcome,
     HistoryStateView, LayeredSoundUpsertInput, LeafSoundUpsertInput, OperationError,
     ProjectMetadataUpdate, ProjectSnapshotView, ProjectSummaryView, RenameEntityOutcome,
-    SnapshotBusGainInput, SnapshotBusOverrideInput, SnapshotBusOverrideView, SnapshotView,
-    SoundView, WavAssetUpsertInput, diagnostics_to_views,
+    ScattererSoundUpsertInput, SnapshotBusGainInput, SnapshotBusOverrideInput,
+    SnapshotBusOverrideView, SnapshotView, SoundView, SwitchSoundUpsertInput, WavAssetUpsertInput,
+    diagnostics_to_views,
 };
 use scenegrid::export::{
     self, ExportBundle, ValidatedWavAsset, WavAssetPlan, WavPackageExportPlan,
@@ -27,9 +28,9 @@ use scenegrid::export::{
 use scenegrid::model::{
     BankConfig, BusConfig, CliAliasMetadata, ContainerConfig, ContainerSourceItem, DuckingTarget,
     EventAction, EventActionKind, EventConfig, ExportPackagingMode, ExportSettings, LayerConfig,
-    LayeredConfig, ManifestPriority, SnapshotBusConfig, SnapshotConfig, SnapshotSendOverride,
-    SoundConfig, SoundDuckingConfig, SoundKind, StopOptions, StudioProject, VariationConfig,
-    VoiceConfig, VoiceVirtualization, WavAssetSpec,
+    LayeredConfig, ManifestPriority, ScattererConfig, SnapshotBusConfig, SnapshotConfig,
+    SnapshotSendOverride, SoundConfig, SoundDuckingConfig, SoundKind, StopOptions, StudioProject,
+    SwitchConfig, VariationConfig, VoiceConfig, VoiceVirtualization, WavAssetSpec,
 };
 use scenegrid::pcm;
 use scenegrid::validation::{self, DiagnosticCode, EntityType, ValidationReport};
@@ -566,6 +567,35 @@ impl StudioCore {
                             updated_locations
                                 .push(format!("sounds.{sound_id}.layered.layers[{idx}].src"));
                         }
+                    }
+                }
+                if let Some(switch) = sound.switch.as_mut() {
+                    for (state_key, target) in &mut switch.switches {
+                        if target == old_id {
+                            *target = new_id.to_string();
+                            updated_locations
+                                .push(format!("sounds.{sound_id}.switch.switches.{state_key}"));
+                        }
+                    }
+                    if switch.default_switch.as_deref() == Some(old_id) {
+                        switch.default_switch = Some(new_id.to_string());
+                        updated_locations.push(format!("sounds.{sound_id}.switch.default_switch"));
+                    }
+                }
+                if let Some(scatterer) = sound.scatterer.as_mut() {
+                    for (idx, item) in scatterer.sources.iter_mut().enumerate() {
+                        if item.sound_id() == old_id {
+                            *item.sound_id_mut() = new_id.to_string();
+                            updated_locations
+                                .push(format!("sounds.{sound_id}.scatterer.sources[{idx}]"));
+                        }
+                    }
+                    if let Some(sync) = scatterer.sync.as_mut()
+                        && sync.reference_track_id == old_id
+                    {
+                        sync.reference_track_id = new_id.to_string();
+                        updated_locations
+                            .push(format!("sounds.{sound_id}.scatterer.sync.referenceTrackId"));
                     }
                 }
             }
@@ -1452,19 +1482,7 @@ impl StudioCore {
         let _ = self.project_ref()?;
 
         let bus_id = normalize_optional_trimmed(input.bus_id);
-        let sources = input
-            .sources
-            .into_iter()
-            .map(|item| match item {
-                ContainerSourceItem::SoundId(s) => {
-                    ContainerSourceItem::SoundId(s.trim().to_string())
-                }
-                ContainerSourceItem::Weighted { id: s, weight } => ContainerSourceItem::Weighted {
-                    id: s.trim().to_string(),
-                    weight,
-                },
-            })
-            .collect();
+        let sources = normalize_source_items(input.sources);
 
         let mut sound = SoundConfig::container(
             bus_id,
@@ -1518,6 +1536,72 @@ impl StudioCore {
             if let Some(bank_id) = bank_id {
                 assign_sound_exclusively_to_bank(project, &bank_id, &id);
             }
+            Ok(())
+        })
+    }
+
+    /// Creates or updates a `Switch` composite sound (`isSwitch: true`, bank-exempt).
+    pub fn upsert_switch_sound_from_input(
+        &mut self,
+        input: SwitchSoundUpsertInput,
+    ) -> Result<(), OperationError> {
+        let id = input.id.trim().to_string();
+        ensure_non_empty_id(EntityType::Sound, &id)?;
+        let _ = self.project_ref()?;
+
+        let bus_id = normalize_optional_trimmed(input.bus_id);
+        let switch_group = input.switch_group.trim().to_string();
+        let switches = input
+            .switches
+            .into_iter()
+            .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+            .collect();
+        let default_switch = normalize_optional_trimmed(input.default_switch);
+
+        let mut sound = SoundConfig::switch(
+            bus_id,
+            SwitchConfig {
+                switch_group,
+                switches,
+                default_switch,
+                hysteresis: input.hysteresis,
+            },
+        );
+        sound.variation = build_variation(input.pitch_var, input.volume_var, input.random_offset);
+        sound.ducking = normalize_ducking(input.ducking);
+        sound.tail = normalize_optional_trimmed(input.tail);
+
+        let label = format!("Upsert switch sound '{id}'");
+        self.mutate_project(label, |project| {
+            project.sounds.insert(id, sound);
+            Ok(())
+        })
+    }
+
+    /// Creates or updates a `Scatterer` composite sound (`isScatterer: true`, forbids `bus_id`, bank-exempt).
+    pub fn upsert_scatterer_sound_from_input(
+        &mut self,
+        input: ScattererSoundUpsertInput,
+    ) -> Result<(), OperationError> {
+        let id = input.id.trim().to_string();
+        ensure_non_empty_id(EntityType::Sound, &id)?;
+        let _ = self.project_ref()?;
+
+        let sources = normalize_source_items(input.sources);
+        let mut sound = SoundConfig::scatterer(ScattererConfig {
+            sources,
+            spawn_rate: input.spawn_rate,
+            scatter_distance: input.scatter_distance,
+            max_polyphony: input.max_polyphony,
+            sync: None,
+        });
+        sound.variation = build_variation(input.pitch_var, input.volume_var, input.random_offset);
+        sound.ducking = normalize_ducking(input.ducking);
+        sound.tail = normalize_optional_trimmed(input.tail);
+
+        let label = format!("Upsert scatterer sound '{id}'");
+        self.mutate_project(label, |project| {
+            project.sounds.insert(id, sound);
             Ok(())
         })
     }
@@ -1968,6 +2052,8 @@ impl StudioCore {
                     has_panner: sound.has_panner,
                     container: sound.container.clone(),
                     layered: sound.layered.clone(),
+                    switch: sound.switch.clone(),
+                    scatterer: sound.scatterer.clone(),
                 }
             })
             .collect();
@@ -2749,6 +2835,19 @@ fn normalize_ducking(ducking: Option<SoundDuckingConfig>) -> Option<SoundDucking
         }),
         intensity: duck.intensity,
     })
+}
+
+fn normalize_source_items(sources: Vec<ContainerSourceItem>) -> Vec<ContainerSourceItem> {
+    sources
+        .into_iter()
+        .map(|item| match item {
+            ContainerSourceItem::SoundId(s) => ContainerSourceItem::SoundId(s.trim().to_string()),
+            ContainerSourceItem::Weighted { id: s, weight } => ContainerSourceItem::Weighted {
+                id: s.trim().to_string(),
+                weight,
+            },
+        })
+        .collect()
 }
 
 fn build_variation(

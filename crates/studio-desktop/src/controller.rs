@@ -405,6 +405,35 @@ pub fn format_sound_m3_summary(sound: &SoundView) -> String {
             );
             parts.push(summary);
         }
+        SoundKind::Switch => {
+            let summary = sound.switch.as_ref().map_or_else(
+                || "Switch".to_string(),
+                |cfg| {
+                    format!(
+                        "Switch ({}, {} case{})",
+                        cfg.switch_group,
+                        cfg.switches.len(),
+                        if cfg.switches.len() == 1 { "" } else { "s" }
+                    )
+                },
+            );
+            parts.push(summary);
+        }
+        SoundKind::Scatterer => {
+            let summary = sound.scatterer.as_ref().map_or_else(
+                || "Scatterer".to_string(),
+                |cfg| {
+                    format!(
+                        "Scatterer ({} source{}, {}-{}ms)",
+                        cfg.sources.len(),
+                        if cfg.sources.len() == 1 { "" } else { "s" },
+                        format_delay_ms_display(cfg.spawn_rate[0]),
+                        format_delay_ms_display(cfg.spawn_rate[1]),
+                    )
+                },
+            );
+            parts.push(summary);
+        }
         other => parts.push(format!("{other:?}")),
     }
 
@@ -466,15 +495,18 @@ pub fn format_sound_m3_summary(sound: &SoundView) -> String {
     parts.join("  |  ")
 }
 
-/// Formats the bus column display for any sound row (handling bus-less `Container` sounds safely).
+/// Formats the bus column display for any sound row (handling bus-less `Container`/`Switch` and `Scatterer` safely).
 pub fn format_sound_bus_display(sound: &SoundView) -> String {
+    if sound.kind == SoundKind::Scatterer {
+        return "(inherit child)".to_string();
+    }
     sound
         .bus_id
         .as_deref()
         .filter(|id| !id.is_empty())
         .map_or_else(
             || {
-                if sound.kind == SoundKind::Container {
+                if matches!(sound.kind, SoundKind::Container | SoundKind::Switch) {
                     "(inherit child)".to_string()
                 } else {
                     String::new()
@@ -496,6 +528,14 @@ pub fn format_sound_stem_display(sound: &SoundView) -> String {
             || "[Layered]".to_string(),
             |cfg| format!("[Layered: {}]", cfg.layers.len()),
         ),
+        SoundKind::Switch => sound.switch.as_ref().map_or_else(
+            || "[Switch]".to_string(),
+            |cfg| format!("[Switch: {}]", cfg.switch_group),
+        ),
+        SoundKind::Scatterer => sound.scatterer.as_ref().map_or_else(
+            || "[Scatterer]".to_string(),
+            |cfg| format!("[Scatterer: {}]", cfg.sources.len()),
+        ),
         other => format!("[{other:?}]"),
     }
 }
@@ -512,6 +552,11 @@ pub fn format_sound_explorer_subtitle(sound: &SoundView) -> String {
             Some(bus_id) => format!("layered · {bus_id}"),
             None => "layered".to_string(),
         },
+        SoundKind::Switch => match sound.bus_id.as_deref().filter(|id| !id.is_empty()) {
+            Some(bus_id) => format!("switch · {bus_id}"),
+            None => "switch".to_string(),
+        },
+        SoundKind::Scatterer => "scatterer".to_string(),
         other => format!("{other:?}"),
     }
 }
@@ -5737,7 +5782,8 @@ impl DesktopController {
 
         let mut sound_counts = BTreeMap::<&str, i32>::new();
         for sound in &self.snapshot.sounds {
-            if let Some(bus_id) = sound.bus_id.as_deref()
+            if sound.kind != SoundKind::Scatterer
+                && let Some(bus_id) = sound.bus_id.as_deref()
                 && !bus_id.is_empty()
             {
                 *sound_counts.entry(bus_id).or_insert(0) += 1;
@@ -6203,6 +6249,22 @@ fn matches_sound_filter(sound: &SoundView, needle_lower: &str) -> bool {
             .iter()
             .any(|layer| contains_case_insensitive(&layer.src, needle_lower))
     });
+    let matches_switch = sound.switch.as_ref().is_some_and(|cfg| {
+        contains_case_insensitive(&cfg.switch_group, needle_lower)
+            || cfg.switches.iter().any(|(k, v)| {
+                contains_case_insensitive(k, needle_lower)
+                    || contains_case_insensitive(v, needle_lower)
+            })
+            || cfg
+                .default_switch
+                .as_deref()
+                .is_some_and(|def| contains_case_insensitive(def, needle_lower))
+    });
+    let matches_scatterer = sound.scatterer.as_ref().is_some_and(|cfg| {
+        cfg.sources
+            .iter()
+            .any(|item| contains_case_insensitive(item.sound_id(), needle_lower))
+    });
     contains_case_insensitive(&sound.id, needle_lower)
         || contains_case_insensitive(kind_token, needle_lower)
         || (!kind_badge.is_empty() && contains_case_insensitive(kind_badge, needle_lower))
@@ -6218,6 +6280,8 @@ fn matches_sound_filter(sound: &SoundView, needle_lower: &str) -> bool {
         || contains_case_insensitive(&sound.source_path, needle_lower)
         || matches_container
         || matches_layered
+        || matches_switch
+        || matches_scatterer
         || (!m3_summary.is_empty() && contains_case_insensitive(&m3_summary, needle_lower))
 }
 
@@ -16137,5 +16201,132 @@ mod tests {
         assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_LAYERED_INDEX);
         assert!(ctrl.sound_filter.is_empty());
         assert!(ctrl.explorer_filter.is_empty());
+    }
+
+    #[test]
+    fn desktop_controller_formats_switch_scatterer_and_guards_save_before_m6_2b() {
+        use studio_core::operations::{ScattererSoundUpsertInput, SwitchSoundUpsertInput};
+
+        let mut ctrl = DesktopController::new();
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.bus_form = BusFormState {
+            id: "sfx".to_string(),
+            gain: "0.9".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        ctrl.sound_form = SoundFormState {
+            id: "kick".to_string(),
+            bus_id: "sfx".to_string(),
+            bank_id: "core".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+
+        ctrl.core
+            .upsert_switch_sound_from_input(SwitchSoundUpsertInput {
+                id: "footstep_sw".to_string(),
+                bus_id: Some("sfx".to_string()),
+                switch_group: "surface".to_string(),
+                switches: BTreeMap::from([("0".to_string(), "kick".to_string())]),
+                default_switch: None,
+                hysteresis: Some(0.1),
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                ducking: None,
+                tail: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_switch_sound_from_input(SwitchSoundUpsertInput {
+                id: "inherit_sw".to_string(),
+                bus_id: None,
+                switch_group: "weather".to_string(),
+                switches: BTreeMap::from([("0".to_string(), "kick".to_string())]),
+                default_switch: None,
+                hysteresis: None,
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                ducking: None,
+                tail: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_scatterer_sound_from_input(ScattererSoundUpsertInput {
+                id: "birds_sct".to_string(),
+                sources: vec![ContainerSourceItem::SoundId("kick".to_string())],
+                spawn_rate: [200.0, 600.0],
+                scatter_distance: Some([2.0, 8.0]),
+                max_polyphony: Some(4),
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                ducking: None,
+                tail: None,
+            })
+            .unwrap();
+        ctrl.refresh_snapshot("Loaded Switch and Scatterer.", false);
+
+        let sw_view = ctrl
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == "footstep_sw")
+            .unwrap();
+        assert_eq!(format_sound_bus_display(sw_view), "sfx");
+        assert_eq!(format_sound_stem_display(sw_view), "[Switch: surface]");
+        assert_eq!(format_sound_explorer_subtitle(sw_view), "switch · sfx");
+        assert_eq!(format_sound_m3_summary(sw_view), "Switch (surface, 1 case)");
+
+        let inherit_sw_view = ctrl
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == "inherit_sw")
+            .unwrap();
+        assert_eq!(format_sound_bus_display(inherit_sw_view), "(inherit child)");
+        assert_eq!(format_sound_explorer_subtitle(inherit_sw_view), "switch");
+
+        let sct_view = ctrl
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == "birds_sct")
+            .unwrap();
+        assert_eq!(format_sound_bus_display(sct_view), "(inherit child)");
+        assert_eq!(format_sound_stem_display(sct_view), "[Scatterer: 1]");
+        assert_eq!(format_sound_explorer_subtitle(sct_view), "scatterer");
+        assert_eq!(
+            format_sound_m3_summary(sct_view),
+            "Scatterer (1 source, 200-600ms)"
+        );
+
+        let channels = ctrl.mixer_channels();
+        let sfx_channel = channels.iter().find(|c| c.bus_id == "sfx").unwrap();
+        // kick (leaf) + footstep_sw (routed switch) = 2; inherit_sw and birds_sct not counted.
+        assert_eq!(sfx_channel.sound_count, 2);
+        let master_channel = channels.iter().find(|c| c.bus_id == "master").unwrap();
+        assert_eq!(master_channel.sound_count, 0);
+
+        // save_sound refuses to overwrite Switch/Scatterer before M6.2b.
+        for id in ["footstep_sw", "birds_sct"] {
+            ctrl.select_sound(id);
+            let before = ctrl.core.project().unwrap().sounds[id].clone();
+            ctrl.sound_form.bus_id = "master".to_string();
+            ctrl.save_sound();
+            assert!(ctrl.status_is_error);
+            assert!(ctrl.status_banner.contains("read-only deferred"));
+            assert_eq!(ctrl.core.project().unwrap().sounds[id], before);
+        }
     }
 }

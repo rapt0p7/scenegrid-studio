@@ -14,7 +14,8 @@ use studio_core::operations::{
     EventAction, EventActionInput, ExportConfigUpdate, ExportOutcomeView, ExportPlanPreview,
     HistoryActionOutcome, HistoryStateView, LayeredSoundUpsertInput, LeafSoundUpsertInput,
     OperationError, ProjectMetadataUpdate, ProjectSnapshotView, RenameEntityOutcome,
-    SnapshotBusGainInput, SnapshotBusOverrideInput, WavAssetUpsertInput,
+    ScattererSoundUpsertInput, SnapshotBusGainInput, SnapshotBusOverrideInput,
+    SwitchSoundUpsertInput, WavAssetUpsertInput,
 };
 use studio_core::scenegrid::export::{
     ExportBundle, ValidatedWavAsset, WavAssetPlan, WavPackageExportPlan, WavPackageExportResult,
@@ -207,6 +208,22 @@ impl<'a> McpAdapter<'a> {
         input: LayeredSoundUpsertInput,
     ) -> Result<(), OperationError> {
         self.core.upsert_layered_sound_from_input(input)
+    }
+
+    /// Creates or updates a `Switch` composite sound via `StudioCore`.
+    pub fn upsert_switch_sound_from_input(
+        &mut self,
+        input: SwitchSoundUpsertInput,
+    ) -> Result<(), OperationError> {
+        self.core.upsert_switch_sound_from_input(input)
+    }
+
+    /// Creates or updates a `Scatterer` composite sound via `StudioCore`.
+    pub fn upsert_scatterer_sound_from_input(
+        &mut self,
+        input: ScattererSoundUpsertInput,
+    ) -> Result<(), OperationError> {
+        self.core.upsert_scatterer_sound_from_input(input)
     }
 
     /// Removes an existing sound via `StudioCore`.

@@ -10,9 +10,9 @@ use crate::scenegrid::SceneGridBoundaryInfo;
 pub use crate::scenegrid::model::{
     BiquadFilterType, BusFilterConfig, BusSidechainConfig, ContainerConfig, ContainerMode,
     ContainerSourceItem, DuckingTarget, EventAction, EventActionKind, ExportPackagingMode,
-    LayerConfig, LayeredConfig, SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig,
-    SoundKind, SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting,
-    StopOptions,
+    LayerConfig, LayeredConfig, ScattererConfig, ScattererSyncConfig, SnapshotFilterOverride,
+    SnapshotSendOverride, SoundDuckingConfig, SoundKind, SpatialConfig, SpatialDistanceModel,
+    SpatialPanningModel, SpatialSetting, StopOptions, SwitchConfig,
 };
 use crate::scenegrid::validation::{Diagnostic, EntityType, ValidationReport};
 
@@ -190,6 +190,53 @@ pub struct LayeredSoundUpsertInput {
     pub ducking: Option<SoundDuckingConfig>,
 }
 
+/// Composite `Switch` sound upsert input (`isSwitch: true`, optional `bus_id`, bank-exempt).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SwitchSoundUpsertInput {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus_id: Option<String>,
+    pub switch_group: String,
+    #[serde(default)]
+    pub switches: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_switch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hysteresis: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch_var: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_var: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub random_offset: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ducking: Option<SoundDuckingConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<String>,
+}
+
+/// Composite `Scatterer` sound upsert input (`isScatterer: true`, forbids `bus_id`, bank-exempt).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScattererSoundUpsertInput {
+    pub id: String,
+    pub sources: Vec<ContainerSourceItem>,
+    pub spawn_rate: [f64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scatter_distance: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_polyphony: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch_var: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_var: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub random_offset: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ducking: Option<SoundDuckingConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<String>,
+}
+
 /// Milestone 1 bank upsert input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BankUpsertInput {
@@ -316,6 +363,10 @@ pub struct SoundView {
     pub container: Option<ContainerConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layered: Option<LayeredConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch: Option<SwitchConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scatterer: Option<ScattererConfig>,
 }
 
 /// Read-only view of one bank.

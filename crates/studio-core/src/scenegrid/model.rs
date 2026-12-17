@@ -461,6 +461,44 @@ pub struct LayeredConfig {
     pub layers: Vec<LayerConfig>,
 }
 
+/// Composite switch sound payload (`ISwitchSoundConfig`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SwitchConfig {
+    pub switch_group: String,
+    #[serde(default)]
+    pub switches: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_switch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hysteresis: Option<f64>,
+}
+
+/// Deferred M8 SmartLoop synchronization payload (`IScattererSyncConfig`).
+///
+/// Preserved losslessly in `.studio.json` for future M8 authoring; rejected by M6 preflight
+/// (`DeferredFeatureUnsupported`) and never emitted in M6 exports.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScattererSyncConfig {
+    #[serde(default)]
+    pub quantize: serde_json::Value,
+    #[serde(default, alias = "referenceTrackId")]
+    pub reference_track_id: String,
+}
+
+/// Composite scatterer sound payload (`IScattererSoundConfig`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScattererConfig {
+    #[serde(default)]
+    pub sources: Vec<ContainerSourceItem>,
+    pub spawn_rate: [f64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scatter_distance: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_polyphony: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<ScattererSyncConfig>,
+}
+
 /// Asset manifest loading & RAM-quota priority (separate from `VoiceConfig.priority`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -625,7 +663,7 @@ impl SpatialSetting {
     }
 }
 
-/// Sound definition targeting a leaf WAV stem or composite (`Container` / `Layered`) config.
+/// Sound definition targeting a leaf WAV stem or composite (`Container` / `Layered` / `Switch` / `Scatterer`) config.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SoundConfig {
     #[serde(default)]
@@ -668,6 +706,10 @@ pub struct SoundConfig {
     pub container: Option<ContainerConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layered: Option<LayeredConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch: Option<SwitchConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scatterer: Option<ScattererConfig>,
 }
 
 impl SoundConfig {
@@ -689,6 +731,8 @@ impl SoundConfig {
             has_panner: None,
             container: None,
             layered: None,
+            switch: None,
+            scatterer: None,
         }
     }
 
@@ -710,6 +754,8 @@ impl SoundConfig {
             has_panner: None,
             container: Some(container),
             layered: None,
+            switch: None,
+            scatterer: None,
         }
     }
 
@@ -731,6 +777,54 @@ impl SoundConfig {
             has_panner: None,
             container: None,
             layered: Some(layered),
+            switch: None,
+            scatterer: None,
+        }
+    }
+
+    /// Creates a `Switch` composite sound with optional routing bus override.
+    pub fn switch(bus_id: Option<String>, switch: SwitchConfig) -> Self {
+        Self {
+            kind: SoundKind::Switch,
+            bus_id: bus_id.unwrap_or_default(),
+            asset_stem: String::new(),
+            explicit_stem_mapping: false,
+            manifest_priority: ManifestPriority::Low,
+            is_loop: None,
+            variation: None,
+            voice: None,
+            cli_alias: None,
+            ducking: None,
+            tail: None,
+            spatial: None,
+            has_panner: None,
+            container: None,
+            layered: None,
+            switch: Some(switch),
+            scatterer: None,
+        }
+    }
+
+    /// Creates a `Scatterer` composite sound (which forbids `bus_id` per Section 11.4).
+    pub fn scatterer(scatterer: ScattererConfig) -> Self {
+        Self {
+            kind: SoundKind::Scatterer,
+            bus_id: String::new(),
+            asset_stem: String::new(),
+            explicit_stem_mapping: false,
+            manifest_priority: ManifestPriority::Low,
+            is_loop: None,
+            variation: None,
+            voice: None,
+            cli_alias: None,
+            ducking: None,
+            tail: None,
+            spatial: None,
+            has_panner: None,
+            container: None,
+            layered: None,
+            switch: None,
+            scatterer: Some(scatterer),
         }
     }
 

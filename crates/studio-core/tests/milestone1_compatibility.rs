@@ -303,10 +303,11 @@ fn negative_fixtures_produce_structured_diagnostics() {
         ),
         (
             "invalid-cases/deferred-switch-and-scatterer.studio.json",
-            &[(
-                DiagnosticCode::DeferredFeatureUnsupported,
-                EntityType::Sound,
-            )],
+            &[
+                (DiagnosticCode::MissingCompositeConfig, EntityType::Sound),
+                (DiagnosticCode::ScattererForbiddenBusId, EntityType::Sound),
+                (DiagnosticCode::InvalidSoundOption, EntityType::Sound),
+            ],
         ),
         (
             "invalid-cases/ram-quota-breach.studio.json",

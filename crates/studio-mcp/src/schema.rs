@@ -12,7 +12,7 @@ pub struct McpToolDefinition {
     pub input_schema: Value,
 }
 
-/// Returns the deterministic catalog of all M1–M6.1a MCP tools exposed by `studio-mcp`.
+/// Returns the deterministic catalog of all M1–M6.2a MCP tools exposed by `studio-mcp`.
 pub fn list_tools() -> Vec<McpToolDefinition> {
     vec![
         // Lifecycle & Status (8)
@@ -201,7 +201,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
                 &["bus_id", "target_bus"],
             ),
         ),
-        // Sounds & WAV Assets (M1 + M3.4a + M5.1 + M6.1a) (7)
+        // Sounds & WAV Assets (M1 + M3.4a + M5.1 + M6.1a + M6.2a) (9)
         tool(
             "upsert_leaf_sound",
             "Creates or updates a leaf sound, optional source WAV asset, single-bank membership, and M3.4a ducking/tail/spatial/hasPanner properties.",
@@ -318,24 +318,9 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
                     ),
                     (
                         "sources",
-                        json!({
-                            "type": "array",
-                            "items": {
-                                "oneOf": [
-                                    { "type": "string" },
-                                    {
-                                        "type": "object",
-                                        "properties": {
-                                            "id": { "type": "string" },
-                                            "weight": { "type": "number" }
-                                        },
-                                        "required": ["id", "weight"],
-                                        "additionalProperties": false
-                                    }
-                                ]
-                            },
-                            "description": "Non-empty list of bare SoundId strings or weighted { id, weight } items."
-                        }),
+                        container_sources_schema(
+                            "Non-empty list of bare SoundId strings or weighted { id, weight } items.",
+                        ),
                     ),
                     (
                         "volume_range",
@@ -398,8 +383,113 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
             ),
         ),
         tool(
+            "upsert_switch_sound",
+            "Creates or updates a bank-exempt Switch composite sound (isSwitch: true) with switchGroup, switches map, optional defaultSwitch, hysteresis, busId override, variation, ducking, and tail.",
+            object_schema(
+                [
+                    ("id", string_schema("Canonical SoundId.")),
+                    (
+                        "bus_id",
+                        nullable_string_schema(
+                            "Optional BusId override (when omitted, inherits selected child bus).",
+                        ),
+                    ),
+                    (
+                        "switch_group",
+                        string_schema("Non-empty GameParamId / switch group identifier."),
+                    ),
+                    (
+                        "switches",
+                        json!({
+                            "type": "object",
+                            "additionalProperties": { "type": "string" },
+                            "default": {},
+                            "description": "Map of state key strings to target SoundIds."
+                        }),
+                    ),
+                    (
+                        "default_switch",
+                        nullable_string_schema(
+                            "Optional fallback SoundId when no switch key matches.",
+                        ),
+                    ),
+                    (
+                        "hysteresis",
+                        nullable_number_schema(
+                            "Optional non-negative numeric hysteresis threshold (>= 0).",
+                        ),
+                    ),
+                    (
+                        "pitch_var",
+                        nullable_number_schema("Optional playback pitch randomization range."),
+                    ),
+                    (
+                        "volume_var",
+                        nullable_number_schema("Optional playback volume randomization range."),
+                    ),
+                    (
+                        "random_offset",
+                        nullable_number_schema("Optional random start offset in seconds."),
+                    ),
+                    ("ducking", nullable_sound_ducking_schema()),
+                    ("tail", nullable_string_schema("Optional tail SoundId.")),
+                ],
+                &["id", "switch_group"],
+            ),
+        ),
+        tool(
+            "upsert_scatterer_sound",
+            "Creates or updates a bank-exempt Scatterer composite sound (isScatterer: true, forbids bus_id) with sources, spawn_rate [minMs, maxMs], optional scatter_distance, max_polyphony, variation, ducking, and tail.",
+            object_schema(
+                [
+                    ("id", string_schema("Canonical SoundId.")),
+                    (
+                        "sources",
+                        container_sources_schema(
+                            "Non-empty list of bare SoundId strings or weighted { id, weight } items.",
+                        ),
+                    ),
+                    (
+                        "spawn_rate",
+                        range_tuple_schema(
+                            "Required [minMs, maxMs] spawn interval tuple (min >= 0, max > 0, min <= max).",
+                        ),
+                    ),
+                    (
+                        "scatter_distance",
+                        nullable_range_tuple_schema(
+                            "Optional [min, max] 3D scatter distance tuple (min >= 0, min <= max).",
+                        ),
+                    ),
+                    (
+                        "max_polyphony",
+                        json!({
+                            "type": ["integer", "null"],
+                            "minimum": 1,
+                            "description": "Optional maximum concurrent spawned voices (>= 1)."
+                        }),
+                    ),
+                    (
+                        "pitch_var",
+                        nullable_number_schema("Optional playback pitch randomization range."),
+                    ),
+                    (
+                        "volume_var",
+                        nullable_number_schema("Optional playback volume randomization range."),
+                    ),
+                    (
+                        "random_offset",
+                        nullable_number_schema("Optional random start offset in seconds."),
+                    ),
+                    ("ducking", nullable_sound_ducking_schema()),
+                    ("tail", nullable_string_schema("Optional tail SoundId.")),
+                ],
+                &["id", "sources", "spawn_rate"],
+            ),
+        ),
+        tool(
             "rename_sound",
-            "Atomically renames an existing sound and updates every tail, Container.sources, Layered.layers[].src, bank membership, and event action reference.",
+            "Atomically renames an existing sound and updates every tail, Container.sources, Layered.layers[].src, Switch.switches/defaultSwitch, Scatterer.sources, bank membership, and event action reference.",
             rename_entity_schema("sound", "SoundId"),
         ),
         tool(
@@ -890,6 +980,37 @@ fn nullable_sound_ducking_schema() -> Value {
             { "type": "null" }
         ],
         "description": "Optional sidechain ducking trigger targeting one or more buses."
+    })
+}
+
+fn container_sources_schema(description: &str) -> Value {
+    json!({
+        "type": "array",
+        "items": {
+            "oneOf": [
+                { "type": "string" },
+                {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "string" },
+                        "weight": { "type": "number" }
+                    },
+                    "required": ["id", "weight"],
+                    "additionalProperties": false
+                }
+            ]
+        },
+        "description": description
+    })
+}
+
+fn range_tuple_schema(description: &str) -> Value {
+    json!({
+        "type": "array",
+        "items": { "type": "number" },
+        "minItems": 2,
+        "maxItems": 2,
+        "description": description
     })
 }
 

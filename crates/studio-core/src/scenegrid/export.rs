@@ -311,11 +311,51 @@ struct LayeredSoundDto {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SwitchSoundDto {
+    is_switch: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bus_id: Option<String>,
+    switch_group: String,
+    switches: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_switch: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hysteresis: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    variation: Option<VariationDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ducking: Option<SoundDuckingDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tail: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScattererSoundDto {
+    is_scatterer: bool,
+    sources: Vec<ContainerSourceItem>,
+    spawn_rate: [f64; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scatter_distance: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_polyphony: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    variation: Option<VariationDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ducking: Option<SoundDuckingDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tail: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
 #[serde(untagged)]
 enum SoundMapEntryDto {
     Leaf(LeafSoundDto),
     Container(ContainerSoundDto),
     Layered(LayeredSoundDto),
+    Switch(SwitchSoundDto),
+    Scatterer(ScattererSoundDto),
 }
 
 #[derive(Debug, Serialize)]
@@ -1787,7 +1827,40 @@ fn normalize_project_config(
                         ducking,
                     })
                 }
-                SoundKind::SmartLoop | SoundKind::Switch | SoundKind::Scatterer => return None,
+                SoundKind::Switch => {
+                    let cfg = sound
+                        .switch
+                        .as_ref()
+                        .expect("validated switch sound has switch config");
+                    SoundMapEntryDto::Switch(SwitchSoundDto {
+                        is_switch: true,
+                        bus_id: sound.effective_bus_id().map(ToString::to_string),
+                        switch_group: cfg.switch_group.clone(),
+                        switches: cfg.switches.clone(),
+                        default_switch: cfg.default_switch.clone(),
+                        hysteresis: cfg.hysteresis,
+                        variation,
+                        ducking,
+                        tail: sound.tail.clone(),
+                    })
+                }
+                SoundKind::Scatterer => {
+                    let cfg = sound
+                        .scatterer
+                        .as_ref()
+                        .expect("validated scatterer sound has scatterer config");
+                    SoundMapEntryDto::Scatterer(ScattererSoundDto {
+                        is_scatterer: true,
+                        sources: cfg.sources.clone(),
+                        spawn_rate: cfg.spawn_rate,
+                        scatter_distance: cfg.scatter_distance,
+                        max_polyphony: cfg.max_polyphony,
+                        variation,
+                        ducking,
+                        tail: sound.tail.clone(),
+                    })
+                }
+                SoundKind::SmartLoop => return None,
             };
 
             Some((sound_id.clone(), entry))

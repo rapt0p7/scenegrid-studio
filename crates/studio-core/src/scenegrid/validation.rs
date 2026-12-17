@@ -73,6 +73,17 @@ pub enum DiagnosticCode {
     ContainerUnusedRangeQuirk,
     ContainerUnusedTailQuirk,
     LayeredUnusedVolumeQuirk,
+    EmptySwitchTargets,
+    InvalidSwitchHysteresis,
+    SwitchUnusedTailQuirk,
+    ScattererForbiddenBusId,
+    EmptyScattererSources,
+    InvalidScattererSpawnRate,
+    InvalidScattererDistance,
+    InvalidScattererMaxPolyphony,
+    ScattererCrossBankChildren,
+    ScattererUnusedVariationQuirk,
+    ScattererUnusedDuckingQuirk,
     DuckingTargetSidechainDisabled,
     InvalidDuckingConfig,
     DuckingMultiTargetIntensityQuirk,
@@ -592,7 +603,7 @@ fn validate_sounds(project: &StudioProject, report: &mut ValidationReport) {
         }
 
         match sound.kind {
-            SoundKind::Switch | SoundKind::Scatterer | SoundKind::SmartLoop => {
+            SoundKind::SmartLoop => {
                 report.push_error(
                     DiagnosticCode::DeferredFeatureUnsupported,
                     EntityType::Sound,
@@ -607,6 +618,8 @@ fn validate_sounds(project: &StudioProject, report: &mut ValidationReport) {
             SoundKind::Leaf => validate_leaf_sound(project, sound_id, sound, report),
             SoundKind::Container => validate_container_sound(project, sound_id, sound, report),
             SoundKind::Layered => validate_layered_sound(project, sound_id, sound, report),
+            SoundKind::Switch => validate_switch_sound(project, sound_id, sound, report),
+            SoundKind::Scatterer => validate_scatterer_sound(project, sound_id, sound, report),
         }
     }
 
@@ -635,6 +648,24 @@ fn validate_leaf_sound(
             sound_id,
             format!("sounds.{sound_id}.layered"),
             format!("Leaf sound '{sound_id}' must not define layered configuration."),
+        );
+    }
+    if sound.switch.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.switch"),
+            format!("Leaf sound '{sound_id}' must not define switch configuration."),
+        );
+    }
+    if sound.scatterer.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.scatterer"),
+            format!("Leaf sound '{sound_id}' must not define scatterer configuration."),
         );
     }
 
@@ -728,6 +759,24 @@ fn validate_container_sound(
             sound_id,
             format!("sounds.{sound_id}.layered"),
             format!("Container sound '{sound_id}' must not define layered configuration."),
+        );
+    }
+    if sound.switch.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.switch"),
+            format!("Container sound '{sound_id}' must not define switch configuration."),
+        );
+    }
+    if sound.scatterer.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.scatterer"),
+            format!("Container sound '{sound_id}' must not define scatterer configuration."),
         );
     }
     if !sound.asset_stem.is_empty() {
@@ -957,6 +1006,24 @@ fn validate_layered_sound(
             format!("Layered sound '{sound_id}' must not define container configuration."),
         );
     }
+    if sound.switch.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.switch"),
+            format!("Layered sound '{sound_id}' must not define switch configuration."),
+        );
+    }
+    if sound.scatterer.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.scatterer"),
+            format!("Layered sound '{sound_id}' must not define scatterer configuration."),
+        );
+    }
     if !sound.asset_stem.is_empty() {
         report.push_error(
             DiagnosticCode::InvalidSoundOption,
@@ -1144,6 +1211,458 @@ fn validate_layered_sound(
     }
 }
 
+fn reject_disallowed_composite_leaf_fields(
+    sound_id: &str,
+    kind_label: &str,
+    sound: &SoundConfig,
+    report: &mut ValidationReport,
+) {
+    if !sound.asset_stem.is_empty() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.asset_stem"),
+            format!("{kind_label} sound '{sound_id}' does not own a WAV asset_stem."),
+        );
+    }
+    if sound.is_loop.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.is_loop"),
+            format!("{kind_label} sound '{sound_id}' does not support isLoop."),
+        );
+    }
+    if sound.voice.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.voice"),
+            format!("{kind_label} sound '{sound_id}' does not support voice settings."),
+        );
+    }
+    if sound.cli_alias.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.cli_alias"),
+            format!("{kind_label} sound '{sound_id}' does not support CLI alias metadata."),
+        );
+    }
+    if sound.spatial.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.spatial"),
+            format!("{kind_label} sound '{sound_id}' does not support spatial settings."),
+        );
+    }
+    if sound.has_panner.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.hasPanner"),
+            format!("{kind_label} sound '{sound_id}' does not support hasPanner."),
+        );
+    }
+}
+
+fn validate_composite_source_list(
+    project: &StudioProject,
+    sound_id: &str,
+    kind_label: &str,
+    field_prefix: &str,
+    empty_code: DiagnosticCode,
+    sources: &[ContainerSourceItem],
+    report: &mut ValidationReport,
+) {
+    if sources.is_empty() {
+        report.push_error(
+            empty_code,
+            EntityType::Sound,
+            sound_id,
+            field_prefix,
+            format!("{kind_label} sound '{sound_id}' must define at least one source."),
+        );
+        return;
+    }
+
+    for (idx, item) in sources.iter().enumerate() {
+        let item_path = format!("{field_prefix}[{idx}]");
+        let target_id = item.sound_id();
+        if target_id.trim().is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::Sound,
+                sound_id,
+                &item_path,
+                format!("{kind_label} sound '{sound_id}' source[{idx}] must not be empty."),
+            );
+        } else if !project.sounds.contains_key(target_id) {
+            report.push_error(
+                DiagnosticCode::UnknownSoundReference,
+                EntityType::Sound,
+                sound_id,
+                &item_path,
+                format!(
+                    "{kind_label} sound '{sound_id}' source[{idx}] references unknown sound '{target_id}'."
+                ),
+            );
+        }
+
+        if let ContainerSourceItem::Weighted { weight, .. } = item
+            && (!weight.is_finite() || *weight <= 0.0)
+        {
+            report.push_error(
+                DiagnosticCode::InvalidContainerSourceWeight,
+                EntityType::Sound,
+                sound_id,
+                format!("{item_path}.weight"),
+                format!(
+                    "{kind_label} sound '{sound_id}' source[{idx}] weight must be finite and > 0.0, got {weight}."
+                ),
+            );
+        }
+    }
+}
+
+fn validate_switch_sound(
+    project: &StudioProject,
+    sound_id: &str,
+    sound: &SoundConfig,
+    report: &mut ValidationReport,
+) {
+    if let Some(bus_id) = sound.effective_bus_id()
+        && !project.buses.contains_key(bus_id)
+    {
+        report.push_error(
+            DiagnosticCode::UnknownBusReference,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.bus_id"),
+            format!("Switch sound '{sound_id}' references unknown bus '{bus_id}'."),
+        );
+    }
+
+    if sound.container.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.container"),
+            format!("Switch sound '{sound_id}' must not define container configuration."),
+        );
+    }
+    if sound.layered.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.layered"),
+            format!("Switch sound '{sound_id}' must not define layered configuration."),
+        );
+    }
+    if sound.scatterer.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.scatterer"),
+            format!("Switch sound '{sound_id}' must not define scatterer configuration."),
+        );
+    }
+    reject_disallowed_composite_leaf_fields(sound_id, "Switch", sound, report);
+
+    if let Some(ref variation) = sound.variation {
+        validate_sound_variation(sound_id, variation, report);
+    }
+
+    if let Some(ref ducking) = sound.ducking {
+        validate_sound_ducking(project, sound_id, ducking, report);
+    }
+
+    if let Some(ref tail_id) = sound.tail {
+        validate_sound_tail(project, sound_id, tail_id, report);
+        report.push_warning(
+            DiagnosticCode::SwitchUnusedTailQuirk,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.tail"),
+            format!(
+                "Switch sound '{sound_id}' sets tail '{tail_id}'; SceneGrid Console 7dfbcb35 AudioRouter.getTailSoundId() resolves the played leaf child ID and ignores Switch.tail."
+            ),
+        );
+    }
+
+    let Some(ref switch) = sound.switch else {
+        report.push_error(
+            DiagnosticCode::MissingCompositeConfig,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.switch"),
+            format!("Switch sound '{sound_id}' is missing its switch configuration."),
+        );
+        return;
+    };
+
+    if switch.switch_group.trim().is_empty() {
+        report.push_error(
+            DiagnosticCode::EmptyIdentifier,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.switch.switch_group"),
+            format!("Switch sound '{sound_id}' switch_group must not be empty."),
+        );
+    }
+
+    for (state_key, target_id) in &switch.switches {
+        if state_key.trim().is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::Sound,
+                sound_id,
+                format!("sounds.{sound_id}.switch.switches"),
+                format!("Switch sound '{sound_id}' contains an empty switch key."),
+            );
+        }
+        let target_path = format!("sounds.{sound_id}.switch.switches.{state_key}");
+        if target_id.trim().is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::Sound,
+                sound_id,
+                target_path,
+                format!("Switch sound '{sound_id}' switch '{state_key}' target must not be empty."),
+            );
+        } else if !project.sounds.contains_key(target_id) {
+            report.push_error(
+                DiagnosticCode::UnknownSoundReference,
+                EntityType::Sound,
+                sound_id,
+                target_path,
+                format!(
+                    "Switch sound '{sound_id}' switch '{state_key}' references unknown sound '{target_id}'."
+                ),
+            );
+        }
+    }
+
+    if let Some(ref default_id) = switch.default_switch {
+        let default_path = format!("sounds.{sound_id}.switch.default_switch");
+        if default_id.trim().is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::Sound,
+                sound_id,
+                default_path,
+                format!("Switch sound '{sound_id}' default_switch must not be empty."),
+            );
+        } else if !project.sounds.contains_key(default_id) {
+            report.push_error(
+                DiagnosticCode::UnknownSoundReference,
+                EntityType::Sound,
+                sound_id,
+                default_path,
+                format!(
+                    "Switch sound '{sound_id}' default_switch references unknown sound '{default_id}'."
+                ),
+            );
+        }
+    }
+
+    if switch.switches.is_empty()
+        && switch
+            .default_switch
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+    {
+        report.push_error(
+            DiagnosticCode::EmptySwitchTargets,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.switch.switches"),
+            format!(
+                "Switch sound '{sound_id}' must define at least one switch mapping or a default_switch."
+            ),
+        );
+    }
+
+    if let Some(hysteresis) = switch.hysteresis
+        && (!hysteresis.is_finite() || hysteresis < 0.0)
+    {
+        report.push_error(
+            DiagnosticCode::InvalidSwitchHysteresis,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.switch.hysteresis"),
+            format!(
+                "Switch sound '{sound_id}' hysteresis must be finite and >= 0.0, got {hysteresis}."
+            ),
+        );
+    }
+}
+
+fn validate_scatterer_sound(
+    project: &StudioProject,
+    sound_id: &str,
+    sound: &SoundConfig,
+    report: &mut ValidationReport,
+) {
+    if !sound.bus_id.is_empty() {
+        report.push_error(
+            DiagnosticCode::ScattererForbiddenBusId,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.bus_id"),
+            format!(
+                "Scatterer sound '{sound_id}' does not support bus_id; scatterer voices inherit routing from child sounds."
+            ),
+        );
+    }
+
+    if sound.container.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.container"),
+            format!("Scatterer sound '{sound_id}' must not define container configuration."),
+        );
+    }
+    if sound.layered.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.layered"),
+            format!("Scatterer sound '{sound_id}' must not define layered configuration."),
+        );
+    }
+    if sound.switch.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.switch"),
+            format!("Scatterer sound '{sound_id}' must not define switch configuration."),
+        );
+    }
+    reject_disallowed_composite_leaf_fields(sound_id, "Scatterer", sound, report);
+
+    if let Some(ref variation) = sound.variation {
+        validate_sound_variation(sound_id, variation, report);
+        report.push_warning(
+            DiagnosticCode::ScattererUnusedVariationQuirk,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.variation"),
+            format!(
+                "Scatterer sound '{sound_id}' sets variation, which is unused at runtime in SceneGrid Console 7dfbcb35 AudioRouter.handleScatterer()."
+            ),
+        );
+    }
+
+    if let Some(ref ducking) = sound.ducking {
+        validate_sound_ducking(project, sound_id, ducking, report);
+        report.push_warning(
+            DiagnosticCode::ScattererUnusedDuckingQuirk,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.ducking"),
+            format!(
+                "Scatterer sound '{sound_id}' sets ducking, which is unused at runtime in SceneGrid Console 7dfbcb35 AudioRouter.handleScatterer()."
+            ),
+        );
+    }
+
+    if let Some(ref tail_id) = sound.tail {
+        validate_sound_tail(project, sound_id, tail_id, report);
+    }
+
+    let Some(ref scatterer) = sound.scatterer else {
+        report.push_error(
+            DiagnosticCode::MissingCompositeConfig,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.scatterer"),
+            format!("Scatterer sound '{sound_id}' is missing its scatterer configuration."),
+        );
+        return;
+    };
+
+    validate_composite_source_list(
+        project,
+        sound_id,
+        "Scatterer",
+        &format!("sounds.{sound_id}.scatterer.sources"),
+        DiagnosticCode::EmptyScattererSources,
+        &scatterer.sources,
+        report,
+    );
+
+    let [spawn_min, spawn_max] = scatterer.spawn_rate;
+    if !spawn_min.is_finite()
+        || !spawn_max.is_finite()
+        || spawn_min < 0.0
+        || spawn_max <= 0.0
+        || spawn_min > spawn_max
+    {
+        report.push_error(
+            DiagnosticCode::InvalidScattererSpawnRate,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.scatterer.spawn_rate"),
+            format!(
+                "Scatterer sound '{sound_id}' spawn_rate [{spawn_min}, {spawn_max}] must be finite with min >= 0.0, max > 0.0, and min <= max."
+            ),
+        );
+    }
+
+    if let Some([dist_min, dist_max]) = scatterer.scatter_distance
+        && (!dist_min.is_finite() || !dist_max.is_finite() || dist_min < 0.0 || dist_min > dist_max)
+    {
+        report.push_error(
+            DiagnosticCode::InvalidScattererDistance,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.scatterer.scatter_distance"),
+            format!(
+                "Scatterer sound '{sound_id}' scatter_distance [{dist_min}, {dist_max}] must be finite with min >= 0.0 and min <= max."
+            ),
+        );
+    }
+
+    if let Some(max_polyphony) = scatterer.max_polyphony
+        && max_polyphony == 0
+    {
+        report.push_error(
+            DiagnosticCode::InvalidScattererMaxPolyphony,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.scatterer.max_polyphony"),
+            format!("Scatterer sound '{sound_id}' max_polyphony must be > 0, got 0."),
+        );
+    }
+
+    if scatterer.sync.is_some() {
+        report.push_error(
+            DiagnosticCode::DeferredFeatureUnsupported,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.scatterer.sync"),
+            format!(
+                "Scatterer sound '{sound_id}' sync requires SmartLoop (deferred to Milestone 8)."
+            ),
+        );
+    }
+}
+
 fn validate_sound_variation(
     sound_id: &str,
     variation: &VariationConfig,
@@ -1219,28 +1738,65 @@ fn validate_sound_tail(
 }
 
 fn detect_composite_sound_cycles(project: &StudioProject, report: &mut ValidationReport) {
-    let mut adjacency = BTreeMap::<&str, BTreeMap<&str, usize>>::new();
+    let mut adjacency = BTreeMap::<&str, BTreeMap<&str, String>>::new();
+
     for (sound_id, sound) in &project.sounds {
-        if sound.kind != SoundKind::Container {
-            continue;
-        }
-        let Some(ref container) = sound.container else {
-            continue;
-        };
-        let edges = adjacency.entry(sound_id.as_str()).or_default();
-        for (idx, item) in container.sources.iter().enumerate() {
-            let target = item.sound_id();
+        let mut record_edge = |target: &str, field_path: String| {
             if target == sound_id {
                 report.push_error(
                     DiagnosticCode::CyclicSoundReference,
                     EntityType::Sound,
                     sound_id,
-                    format!("sounds.{sound_id}.container.sources[{idx}]"),
-                    format!("Composite sound '{sound_id}' cannot reference itself in sources."),
+                    field_path,
+                    format!("Composite sound '{sound_id}' cannot reference itself."),
                 );
-            } else if project.sounds.contains_key(target) {
-                edges.entry(target).or_insert(idx);
+            } else if let Some((existing_target, _)) = project.sounds.get_key_value(target) {
+                adjacency
+                    .entry(sound_id.as_str())
+                    .or_default()
+                    .entry(existing_target.as_str())
+                    .or_insert(field_path);
             }
+        };
+
+        match sound.kind {
+            SoundKind::Container => {
+                if let Some(ref container) = sound.container {
+                    for (idx, item) in container.sources.iter().enumerate() {
+                        record_edge(
+                            item.sound_id(),
+                            format!("sounds.{sound_id}.container.sources[{idx}]"),
+                        );
+                    }
+                }
+            }
+            SoundKind::Switch => {
+                if let Some(ref switch) = sound.switch {
+                    for (state_key, target) in &switch.switches {
+                        record_edge(
+                            target.as_str(),
+                            format!("sounds.{sound_id}.switch.switches.{state_key}"),
+                        );
+                    }
+                    if let Some(ref default_id) = switch.default_switch {
+                        record_edge(
+                            default_id.as_str(),
+                            format!("sounds.{sound_id}.switch.default_switch"),
+                        );
+                    }
+                }
+            }
+            SoundKind::Scatterer => {
+                if let Some(ref scatterer) = sound.scatterer {
+                    for (idx, item) in scatterer.sources.iter().enumerate() {
+                        record_edge(
+                            item.sound_id(),
+                            format!("sounds.{sound_id}.scatterer.sources[{idx}]"),
+                        );
+                    }
+                }
+            }
+            SoundKind::Leaf | SoundKind::Layered | SoundKind::SmartLoop => {}
         }
     }
 
@@ -1250,7 +1806,7 @@ fn detect_composite_sound_cycles(project: &StudioProject, report: &mut Validatio
 
     fn dfs<'a>(
         sound_id: &'a str,
-        adjacency: &BTreeMap<&'a str, BTreeMap<&'a str, usize>>,
+        adjacency: &BTreeMap<&'a str, BTreeMap<&'a str, String>>,
         visited: &mut BTreeSet<&'a str>,
         visiting: &mut BTreeSet<&'a str>,
         path: &mut Vec<&'a str>,
@@ -1261,18 +1817,18 @@ fn detect_composite_sound_cycles(project: &StudioProject, report: &mut Validatio
                 let mut cycle: Vec<&str> = path[cycle_start..].to_vec();
                 cycle.push(sound_id);
                 let origin_sound = path.last().copied().unwrap_or(sound_id);
-                let source_idx = adjacency
+                let field_path = adjacency
                     .get(origin_sound)
                     .and_then(|targets| targets.get(sound_id))
-                    .copied()
-                    .unwrap_or(0);
+                    .cloned()
+                    .unwrap_or_else(|| format!("sounds.{origin_sound}"));
                 report.push_error(
                     DiagnosticCode::CyclicSoundReference,
                     EntityType::Sound,
                     origin_sound,
-                    format!("sounds.{origin_sound}.container.sources[{source_idx}]"),
+                    field_path,
                     format!(
-                        "Composite sound cycle detected across container sources: {}.",
+                        "Composite sound cycle detected across composite references: {}.",
                         cycle.join(" -> ")
                     ),
                 );
@@ -1605,28 +2161,62 @@ fn validate_banks(project: &StudioProject, report: &mut ValidationReport) {
         if sound.kind == SoundKind::Container
             && let Some(ref container) = sound.container
         {
-            let mut distinct_banks = BTreeSet::<&str>::new();
-            for item in &container.sources {
-                if let Some(banks) = sound_to_banks.get(item.sound_id()) {
-                    for bank_id in banks {
-                        distinct_banks.insert(*bank_id);
-                    }
-                }
-            }
-            if distinct_banks.len() > 1 {
-                let bank_names: Vec<&str> = distinct_banks.into_iter().collect();
-                report.push_warning(
-                    DiagnosticCode::ContainerCrossBankChildren,
-                    EntityType::Sound,
-                    sound_id,
-                    format!("sounds.{sound_id}.container.sources"),
-                    format!(
-                        "Container '{sound_id}' uses sounds from different banks [{}]; ensure they are loaded together to avoid missing sounds.",
-                        bank_names.join(", ")
-                    ),
-                );
+            check_cross_bank_sources(
+                sound_id,
+                "Container",
+                &format!("sounds.{sound_id}.container.sources"),
+                DiagnosticCode::ContainerCrossBankChildren,
+                &container.sources,
+                &sound_to_banks,
+                report,
+            );
+        }
+
+        if sound.kind == SoundKind::Scatterer
+            && let Some(ref scatterer) = sound.scatterer
+        {
+            check_cross_bank_sources(
+                sound_id,
+                "Scatterer",
+                &format!("sounds.{sound_id}.scatterer.sources"),
+                DiagnosticCode::ScattererCrossBankChildren,
+                &scatterer.sources,
+                &sound_to_banks,
+                report,
+            );
+        }
+    }
+}
+
+fn check_cross_bank_sources(
+    sound_id: &str,
+    kind_label: &str,
+    field_path: &str,
+    code: DiagnosticCode,
+    sources: &[ContainerSourceItem],
+    sound_to_banks: &BTreeMap<&str, Vec<&str>>,
+    report: &mut ValidationReport,
+) {
+    let mut distinct_banks = BTreeSet::<&str>::new();
+    for item in sources {
+        if let Some(banks) = sound_to_banks.get(item.sound_id()) {
+            for bank_id in banks {
+                distinct_banks.insert(*bank_id);
             }
         }
+    }
+    if distinct_banks.len() > 1 {
+        let bank_names: Vec<&str> = distinct_banks.into_iter().collect();
+        report.push_warning(
+            code,
+            EntityType::Sound,
+            sound_id,
+            field_path,
+            format!(
+                "{kind_label} '{sound_id}' uses sounds from different banks [{}]; ensure they are loaded together to avoid missing sounds.",
+                bank_names.join(", ")
+            ),
+        );
     }
 }
 
@@ -1882,7 +2472,7 @@ fn validate_ghost_ducking(project: &StudioProject, report: &mut ValidationReport
     for (sound_id, sound) in &project.sounds {
         if !matches!(
             sound.kind,
-            SoundKind::Leaf | SoundKind::Container | SoundKind::Layered
+            SoundKind::Leaf | SoundKind::Container | SoundKind::Layered | SoundKind::Switch
         ) {
             continue;
         }

@@ -13,8 +13,9 @@ use studio_core::operations::{
     ContainerMode, ContainerSoundUpsertInput, ContainerSourceItem, EventActionInput,
     ExportConfigUpdate, HistoryStateView, LayerConfig, LayeredSoundUpsertInput,
     LeafSoundUpsertInput, OperationError, PackagingModeOption, ProjectMetadataUpdate,
-    RenameEntityOutcome, SnapshotBusGainInput, SnapshotBusOverrideInput, SnapshotFilterOverride,
-    SnapshotSendOverride, SoundDuckingConfig, SpatialSetting, WavAssetUpsertInput,
+    RenameEntityOutcome, ScattererSoundUpsertInput, SnapshotBusGainInput, SnapshotBusOverrideInput,
+    SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig, SpatialSetting,
+    SwitchSoundUpsertInput, WavAssetUpsertInput,
 };
 use studio_core::scenegrid::CompatibilityStatus;
 
@@ -290,6 +291,49 @@ impl McpToolDispatcher {
                         bank_id: args.bank_id,
                         layers: args.layers,
                         ducking: args.ducking,
+                    })?;
+                Ok(json!({
+                    "id": id,
+                    "history": self.core.history_state(),
+                }))
+            }
+            "upsert_switch_sound" => {
+                let args: UpsertSwitchSoundArgs = parse_args(name, arguments)?;
+                let id = args.id.trim().to_string();
+                self.core
+                    .upsert_switch_sound_from_input(SwitchSoundUpsertInput {
+                        id: args.id,
+                        bus_id: args.bus_id,
+                        switch_group: args.switch_group,
+                        switches: args.switches,
+                        default_switch: args.default_switch,
+                        hysteresis: args.hysteresis,
+                        pitch_var: args.pitch_var,
+                        volume_var: args.volume_var,
+                        random_offset: args.random_offset,
+                        ducking: args.ducking,
+                        tail: args.tail,
+                    })?;
+                Ok(json!({
+                    "id": id,
+                    "history": self.core.history_state(),
+                }))
+            }
+            "upsert_scatterer_sound" => {
+                let args: UpsertScattererSoundArgs = parse_args(name, arguments)?;
+                let id = args.id.trim().to_string();
+                self.core
+                    .upsert_scatterer_sound_from_input(ScattererSoundUpsertInput {
+                        id: args.id,
+                        sources: args.sources,
+                        spawn_rate: args.spawn_rate,
+                        scatter_distance: args.scatter_distance,
+                        max_polyphony: args.max_polyphony,
+                        pitch_var: args.pitch_var,
+                        volume_var: args.volume_var,
+                        random_offset: args.random_offset,
+                        ducking: args.ducking,
+                        tail: args.tail,
                     })?;
                 Ok(json!({
                     "id": id,
@@ -858,6 +902,53 @@ struct UpsertLayeredSoundArgs {
     layers: Vec<LayerConfig>,
     #[serde(default)]
     ducking: Option<SoundDuckingConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpsertSwitchSoundArgs {
+    id: String,
+    #[serde(default)]
+    bus_id: Option<String>,
+    switch_group: String,
+    #[serde(default)]
+    switches: BTreeMap<String, String>,
+    #[serde(default)]
+    default_switch: Option<String>,
+    #[serde(default)]
+    hysteresis: Option<f64>,
+    #[serde(default)]
+    pitch_var: Option<f64>,
+    #[serde(default)]
+    volume_var: Option<f64>,
+    #[serde(default)]
+    random_offset: Option<f64>,
+    #[serde(default)]
+    ducking: Option<SoundDuckingConfig>,
+    #[serde(default)]
+    tail: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpsertScattererSoundArgs {
+    id: String,
+    sources: Vec<ContainerSourceItem>,
+    spawn_rate: [f64; 2],
+    #[serde(default)]
+    scatter_distance: Option<[f64; 2]>,
+    #[serde(default)]
+    max_polyphony: Option<u32>,
+    #[serde(default)]
+    pitch_var: Option<f64>,
+    #[serde(default)]
+    volume_var: Option<f64>,
+    #[serde(default)]
+    random_offset: Option<f64>,
+    #[serde(default)]
+    ducking: Option<SoundDuckingConfig>,
+    #[serde(default)]
+    tail: Option<String>,
 }
 
 #[derive(Deserialize)]
