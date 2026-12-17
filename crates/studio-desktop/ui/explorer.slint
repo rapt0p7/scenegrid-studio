@@ -135,6 +135,19 @@ component TreeEntityItem inherits Rectangle {
             overflow: elide;
         }
 
+        if root.item.kind-badge != "" : BadgePill {
+            label: root.item.kind-badge;
+            fg: root.item.kind-badge == "CNT"
+                ? Theme.info
+                : (root.item.kind-badge == "LYR" ? Theme.send-badge : Theme.warning);
+            bg: root.item.kind-badge == "CNT"
+                ? Theme.info-subtle
+                : (root.item.kind-badge == "LYR" ? Theme.send-badge-subtle : Theme.warning-subtle);
+            border: root.item.kind-badge == "CNT"
+                ? Theme.info-border
+                : (root.item.kind-badge == "LYR" ? Theme.send-badge-border : Theme.warning-border);
+        }
+
         if root.item.has-filter : BadgePill {
             label: "FX";
             fg: Theme.fx;

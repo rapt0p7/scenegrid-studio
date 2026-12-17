@@ -232,6 +232,19 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_bus_form_filter_reverb_time(ctrl.bus_form.filter_reverb_time.clone().into());
     state.set_bus_form_filter_reverb_decay(ctrl.bus_form.filter_reverb_decay.clone().into());
 
+    state.set_sound_form_kind_index(ctrl.sound_form.kind_index);
+    state.set_sound_form_deferred_notice(ctrl.selected_deferred_sound_notice().into());
+    if let Some(kind) = ctrl.active_sound_kind() {
+        state.set_sound_form_locked_kind_label(
+            controller::format_sound_locked_kind_label(kind).into(),
+        );
+        state.set_sound_form_locked_kind_badge(
+            controller::format_sound_locked_kind_badge(kind).into(),
+        );
+    } else {
+        state.set_sound_form_locked_kind_label("".into());
+        state.set_sound_form_locked_kind_badge("".into());
+    }
     state.set_sound_form_id(ctrl.sound_form.id.clone().into());
     state.set_sound_rename_input(ctrl.sound_rename_input.clone().into());
     state.set_sound_form_bus_id(ctrl.sound_form.bus_id.clone().into());
@@ -259,6 +272,61 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_sound_form_spatial_rolloff_factor(
         ctrl.sound_form.spatial_rolloff_factor.clone().into(),
     );
+
+    state.set_sound_form_container_mode_index(ctrl.sound_form.container_mode_index);
+    let container_total = ctrl.sound_form.container_sources.len();
+    let container_source_rows: Vec<ContainerSourceRow> = ctrl
+        .sound_form
+        .container_sources
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| ContainerSourceRow {
+            index: idx as i32,
+            label: format!("#{}", idx + 1).into(),
+            summary: controller::format_container_source_summary(item).into(),
+            selected: ctrl.sound_form.container_selected_source_index == Some(idx),
+            can_move_up: idx > 0,
+            can_move_down: idx + 1 < container_total,
+        })
+        .collect();
+    state.set_container_sources(ModelRc::new(VecModel::from(container_source_rows)));
+    state.set_container_selected_source_index(
+        ctrl.sound_form
+            .container_selected_source_index
+            .map_or(-1, |idx| idx as i32),
+    );
+    state.set_container_source_weight_draft(
+        ctrl.sound_form.container_source_weight_draft.clone().into(),
+    );
+    state.set_sound_form_container_volume_min(ctrl.sound_form.container_volume_min.clone().into());
+    state.set_sound_form_container_volume_max(ctrl.sound_form.container_volume_max.clone().into());
+    state.set_sound_form_container_pitch_min(ctrl.sound_form.container_pitch_min.clone().into());
+    state.set_sound_form_container_pitch_max(ctrl.sound_form.container_pitch_max.clone().into());
+
+    let layered_total = ctrl.sound_form.layered_layers.len();
+    let layered_layer_rows: Vec<LayeredLayerRow> = ctrl
+        .sound_form
+        .layered_layers
+        .iter()
+        .enumerate()
+        .map(|(idx, layer)| LayeredLayerRow {
+            index: idx as i32,
+            label: format!("#{}", idx + 1).into(),
+            summary: controller::format_layered_layer_summary(layer).into(),
+            selected: ctrl.sound_form.layered_selected_layer_index == Some(idx),
+            can_move_up: idx > 0,
+            can_move_down: idx + 1 < layered_total,
+        })
+        .collect();
+    state.set_layered_layers(ModelRc::new(VecModel::from(layered_layer_rows)));
+    state.set_layered_selected_layer_index(
+        ctrl.sound_form
+            .layered_selected_layer_index
+            .map_or(-1, |idx| idx as i32),
+    );
+    state.set_layered_delay_draft(ctrl.sound_form.layered_delay_draft.clone().into());
+    state.set_layered_volume_draft(ctrl.sound_form.layered_volume_draft.clone().into());
+    state.set_layered_rate_draft(ctrl.sound_form.layered_rate_draft.clone().into());
 
     state.set_bank_form_id(ctrl.bank_form.id.clone().into());
     state.set_bank_rename_input(ctrl.bank_rename_input.clone().into());
@@ -317,6 +385,16 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_sound_tail_options(string_model(sound_tail_picker.options));
     state.set_sound_tail_index(sound_tail_picker.selected_index);
     state.set_sound_tail_missing(sound_tail_picker.is_missing);
+
+    let container_source_picker = ctrl.container_source_id_picker();
+    state.set_container_source_id_options(string_model(container_source_picker.options));
+    state.set_container_source_id_index(container_source_picker.selected_index);
+    state.set_container_source_id_missing(container_source_picker.is_missing);
+
+    let layered_src_picker = ctrl.layered_layer_src_picker();
+    state.set_layered_src_options(string_model(layered_src_picker.options));
+    state.set_layered_src_index(layered_src_picker.selected_index);
+    state.set_layered_src_missing(layered_src_picker.is_missing);
 
     let snap_bus_picker = ctrl.snapshot_bus_id_picker();
     state.set_snap_bus_id_options(string_model(snap_bus_picker.options));
@@ -429,6 +507,18 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.sound_form.spatial_ref_distance = state.get_sound_form_spatial_ref_distance().into();
     ctrl.sound_form.spatial_max_distance = state.get_sound_form_spatial_max_distance().into();
     ctrl.sound_form.spatial_rolloff_factor = state.get_sound_form_spatial_rolloff_factor().into();
+
+    ctrl.sound_form.container_mode_index = state.get_sound_form_container_mode_index();
+    ctrl.sound_form.container_source_weight_draft =
+        state.get_container_source_weight_draft().into();
+    ctrl.sound_form.container_volume_min = state.get_sound_form_container_volume_min().into();
+    ctrl.sound_form.container_volume_max = state.get_sound_form_container_volume_max().into();
+    ctrl.sound_form.container_pitch_min = state.get_sound_form_container_pitch_min().into();
+    ctrl.sound_form.container_pitch_max = state.get_sound_form_container_pitch_max().into();
+
+    ctrl.sound_form.layered_delay_draft = state.get_layered_delay_draft().into();
+    ctrl.sound_form.layered_volume_draft = state.get_layered_volume_draft().into();
+    ctrl.sound_form.layered_rate_draft = state.get_layered_rate_draft().into();
 
     ctrl.bank_form.id = state.get_bank_form_id().into();
     ctrl.bank_rename_input = state.get_bank_rename_input().into();
@@ -546,6 +636,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         .into_iter()
         .map(|s| SoundRow {
             id: s.id.clone().into(),
+            kind_badge: controller::format_sound_kind_badge(s.kind).into(),
             bus_id: controller::format_sound_bus_display(s).into(),
             stem: controller::format_sound_stem_display(s).into(),
             bank_id: s.bank_id.clone().into(),
@@ -629,6 +720,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         .map(|b| ExplorerEntityRow {
             id: b.id.clone().into(),
             subtitle: b.gain.map_or_default(|g| g.to_string()).into(),
+            kind_badge: "".into(),
             selected: ctrl.active_tab == controller::TAB_BUSES
                 && selected_explorer_id.as_deref() == Some(b.id.as_str()),
             has_filter: b.filter.is_some(),
@@ -645,6 +737,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         .map(|s| ExplorerEntityRow {
             id: s.id.clone().into(),
             subtitle: controller::format_sound_explorer_subtitle(s).into(),
+            kind_badge: controller::format_sound_kind_badge(s.kind).into(),
             selected: ctrl.active_tab == controller::TAB_SOUNDS
                 && selected_explorer_id.as_deref() == Some(s.id.as_str()),
             has_filter: false,
@@ -661,6 +754,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         .map(|b| ExplorerEntityRow {
             id: b.id.clone().into(),
             subtitle: format!("{} snd", b.sounds.len()).into(),
+            kind_badge: "".into(),
             selected: ctrl.active_tab == controller::TAB_BANKS
                 && selected_explorer_id.as_deref() == Some(b.id.as_str()),
             has_filter: false,
@@ -677,6 +771,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         .map(|s| ExplorerEntityRow {
             id: s.id.clone().into(),
             subtitle: format!("{} ovr", s.bus_overrides.len()).into(),
+            kind_badge: "".into(),
             selected: ctrl.active_tab == controller::TAB_SNAPSHOTS
                 && selected_explorer_id.as_deref() == Some(s.id.as_str()),
             has_filter: false,
@@ -693,6 +788,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         .map(|e| ExplorerEntityRow {
             id: e.id.clone().into(),
             subtitle: format!("{} act", e.actions.len()).into(),
+            kind_badge: "".into(),
             selected: ctrl.active_tab == controller::TAB_EVENTS
                 && selected_explorer_id.as_deref() == Some(e.id.as_str()),
             has_filter: false,
@@ -709,6 +805,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         .map(|a| ExplorerEntityRow {
             id: a.stem.clone().into(),
             subtitle: a.pcm_mib_display.clone().into(),
+            kind_badge: "".into(),
             selected: ctrl.active_tab == controller::TAB_ASSETS
                 && selected_explorer_id.as_deref() == Some(a.stem.as_str()),
             has_filter: false,
@@ -1545,6 +1642,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         actions,
         ui,
         ctrl,
+        on_sound_kind_changed,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.set_sound_kind_index(idx);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
         on_rename_sound,
         SharedString,
         |c: &mut DesktopController, new_id: SharedString| {
@@ -1639,6 +1746,134 @@ fn main() -> Result<(), Box<dyn Error>> {
         SharedString,
         |c: &mut DesktopController, id: SharedString| {
             c.remove_sound(id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_container_source_id,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_container_source_id(selection.as_str());
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_commit_container_source,
+        |c: &mut DesktopController| c.commit_container_source()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_container_source,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.select_container_source(idx);
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_cancel_container_source_edit,
+        |c: &mut DesktopController| c.cancel_container_source_edit()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_remove_container_source,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.remove_container_source(idx);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_move_container_source_up,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.move_container_source_up(idx);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_move_container_source_down,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.move_container_source_down(idx);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_layered_layer_src,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_layered_layer_src(selection.as_str());
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_commit_layered_layer,
+        |c: &mut DesktopController| c.commit_layered_layer()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_layered_layer,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.select_layered_layer(idx);
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_cancel_layered_layer_edit,
+        |c: &mut DesktopController| c.cancel_layered_layer_edit()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_remove_layered_layer,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.remove_layered_layer(idx);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_move_layered_layer_up,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.move_layered_layer_up(idx);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_move_layered_layer_down,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.move_layered_layer_down(idx);
         }
     );
 

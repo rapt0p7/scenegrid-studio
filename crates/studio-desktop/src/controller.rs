@@ -18,13 +18,15 @@ use studio_core::StudioCore;
 use studio_core::operations::SnapshotBusGainInput;
 use studio_core::operations::{
     ApplicationStatus, AssetPreviewView, BankUpsertInput, BankView, BiquadFilterType,
-    BusFilterConfig, BusSidechainConfig, BusUpsertInput, BusView, DiagnosticView, DuckingTarget,
+    BusFilterConfig, BusSidechainConfig, BusUpsertInput, BusView, ContainerMode,
+    ContainerSoundUpsertInput, ContainerSourceItem, DiagnosticView, DuckingTarget,
     EventActionInput, EventActionView, EventView, ExportConfigUpdate, HistoryStateView,
-    LeafSoundUpsertInput, OperationError, PackagingModeOption, ProjectMetadataUpdate,
-    ProjectSnapshotView, RenameEntityOutcome, SnapshotBusOverrideInput, SnapshotBusOverrideView,
-    SnapshotFilterOverride, SnapshotSendOverride, SnapshotView, SoundDuckingConfig, SoundKind,
-    SoundView, SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting,
-    WavAssetUpsertInput, diagnostics_to_views,
+    LayerConfig, LayeredSoundUpsertInput, LeafSoundUpsertInput, OperationError,
+    PackagingModeOption, ProjectMetadataUpdate, ProjectSnapshotView, RenameEntityOutcome,
+    SnapshotBusOverrideInput, SnapshotBusOverrideView, SnapshotFilterOverride,
+    SnapshotSendOverride, SnapshotView, SoundDuckingConfig, SoundKind, SoundView, SpatialConfig,
+    SpatialDistanceModel, SpatialPanningModel, SpatialSetting, WavAssetUpsertInput,
+    diagnostics_to_views,
 };
 
 pub const TAB_BUSES: i32 = 0;
@@ -102,6 +104,14 @@ const EVENT_ACTION_CANCEL_PENDING_INDEX: i32 = 10;
 const CANCEL_STOP_ACTIVE_UNSET_INDEX: i32 = 0;
 const CANCEL_STOP_ACTIVE_TRUE_INDEX: i32 = 1;
 const CANCEL_STOP_ACTIVE_FALSE_INDEX: i32 = 2;
+
+pub const SOUND_KIND_LEAF_INDEX: i32 = 0;
+pub const SOUND_KIND_CONTAINER_INDEX: i32 = 1;
+pub const SOUND_KIND_LAYERED_INDEX: i32 = 2;
+
+const CONTAINER_MODE_RANDOM_INDEX: i32 = 0;
+const CONTAINER_MODE_RANDOM_NO_REPEAT_INDEX: i32 = 1;
+const CONTAINER_MODE_SEQUENCE_INDEX: i32 = 2;
 
 pub const PICKER_NONE_LABEL: &str = "(none)";
 pub const PICKER_MISSING_PREFIX: &str = "(missing) ";
@@ -506,6 +516,109 @@ pub fn format_sound_explorer_subtitle(sound: &SoundView) -> String {
     }
 }
 
+/// Compact badge label shown on Explorer and Configured Sounds rows (`""` for Leaf).
+pub const fn format_sound_kind_badge(kind: SoundKind) -> &'static str {
+    match kind {
+        SoundKind::Leaf => "",
+        SoundKind::Container => "CNT",
+        SoundKind::Layered => "LYR",
+        SoundKind::Switch => "SW",
+        SoundKind::Scatterer => "SCT",
+        SoundKind::SmartLoop => "SL",
+    }
+}
+
+/// Badge label shown in the locked Sound Kind display when editing an existing sound.
+pub const fn format_sound_locked_kind_badge(kind: SoundKind) -> &'static str {
+    match kind {
+        SoundKind::Leaf => "LEAF",
+        _ => format_sound_kind_badge(kind),
+    }
+}
+
+/// Human-readable kind label shown next to the locked kind badge when editing an existing sound.
+pub const fn format_sound_locked_kind_label(kind: SoundKind) -> &'static str {
+    match kind {
+        SoundKind::Leaf => "Leaf Sound",
+        SoundKind::Container => "Container",
+        SoundKind::Layered => "Layered",
+        SoundKind::Switch => "Switch (read-only)",
+        SoundKind::Scatterer => "Scatterer (read-only)",
+        SoundKind::SmartLoop => "SmartLoop (read-only)",
+    }
+}
+
+const fn index_from_sound_kind(kind: SoundKind) -> i32 {
+    match kind {
+        SoundKind::Container => SOUND_KIND_CONTAINER_INDEX,
+        SoundKind::Layered => SOUND_KIND_LAYERED_INDEX,
+        SoundKind::Leaf | SoundKind::Switch | SoundKind::Scatterer | SoundKind::SmartLoop => {
+            SOUND_KIND_LEAF_INDEX
+        }
+    }
+}
+
+const fn is_editable_sound_kind(kind: SoundKind) -> bool {
+    matches!(
+        kind,
+        SoundKind::Leaf | SoundKind::Container | SoundKind::Layered
+    )
+}
+
+const fn index_from_container_mode(mode: ContainerMode) -> i32 {
+    match mode {
+        ContainerMode::Random => CONTAINER_MODE_RANDOM_INDEX,
+        ContainerMode::RandomNoRepeat => CONTAINER_MODE_RANDOM_NO_REPEAT_INDEX,
+        ContainerMode::Sequence => CONTAINER_MODE_SEQUENCE_INDEX,
+    }
+}
+
+fn container_mode_from_index(index: i32) -> Result<ContainerMode, String> {
+    match index {
+        CONTAINER_MODE_RANDOM_INDEX => Ok(ContainerMode::Random),
+        CONTAINER_MODE_RANDOM_NO_REPEAT_INDEX => Ok(ContainerMode::RandomNoRepeat),
+        CONTAINER_MODE_SEQUENCE_INDEX => Ok(ContainerMode::Sequence),
+        other => Err(format!("Invalid container mode index {other}.")),
+    }
+}
+
+fn format_decimal_display(value: f64) -> String {
+    if value.is_finite() && (value - value.trunc()).abs() < 1e-9 {
+        format!("{value:.1}")
+    } else {
+        value.to_string()
+    }
+}
+
+fn format_delay_ms_display(delay: f64) -> String {
+    if delay.is_finite() && (delay - delay.trunc()).abs() < 1e-9 {
+        format!("{delay:.0}")
+    } else {
+        delay.to_string()
+    }
+}
+
+/// Formats a single `ContainerSourceItem` for the Container Sources draft list.
+pub fn format_container_source_summary(item: &ContainerSourceItem) -> String {
+    match item {
+        ContainerSourceItem::SoundId(id) => id.clone(),
+        ContainerSourceItem::Weighted { id, weight } => {
+            format!("{id} (w: {})", format_decimal_display(*weight))
+        }
+    }
+}
+
+/// Formats a single `LayerConfig` for the Layered Layers draft list.
+pub fn format_layered_layer_summary(layer: &LayerConfig) -> String {
+    format!(
+        "src: {} | delay: {} ms | vol: {} | rate: {}",
+        layer.src,
+        format_delay_ms_display(layer.delay),
+        format_decimal_display(layer.volume),
+        format_decimal_display(layer.rate)
+    )
+}
+
 /// Formats a concrete `BusFilterConfig` for bus and snapshot summaries.
 pub fn format_filter_config_summary(filter: &BusFilterConfig) -> String {
     match filter {
@@ -655,6 +768,7 @@ fn default_bus_form() -> BusFormState {
 
 #[derive(Debug, Clone, Default)]
 pub struct SoundFormState {
+    pub kind_index: i32,
     pub id: String,
     pub bus_id: String,
     pub source_path: String,
@@ -679,12 +793,30 @@ pub struct SoundFormState {
     pub spatial_ref_distance: String,
     pub spatial_max_distance: String,
     pub spatial_rolloff_factor: String,
+    pub container_mode_index: i32,
+    pub container_sources: Vec<ContainerSourceItem>,
+    pub container_selected_source_index: Option<usize>,
+    pub container_source_id_draft: String,
+    pub container_source_weight_draft: String,
+    pub container_volume_min: String,
+    pub container_volume_max: String,
+    pub container_pitch_min: String,
+    pub container_pitch_max: String,
+    pub layered_layers: Vec<LayerConfig>,
+    pub layered_selected_layer_index: Option<usize>,
+    pub layered_src_draft: String,
+    pub layered_delay_draft: String,
+    pub layered_volume_draft: String,
+    pub layered_rate_draft: String,
 }
 
 fn default_sound_form() -> SoundFormState {
     SoundFormState {
         bus_id: "master".to_string(),
         bank_id: "core".to_string(),
+        layered_delay_draft: "0".to_string(),
+        layered_volume_draft: "1.0".to_string(),
+        layered_rate_draft: "1.0".to_string(),
         ..SoundFormState::default()
     }
 }
@@ -1810,6 +1942,372 @@ impl DesktopController {
         self.sound_rename_input.clear();
     }
 
+    pub fn active_sound_kind(&self) -> Option<SoundKind> {
+        let trimmed = self.sound_form.id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        self.snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == trimmed)
+            .map(|s| s.kind)
+    }
+
+    pub fn selected_deferred_sound_notice(&self) -> String {
+        let Some(kind) = self.active_sound_kind() else {
+            return String::new();
+        };
+        if is_editable_sound_kind(kind) {
+            return String::new();
+        }
+        let milestone = match kind {
+            SoundKind::SmartLoop => "M8 (SmartLoop)",
+            _ => "M6.2b (Switch / Scatterer)",
+        };
+        let id = self.sound_form.id.trim();
+        format!(
+            "Read-only deferred {milestone} sound '{id}' ({kind:?}) — editing arrives in {milestone}; existing sound is preserved unchanged."
+        )
+    }
+
+    fn default_bus_id_for_new_sound(&self) -> String {
+        if self.snapshot.buses.is_empty() || self.snapshot.buses.iter().any(|b| b.id == "master") {
+            "master".to_string()
+        } else {
+            self.snapshot.buses.first().map_or_default(|b| b.id.clone())
+        }
+    }
+
+    fn default_bank_id_for_new_sound(&self) -> String {
+        if self.snapshot.banks.is_empty() || self.snapshot.banks.iter().any(|b| b.id == "core") {
+            "core".to_string()
+        } else {
+            self.snapshot.banks.first().map_or_default(|b| b.id.clone())
+        }
+    }
+
+    pub fn set_sound_kind_index(&mut self, index: i32) {
+        if let Some(existing_kind) = self.active_sound_kind() {
+            self.sound_form.kind_index = index_from_sound_kind(existing_kind);
+            self.set_status_info(
+                "Sound kind is locked for existing sounds; click + New Sound to create a different kind.",
+            );
+            return;
+        }
+        let normalized = if (SOUND_KIND_LEAF_INDEX..=SOUND_KIND_LAYERED_INDEX).contains(&index) {
+            index
+        } else {
+            SOUND_KIND_LEAF_INDEX
+        };
+        let prev = self.sound_form.kind_index;
+        self.sound_form.kind_index = normalized;
+
+        if normalized == SOUND_KIND_CONTAINER_INDEX && prev != SOUND_KIND_CONTAINER_INDEX {
+            if self.sound_form.bus_id.trim() == "master" {
+                self.sound_form.bus_id.clear();
+            }
+        } else if normalized != SOUND_KIND_CONTAINER_INDEX
+            && prev == SOUND_KIND_CONTAINER_INDEX
+            && self.sound_form.bus_id.trim().is_empty()
+        {
+            self.sound_form.bus_id = self.default_bus_id_for_new_sound();
+        }
+
+        if normalized == SOUND_KIND_LAYERED_INDEX {
+            if self.sound_form.bank_id.trim().is_empty() {
+                self.sound_form.bank_id = self.default_bank_id_for_new_sound();
+            }
+            if self.sound_form.layered_delay_draft.trim().is_empty() {
+                self.sound_form.layered_delay_draft = "0".to_string();
+            }
+            if self.sound_form.layered_volume_draft.trim().is_empty() {
+                self.sound_form.layered_volume_draft = "1.0".to_string();
+            }
+            if self.sound_form.layered_rate_draft.trim().is_empty() {
+                self.sound_form.layered_rate_draft = "1.0".to_string();
+            }
+        }
+    }
+
+    fn clear_container_source_draft(&mut self) {
+        self.sound_form.container_selected_source_index = None;
+        self.sound_form.container_source_id_draft.clear();
+        self.sound_form.container_source_weight_draft.clear();
+    }
+
+    fn clear_layered_layer_draft(&mut self) {
+        self.sound_form.layered_selected_layer_index = None;
+        self.sound_form.layered_src_draft.clear();
+        self.sound_form.layered_delay_draft = "0".to_string();
+        self.sound_form.layered_volume_draft = "1.0".to_string();
+        self.sound_form.layered_rate_draft = "1.0".to_string();
+    }
+
+    pub fn commit_container_source(&mut self) {
+        let source_id = self.sound_form.container_source_id_draft.trim().to_string();
+        if source_id.is_empty() {
+            self.set_error_banner("Select a Source Sound before adding a container source.");
+            return;
+        }
+        let weight = match parse_optional_f64(
+            &self.sound_form.container_source_weight_draft,
+            "Container source weight",
+        ) {
+            Ok(Some(w)) if w <= 0.0 => {
+                self.set_error_banner(format!(
+                    "Container source weight must be > 0.0 when specified, got {w}."
+                ));
+                return;
+            }
+            Ok(w) => w,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+
+        let item = match weight {
+            Some(w) => ContainerSourceItem::Weighted {
+                id: source_id,
+                weight: w,
+            },
+            None => ContainerSourceItem::SoundId(source_id),
+        };
+
+        if let Some(idx) = self.sound_form.container_selected_source_index
+            && idx < self.sound_form.container_sources.len()
+        {
+            self.sound_form.container_sources[idx] = item;
+            self.clear_container_source_draft();
+            self.set_status_info(format!("Updated container source #{}.", idx + 1));
+        } else {
+            self.sound_form.container_sources.push(item);
+            let count = self.sound_form.container_sources.len();
+            self.clear_container_source_draft();
+            self.set_status_info(format!("Added container source #{count}."));
+        }
+    }
+
+    pub fn select_container_source(&mut self, index: i32) {
+        let Ok(idx) = usize::try_from(index) else {
+            self.set_error_banner(format!("Invalid container source index {index}."));
+            return;
+        };
+        let Some(item) = self.sound_form.container_sources.get(idx).cloned() else {
+            self.set_error_banner(format!("Container source #{} was not found.", idx + 1));
+            return;
+        };
+        self.sound_form.container_selected_source_index = Some(idx);
+        match item {
+            ContainerSourceItem::SoundId(id) => {
+                self.sound_form.container_source_id_draft = id;
+                self.sound_form.container_source_weight_draft.clear();
+            }
+            ContainerSourceItem::Weighted { id, weight } => {
+                self.sound_form.container_source_id_draft = id;
+                self.sound_form.container_source_weight_draft = format_decimal_display(weight);
+            }
+        }
+        self.set_status_info(format!("Editing container source #{}.", idx + 1));
+    }
+
+    pub fn cancel_container_source_edit(&mut self) {
+        self.clear_container_source_draft();
+        self.set_status_info("Cancelled container source edit.");
+    }
+
+    pub fn remove_container_source(&mut self, index: i32) {
+        let Ok(idx) = usize::try_from(index) else {
+            self.set_error_banner(format!("Invalid container source index {index}."));
+            return;
+        };
+        if idx >= self.sound_form.container_sources.len() {
+            self.set_error_banner(format!("Container source #{} was not found.", idx + 1));
+            return;
+        }
+        self.sound_form.container_sources.remove(idx);
+        match self.sound_form.container_selected_source_index {
+            Some(sel) if sel == idx => self.clear_container_source_draft(),
+            Some(sel) if sel > idx => {
+                self.sound_form.container_selected_source_index = Some(sel - 1);
+            }
+            _ => {}
+        }
+        self.set_status_info(format!("Removed container source #{}.", idx + 1));
+    }
+
+    pub fn move_container_source_up(&mut self, index: i32) {
+        self.move_container_source(index, true);
+    }
+
+    pub fn move_container_source_down(&mut self, index: i32) {
+        self.move_container_source(index, false);
+    }
+
+    fn move_container_source(&mut self, index: i32, move_earlier: bool) {
+        let Ok(idx) = usize::try_from(index) else {
+            self.set_error_banner(format!("Invalid container source index {index}."));
+            return;
+        };
+        let len = self.sound_form.container_sources.len();
+        if idx >= len {
+            self.set_error_banner(format!("Container source #{} was not found.", idx + 1));
+            return;
+        }
+        let new_idx = if move_earlier {
+            if idx == 0 {
+                return;
+            }
+            idx - 1
+        } else {
+            if idx + 1 >= len {
+                return;
+            }
+            idx + 1
+        };
+        self.sound_form.container_sources.swap(idx, new_idx);
+        if let Some(sel) = self.sound_form.container_selected_source_index {
+            if sel == idx {
+                self.sound_form.container_selected_source_index = Some(new_idx);
+            } else if sel == new_idx {
+                self.sound_form.container_selected_source_index = Some(idx);
+            }
+        }
+        self.set_status_info(format!(
+            "Moved container source #{} to #{}.",
+            idx + 1,
+            new_idx + 1
+        ));
+    }
+
+    pub fn commit_layered_layer(&mut self) {
+        let src = self.sound_form.layered_src_draft.trim().to_string();
+        if src.is_empty() {
+            self.set_error_banner("Select a Layer Source before adding a layer.");
+            return;
+        }
+        let delay =
+            match parse_required_f64(&self.sound_form.layered_delay_draft, "Layer delay (ms)") {
+                Ok(v) => v,
+                Err(msg) => {
+                    self.set_error_banner(msg);
+                    return;
+                }
+            };
+        let volume = match parse_required_f64(&self.sound_form.layered_volume_draft, "Layer volume")
+        {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let rate = match parse_required_f64(&self.sound_form.layered_rate_draft, "Layer rate") {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+
+        let layer = LayerConfig::new(src, delay, volume, rate);
+        if let Some(idx) = self.sound_form.layered_selected_layer_index
+            && idx < self.sound_form.layered_layers.len()
+        {
+            self.sound_form.layered_layers[idx] = layer;
+            self.clear_layered_layer_draft();
+            self.set_status_info(format!("Updated layer #{}.", idx + 1));
+        } else {
+            self.sound_form.layered_layers.push(layer);
+            let count = self.sound_form.layered_layers.len();
+            self.clear_layered_layer_draft();
+            self.set_status_info(format!("Added layer #{count}."));
+        }
+    }
+
+    pub fn select_layered_layer(&mut self, index: i32) {
+        let Ok(idx) = usize::try_from(index) else {
+            self.set_error_banner(format!("Invalid layer index {index}."));
+            return;
+        };
+        let Some(layer) = self.sound_form.layered_layers.get(idx).cloned() else {
+            self.set_error_banner(format!("Layer #{} was not found.", idx + 1));
+            return;
+        };
+        self.sound_form.layered_selected_layer_index = Some(idx);
+        self.sound_form.layered_src_draft = layer.src;
+        self.sound_form.layered_delay_draft = format_delay_ms_display(layer.delay);
+        self.sound_form.layered_volume_draft = format_decimal_display(layer.volume);
+        self.sound_form.layered_rate_draft = format_decimal_display(layer.rate);
+        self.set_status_info(format!("Editing layer #{}.", idx + 1));
+    }
+
+    pub fn cancel_layered_layer_edit(&mut self) {
+        self.clear_layered_layer_draft();
+        self.set_status_info("Cancelled layer edit.");
+    }
+
+    pub fn remove_layered_layer(&mut self, index: i32) {
+        let Ok(idx) = usize::try_from(index) else {
+            self.set_error_banner(format!("Invalid layer index {index}."));
+            return;
+        };
+        if idx >= self.sound_form.layered_layers.len() {
+            self.set_error_banner(format!("Layer #{} was not found.", idx + 1));
+            return;
+        }
+        self.sound_form.layered_layers.remove(idx);
+        match self.sound_form.layered_selected_layer_index {
+            Some(sel) if sel == idx => self.clear_layered_layer_draft(),
+            Some(sel) if sel > idx => {
+                self.sound_form.layered_selected_layer_index = Some(sel - 1);
+            }
+            _ => {}
+        }
+        self.set_status_info(format!("Removed layer #{}.", idx + 1));
+    }
+
+    pub fn move_layered_layer_up(&mut self, index: i32) {
+        self.move_layered_layer(index, true);
+    }
+
+    pub fn move_layered_layer_down(&mut self, index: i32) {
+        self.move_layered_layer(index, false);
+    }
+
+    fn move_layered_layer(&mut self, index: i32, move_earlier: bool) {
+        let Ok(idx) = usize::try_from(index) else {
+            self.set_error_banner(format!("Invalid layer index {index}."));
+            return;
+        };
+        let len = self.sound_form.layered_layers.len();
+        if idx >= len {
+            self.set_error_banner(format!("Layer #{} was not found.", idx + 1));
+            return;
+        }
+        let new_idx = if move_earlier {
+            if idx == 0 {
+                return;
+            }
+            idx - 1
+        } else {
+            if idx + 1 >= len {
+                return;
+            }
+            idx + 1
+        };
+        self.sound_form.layered_layers.swap(idx, new_idx);
+        if let Some(sel) = self.sound_form.layered_selected_layer_index {
+            if sel == idx {
+                self.sound_form.layered_selected_layer_index = Some(new_idx);
+            } else if sel == new_idx {
+                self.sound_form.layered_selected_layer_index = Some(idx);
+            }
+        }
+        self.set_status_info(format!("Moved layer #{} to #{}.", idx + 1, new_idx + 1));
+    }
+
     pub fn set_sound_spatial_mode_index(&mut self, index: i32) {
         self.sound_form.spatial_mode_index =
             if (SOUND_SPATIAL_MODE_NONE..=SOUND_SPATIAL_MODE_CUSTOM).contains(&index) {
@@ -1874,16 +2372,35 @@ impl DesktopController {
 
     pub fn save_sound(&mut self) {
         let trimmed_id = self.sound_form.id.trim().to_string();
-        if let Some(existing) = self.snapshot.sounds.iter().find(|s| s.id == trimmed_id)
-            && existing.kind != SoundKind::Leaf
-        {
-            self.set_error_banner(format!(
-                "Sound '{trimmed_id}' is a {:?} composite sound; desktop composite editors arrive in M6.1b. Existing sound was preserved unchanged.",
-                existing.kind
-            ));
-            return;
+        if let Some(existing) = self.snapshot.sounds.iter().find(|s| s.id == trimmed_id) {
+            if !is_editable_sound_kind(existing.kind) {
+                self.set_error_banner(format!(
+                    "Sound '{trimmed_id}' is a read-only deferred {:?} sound; existing sound was preserved unchanged.",
+                    existing.kind
+                ));
+                return;
+            }
+            let expected_kind_index = index_from_sound_kind(existing.kind);
+            if self.sound_form.kind_index != expected_kind_index {
+                self.set_error_banner(format!(
+                    "Sound '{trimmed_id}' already exists as {:?}; sound kind is locked and cannot be overwritten across kinds.",
+                    existing.kind
+                ));
+                return;
+            }
         }
 
+        match self.sound_form.kind_index {
+            SOUND_KIND_LEAF_INDEX => self.save_leaf_sound(&trimmed_id),
+            SOUND_KIND_CONTAINER_INDEX => self.save_container_sound(&trimmed_id),
+            SOUND_KIND_LAYERED_INDEX => self.save_layered_sound(&trimmed_id),
+            other => {
+                self.set_error_banner(format!("Unsupported sound kind index {other}."));
+            }
+        }
+    }
+
+    fn save_leaf_sound(&mut self, trimmed_id: &str) {
         let pitch_var = match parse_optional_f64(&self.sound_form.pitch_var, "Variation pitchVar") {
             Ok(v) => v,
             Err(msg) => {
@@ -1961,8 +2478,121 @@ impl DesktopController {
 
         match self.core.upsert_leaf_sound_from_input(sound) {
             Ok(()) => {
-                self.sound_form.id = trimmed_id;
+                self.sound_form.id = trimmed_id.to_string();
                 self.finish_mutation("Saved leaf sound configuration.");
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    fn save_container_sound(&mut self, trimmed_id: &str) {
+        let mode = match container_mode_from_index(self.sound_form.container_mode_index) {
+            Ok(m) => m,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let volume_range = match parse_optional_range(
+            &self.sound_form.container_volume_min,
+            &self.sound_form.container_volume_max,
+            "Container volume range",
+        ) {
+            Ok(r) => r,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let pitch_range = match parse_optional_range(
+            &self.sound_form.container_pitch_min,
+            &self.sound_form.container_pitch_max,
+            "Container pitch range",
+        ) {
+            Ok(r) => r,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let pitch_var = match parse_optional_f64(&self.sound_form.pitch_var, "Variation pitchVar") {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let volume_var =
+            match parse_optional_f64(&self.sound_form.volume_var, "Variation volumeVar") {
+                Ok(v) => v,
+                Err(msg) => {
+                    self.set_error_banner(msg);
+                    return;
+                }
+            };
+        let random_offset =
+            match parse_optional_f64(&self.sound_form.random_offset, "Variation randomOffset") {
+                Ok(v) => v,
+                Err(msg) => {
+                    self.set_error_banner(msg);
+                    return;
+                }
+            };
+        let ducking = match self.parse_sound_ducking_from_form() {
+            Ok(d) => d,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let tail = optional_trimmed(&self.sound_form.tail);
+
+        let input = ContainerSoundUpsertInput {
+            id: self.sound_form.id.clone(),
+            bus_id: optional_trimmed(&self.sound_form.bus_id),
+            mode,
+            sources: self.sound_form.container_sources.clone(),
+            volume_range,
+            pitch_range,
+            pitch_var,
+            volume_var,
+            random_offset,
+            ducking,
+            tail,
+        };
+
+        match self.core.upsert_container_sound_from_input(input) {
+            Ok(()) => {
+                self.sound_form.id = trimmed_id.to_string();
+                self.finish_mutation("Saved container sound configuration.");
+                self.select_sound(trimmed_id);
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    fn save_layered_sound(&mut self, trimmed_id: &str) {
+        let ducking = match self.parse_sound_ducking_from_form() {
+            Ok(d) => d,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+
+        let input = LayeredSoundUpsertInput {
+            id: self.sound_form.id.clone(),
+            bus_id: self.sound_form.bus_id.clone(),
+            bank_id: optional_trimmed(&self.sound_form.bank_id),
+            layers: self.sound_form.layered_layers.clone(),
+            ducking,
+        };
+
+        match self.core.upsert_layered_sound_from_input(input) {
+            Ok(()) => {
+                self.sound_form.id = trimmed_id.to_string();
+                self.finish_mutation("Saved layered sound configuration.");
+                self.select_sound(trimmed_id);
             }
             Err(err) => self.handle_operation_error(err),
         }
@@ -1971,6 +2601,7 @@ impl DesktopController {
     pub fn select_sound(&mut self, id: &str) {
         if let Some(s) = self.snapshot.sounds.iter().find(|s| s.id == id).cloned() {
             self.sound_rename_input.clear();
+            self.sound_form.kind_index = index_from_sound_kind(s.kind);
             self.sound_form.id = s.id;
             self.sound_form.bus_id = s.bus_id.unwrap_or_default();
             self.sound_form.source_path = s.source_path;
@@ -2014,6 +2645,40 @@ impl DesktopController {
             } else {
                 self.clear_sound_spatial_custom_fields();
             }
+
+            if let Some(container) = s.container {
+                self.sound_form.container_mode_index = index_from_container_mode(container.mode);
+                self.sound_form.container_sources = container.sources;
+                if let Some([min, max]) = container.volume_range {
+                    self.sound_form.container_volume_min = min.to_string();
+                    self.sound_form.container_volume_max = max.to_string();
+                } else {
+                    self.sound_form.container_volume_min.clear();
+                    self.sound_form.container_volume_max.clear();
+                }
+                if let Some([min, max]) = container.pitch_range {
+                    self.sound_form.container_pitch_min = min.to_string();
+                    self.sound_form.container_pitch_max = max.to_string();
+                } else {
+                    self.sound_form.container_pitch_min.clear();
+                    self.sound_form.container_pitch_max.clear();
+                }
+            } else {
+                self.sound_form.container_mode_index = CONTAINER_MODE_RANDOM_INDEX;
+                self.sound_form.container_sources.clear();
+                self.sound_form.container_volume_min.clear();
+                self.sound_form.container_volume_max.clear();
+                self.sound_form.container_pitch_min.clear();
+                self.sound_form.container_pitch_max.clear();
+            }
+            self.clear_container_source_draft();
+
+            if let Some(layered) = s.layered {
+                self.sound_form.layered_layers = layered.layers;
+            } else {
+                self.sound_form.layered_layers.clear();
+            }
+            self.clear_layered_layer_draft();
         }
     }
 
@@ -3555,7 +4220,7 @@ impl DesktopController {
         self.active_tab = TAB_SOUNDS;
         self.explorer_sounds_expanded = true;
         self.reset_sound_form();
-        self.set_status_info("Ready to author a new leaf sound.");
+        self.set_status_info("Ready to author a new sound.");
     }
 
     pub fn start_new_bank(&mut self) {
@@ -4340,6 +5005,18 @@ impl DesktopController {
         ids
     }
 
+    pub fn available_leaf_sound_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .snapshot
+            .sounds
+            .iter()
+            .filter(|s| s.kind == SoundKind::Leaf)
+            .map(|s| s.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
     pub fn available_bank_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self.snapshot.banks.iter().map(|b| b.id.clone()).collect();
         ids.sort();
@@ -4706,7 +5383,8 @@ impl DesktopController {
     }
 
     pub fn sound_bus_id_picker(&self) -> ReferencePickerOptions {
-        build_reference_picker_options(&self.available_bus_ids(), &self.sound_form.bus_id, false)
+        let optional = self.sound_form.kind_index == SOUND_KIND_CONTAINER_INDEX;
+        build_reference_picker_options(&self.available_bus_ids(), &self.sound_form.bus_id, optional)
     }
 
     pub fn pick_sound_bus_id(&mut self, selection: &str) {
@@ -4715,7 +5393,12 @@ impl DesktopController {
     }
 
     pub fn sound_bank_id_picker(&self) -> ReferencePickerOptions {
-        build_reference_picker_options(&self.available_bank_ids(), &self.sound_form.bank_id, true)
+        let optional = self.sound_form.kind_index != SOUND_KIND_LAYERED_INDEX;
+        build_reference_picker_options(
+            &self.available_bank_ids(),
+            &self.sound_form.bank_id,
+            optional,
+        )
     }
 
     pub fn pick_sound_bank_id(&mut self, selection: &str) {
@@ -4730,6 +5413,33 @@ impl DesktopController {
     pub fn pick_sound_tail(&mut self, selection: &str) {
         let sound_ids = self.available_sound_ids();
         self.sound_form.tail = decode_reference_picker_selection(selection, &sound_ids);
+    }
+
+    pub fn container_source_id_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_sound_ids(),
+            &self.sound_form.container_source_id_draft,
+            false,
+        )
+    }
+
+    pub fn pick_container_source_id(&mut self, selection: &str) {
+        let sound_ids = self.available_sound_ids();
+        self.sound_form.container_source_id_draft =
+            decode_reference_picker_selection(selection, &sound_ids);
+    }
+
+    pub fn layered_layer_src_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_leaf_sound_ids(),
+            &self.sound_form.layered_src_draft,
+            false,
+        )
+    }
+
+    pub fn pick_layered_layer_src(&mut self, selection: &str) {
+        let leaf_ids = self.available_leaf_sound_ids();
+        self.sound_form.layered_src_draft = decode_reference_picker_selection(selection, &leaf_ids);
     }
 
     pub fn snapshot_bus_id_picker(&self) -> ReferencePickerOptions {
@@ -5466,9 +6176,36 @@ fn matches_bus_filter(bus: &BusView, needle_lower: &str) -> bool {
         || contains_case_insensitive(sidechain_summary, needle_lower)
 }
 
+fn sound_kind_filter_token(kind: SoundKind) -> &'static str {
+    match kind {
+        SoundKind::Leaf => "leaf",
+        SoundKind::Container => "container",
+        SoundKind::Layered => "layered",
+        SoundKind::Switch => "switch",
+        SoundKind::Scatterer => "scatterer",
+        SoundKind::SmartLoop => "smart_loop",
+    }
+}
+
 fn matches_sound_filter(sound: &SoundView, needle_lower: &str) -> bool {
     let m3_summary = format_sound_m3_summary(sound);
+    let kind_token = sound_kind_filter_token(sound.kind);
+    let kind_badge = format_sound_kind_badge(sound.kind);
+    let matches_container = sound.container.as_ref().is_some_and(|cfg| {
+        contains_case_insensitive(cfg.mode.as_str(), needle_lower)
+            || cfg
+                .sources
+                .iter()
+                .any(|item| contains_case_insensitive(item.sound_id(), needle_lower))
+    });
+    let matches_layered = sound.layered.as_ref().is_some_and(|cfg| {
+        cfg.layers
+            .iter()
+            .any(|layer| contains_case_insensitive(&layer.src, needle_lower))
+    });
     contains_case_insensitive(&sound.id, needle_lower)
+        || contains_case_insensitive(kind_token, needle_lower)
+        || (!kind_badge.is_empty() && contains_case_insensitive(kind_badge, needle_lower))
         || sound
             .bus_id
             .as_deref()
@@ -5479,6 +6216,8 @@ fn matches_sound_filter(sound: &SoundView, needle_lower: &str) -> bool {
             .as_deref()
             .is_some_and(|stem| contains_case_insensitive(stem, needle_lower))
         || contains_case_insensitive(&sound.source_path, needle_lower)
+        || matches_container
+        || matches_layered
         || (!m3_summary.is_empty() && contains_case_insensitive(&m3_summary, needle_lower))
 }
 
@@ -5782,6 +6521,26 @@ fn parse_optional_f64(raw: &str, label: &str) -> Result<Option<f64>, String> {
         return Err(format!("{label} must be finite."));
     }
     Ok(Some(val))
+}
+
+fn parse_optional_range(
+    min_raw: &str,
+    max_raw: &str,
+    label: &str,
+) -> Result<Option<[f64; 2]>, String> {
+    let min_trimmed = min_raw.trim();
+    let max_trimmed = max_raw.trim();
+    if min_trimmed.is_empty() && max_trimmed.is_empty() {
+        return Ok(None);
+    }
+    if min_trimmed.is_empty() || max_trimmed.is_empty() {
+        return Err(format!(
+            "{label} requires both min and max values (or leave both blank)."
+        ));
+    }
+    let min_val = parse_required_f64(min_trimmed, &format!("{label} min"))?;
+    let max_val = parse_required_f64(max_trimmed, &format!("{label} max"))?;
+    Ok(Some([min_val, max_val]))
 }
 
 fn parse_optional_u32(raw: &str, label: &str) -> Result<Option<u32>, String> {
@@ -14374,11 +15133,14 @@ mod tests {
     }
 
     #[test]
-    fn loaded_container_and_layered_sounds_format_count_and_resist_leaf_overwrite() {
+    fn loaded_container_layered_and_deferred_sounds_format_count_and_guard_safely() {
         use studio_core::operations::{
             ContainerMode, ContainerSoundUpsertInput, ContainerSourceItem, LayerConfig,
             LayeredSoundUpsertInput,
         };
+
+        let root = temp_dir("composite-and-deferred-guard");
+        let proj_path = root.join("composite_guard.studio.json");
 
         let mut ctrl = DesktopController::new();
         ctrl.core
@@ -14466,6 +15228,14 @@ mod tests {
             .unwrap();
         ctrl.refresh_snapshot("Loaded composite sounds.", false);
 
+        let leaf_view = ctrl
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == "step_a")
+            .unwrap();
+        assert_eq!(format_sound_kind_badge(leaf_view.kind), "");
+
         let container_view = ctrl
             .snapshot
             .sounds
@@ -14473,6 +15243,7 @@ mod tests {
             .find(|s| s.id == "footsteps")
             .unwrap();
         assert_eq!(container_view.kind, SoundKind::Container);
+        assert_eq!(format_sound_kind_badge(container_view.kind), "CNT");
         assert_eq!(container_view.bus_id, None);
         assert_eq!(format_sound_bus_display(container_view), "(inherit child)");
         assert_eq!(
@@ -14492,6 +15263,7 @@ mod tests {
             .find(|s| s.id == "impact_layer")
             .unwrap();
         assert_eq!(layered_view.kind, SoundKind::Layered);
+        assert_eq!(format_sound_kind_badge(layered_view.kind), "LYR");
         assert_eq!(format_sound_bus_display(layered_view), "sfx");
         assert_eq!(format_sound_stem_display(layered_view), "[Layered: 1]");
         assert_eq!(
@@ -14499,6 +15271,28 @@ mod tests {
             "layered · sfx"
         );
         assert!(format_sound_m3_summary(layered_view).contains("Layered (1 layer)"));
+
+        // Explorer & Sounds filters match by kind, badge, source/layer target ID, and bus.
+        ctrl.set_sound_filter("cnt");
+        assert_eq!(
+            ctrl.filtered_sounds()
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["footsteps", "routed_container"]
+        );
+        ctrl.set_sound_filter("layered");
+        assert_eq!(
+            ctrl.filtered_sounds()
+                .iter()
+                .map(|s| s.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["impact_layer"]
+        );
+        ctrl.set_explorer_filter("step_a");
+        assert_eq!(ctrl.explorer_sounds().len(), 4);
+        ctrl.clear_sound_filter();
+        ctrl.clear_explorer_filter();
 
         // Mixer channel count includes leaf (step_a) + routed_container + impact_layer = 3 on sfx,
         // and excludes bus-less footsteps container.
@@ -14508,17 +15302,840 @@ mod tests {
         assert_eq!(sfx.sound_count, 3);
         assert_eq!(master.sound_count, 0);
 
-        // Selecting and invoking save_sound on a Container or Layered sound must fail safely without mutating.
-        for composite_id in ["footsteps", "impact_layer"] {
-            ctrl.select_sound(composite_id);
-            let before = ctrl.core.project().unwrap().sounds[composite_id].clone();
+        // Selecting Container/Layered populates the real M6.1b editors and saves cleanly, while locking kind.
+        ctrl.select_sound("footsteps");
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_CONTAINER_INDEX);
+        assert_eq!(ctrl.sound_form.container_sources.len(), 1);
+        ctrl.set_sound_kind_index(SOUND_KIND_LEAF_INDEX);
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_CONTAINER_INDEX);
+        ctrl.sound_form.bus_id = "master".to_string();
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error);
+        assert_eq!(
+            ctrl.core.project().unwrap().sounds["footsteps"].bus_id,
+            "master"
+        );
+
+        ctrl.select_sound("impact_layer");
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_LAYERED_INDEX);
+        assert_eq!(ctrl.sound_form.layered_layers.len(), 1);
+        ctrl.set_sound_kind_index(SOUND_KIND_CONTAINER_INDEX);
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_LAYERED_INDEX);
+        ctrl.sound_form.bus_id = "master".to_string();
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error);
+        assert_eq!(
+            ctrl.core.project().unwrap().sounds["impact_layer"].bus_id,
+            "master"
+        );
+
+        // Save project, inject deferred Switch / Scatterer / SmartLoop sounds into `.studio.json`, reopen,
+        // and verify they display clean badges + read-only guard without panicking or mutating.
+        assert!(ctrl.save_project_as_to_path(&proj_path.to_string_lossy()));
+        let raw_json = fs::read_to_string(&proj_path).unwrap();
+        let injected = raw_json.replacen(
+            "\"sounds\": {",
+            "\"sounds\": {\n    \"surface_sw\": { \"kind\": \"switch\", \"bus_id\": \"sfx\" },\n    \"birds_sct\": { \"kind\": \"scatterer\" },\n    \"music_loop\": { \"kind\": \"smart_loop\", \"bus_id\": \"master\" },",
+            1,
+        );
+        assert_ne!(raw_json, injected);
+        fs::write(&proj_path, injected).unwrap();
+
+        assert!(ctrl.request_open_project(Some(proj_path.to_string_lossy().into_owned())));
+        assert!(!ctrl.status_is_error);
+
+        assert_eq!(format_sound_kind_badge(SoundKind::Switch), "SW");
+        assert_eq!(format_sound_kind_badge(SoundKind::Scatterer), "SCT");
+        assert_eq!(format_sound_kind_badge(SoundKind::SmartLoop), "SL");
+
+        for (deferred_id, expected_note) in [
+            ("surface_sw", "M6.2b"),
+            ("birds_sct", "M6.2b"),
+            ("music_loop", "M8"),
+        ] {
+            ctrl.select_sound(deferred_id);
+            let notice = ctrl.selected_deferred_sound_notice();
+            assert!(
+                notice.contains(expected_note),
+                "expected '{expected_note}' notice for {deferred_id}, got '{notice}'"
+            );
+            let before = ctrl.core.project().unwrap().sounds[deferred_id].clone();
             ctrl.sound_form.bus_id = "master".to_string();
             ctrl.sound_form.stem = "corrupt".to_string();
             ctrl.save_sound();
             assert!(ctrl.status_is_error);
-            assert!(ctrl.status_banner.contains("M6.1b"));
-            let after = ctrl.core.project().unwrap().sounds[composite_id].clone();
+            assert!(ctrl.status_banner.contains("read-only deferred"));
+            let after = ctrl.core.project().unwrap().sounds[deferred_id].clone();
             assert_eq!(before, after);
         }
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_container_and_layered_authoring_round_trips_and_exports_three_modes() {
+        let root = temp_dir("composite-roundtrip");
+        let step_a_wav = root.join("wav/step_a.wav");
+        let step_b_wav = root.join("wav/step_b.wav");
+        let step_c_wav = root.join("wav/step_c.wav");
+        let tail_wav = root.join("wav/tail_whoosh.wav");
+        fs::create_dir_all(step_a_wav.parent().unwrap()).unwrap();
+        for wav in [&step_a_wav, &step_b_wav, &step_c_wav, &tail_wav] {
+            fs::write(wav, make_test_wav(1, 48_000, 16, 4800)).unwrap();
+        }
+        let proj_path = root.join("composite_roundtrip.studio.json");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_name_input = "Composite Roundtrip".to_string();
+        ctrl.apply_metadata();
+        assert!(ctrl.save_project_as_to_path(&proj_path.to_string_lossy()));
+
+        // Buses (master + sfx + ducked music sidechain)
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.bus_form = BusFormState {
+            id: "sfx".to_string(),
+            gain: "0.95".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.bus_form = BusFormState {
+            id: "music".to_string(),
+            gain: "0.8".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "1.0".to_string(),
+            sidechain_enabled: true,
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.bank_form = BankFormState {
+            id: "core".to_string(),
+            sounds: String::new(),
+        };
+        ctrl.save_bank();
+        assert!(!ctrl.status_is_error);
+
+        // Create Leaf sounds
+        for (id, wav) in [
+            ("step_a", &step_a_wav),
+            ("step_b", &step_b_wav),
+            ("step_c", &step_c_wav),
+            ("tail_whoosh", &tail_wav),
+        ] {
+            ctrl.start_new_sound();
+            ctrl.sound_form.id = id.to_string();
+            ctrl.sound_form.bus_id = "sfx".to_string();
+            ctrl.sound_form.bank_id = "core".to_string();
+            ctrl.sound_form.source_path = ctrl.preferred_wav_input_for(&wav.to_string_lossy());
+            ctrl.save_sound();
+            assert!(!ctrl.status_is_error, "leaf {id}: {}", ctrl.status_banner);
+        }
+
+        // Create Container via UI draft workflow (mode, weighted + bare sources, reorder, edit, ranges, tail, ducking)
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_CONTAINER_INDEX);
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_CONTAINER_INDEX);
+        assert!(ctrl.sound_form.bus_id.is_empty());
+        assert!(
+            ctrl.sound_bus_id_picker()
+                .options
+                .contains(&PICKER_NONE_LABEL.to_string())
+        );
+
+        ctrl.sound_form.id = "footsteps_rnd".to_string();
+        ctrl.sound_form.container_mode_index = CONTAINER_MODE_RANDOM_INDEX;
+
+        ctrl.pick_container_source_id("step_a");
+        ctrl.commit_container_source();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.pick_container_source_id("step_b");
+        ctrl.sound_form.container_source_weight_draft = "2.5".to_string();
+        ctrl.commit_container_source();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.pick_container_source_id("step_c");
+        ctrl.commit_container_source();
+        assert!(!ctrl.status_is_error);
+
+        // Reorder & edit source #1 -> weighted 1.5, move down then back up, add and remove a temp source
+        ctrl.select_container_source(0);
+        assert_eq!(ctrl.sound_form.container_selected_source_index, Some(0));
+        ctrl.sound_form.container_source_weight_draft = "1.5".to_string();
+        ctrl.commit_container_source();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.move_container_source_down(0);
+        assert_eq!(ctrl.sound_form.container_sources[1].sound_id(), "step_a");
+        ctrl.move_container_source_up(1);
+        assert_eq!(ctrl.sound_form.container_sources[0].sound_id(), "step_a");
+
+        ctrl.pick_container_source_id("tail_whoosh");
+        ctrl.commit_container_source();
+        assert_eq!(ctrl.sound_form.container_sources.len(), 4);
+        ctrl.remove_container_source(3);
+        assert_eq!(ctrl.sound_form.container_sources.len(), 3);
+
+        ctrl.sound_form.container_volume_min = "0.75".to_string();
+        ctrl.sound_form.container_volume_max = "1.0".to_string();
+        ctrl.sound_form.container_pitch_min = "0.9".to_string();
+        ctrl.sound_form.container_pitch_max = "1.1".to_string();
+        ctrl.sound_form.pitch_var = "0.05".to_string();
+        ctrl.sound_form.volume_var = "0.1".to_string();
+        ctrl.sound_form.random_offset = "0.02".to_string();
+        ctrl.pick_sound_tail("tail_whoosh");
+        ctrl.sound_form.ducking_enabled = true;
+        ctrl.append_sound_ducking_bus("music [SC]");
+        ctrl.sound_form.ducking_intensity = "0.5".to_string();
+        ctrl.save_sound();
+        assert!(
+            !ctrl.status_is_error,
+            "container save: {}",
+            ctrl.status_banner
+        );
+
+        // Edit saved Container to set optional bus and mode = random_no_repeat
+        ctrl.select_sound("footsteps_rnd");
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_CONTAINER_INDEX);
+        assert_eq!(ctrl.sound_form.container_sources.len(), 3);
+        ctrl.pick_sound_bus_id("sfx");
+        ctrl.sound_form.container_mode_index = CONTAINER_MODE_RANDOM_NO_REPEAT_INDEX;
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error);
+
+        // Create Layered sound via UI draft workflow (required bus + bank, multi-layer, reorder, edit, ducking)
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_LAYERED_INDEX);
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_LAYERED_INDEX);
+        assert!(
+            !ctrl
+                .sound_bank_id_picker()
+                .options
+                .contains(&PICKER_NONE_LABEL.to_string())
+        );
+
+        // Layered layer src picker must only list Leaf sounds (exclude footsteps_rnd container).
+        let layer_opts = ctrl.layered_layer_src_picker().options;
+        assert!(layer_opts.contains(&"step_a".to_string()));
+        assert!(!layer_opts.contains(&"footsteps_rnd".to_string()));
+
+        // Container source picker lists all sounds (including footsteps_rnd for nested composites).
+        let container_opts = ctrl.container_source_id_picker().options;
+        assert!(container_opts.contains(&"footsteps_rnd".to_string()));
+
+        ctrl.sound_form.id = "impact_layered".to_string();
+        ctrl.pick_sound_bus_id("sfx");
+        ctrl.pick_sound_bank_id("core");
+
+        ctrl.pick_layered_layer_src("step_a");
+        ctrl.sound_form.layered_delay_draft = "0".to_string();
+        ctrl.sound_form.layered_volume_draft = "1.0".to_string();
+        ctrl.sound_form.layered_rate_draft = "1.0".to_string();
+        ctrl.commit_layered_layer();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.pick_layered_layer_src("step_b");
+        ctrl.sound_form.layered_delay_draft = "35".to_string();
+        ctrl.sound_form.layered_volume_draft = "0.85".to_string();
+        ctrl.sound_form.layered_rate_draft = "0.95".to_string();
+        ctrl.commit_layered_layer();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.select_layered_layer(1);
+        ctrl.sound_form.layered_volume_draft = "1.0".to_string();
+        ctrl.commit_layered_layer();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.move_layered_layer_up(1);
+        assert_eq!(ctrl.sound_form.layered_layers[0].src, "step_b");
+        ctrl.move_layered_layer_down(0);
+        assert_eq!(ctrl.sound_form.layered_layers[0].src, "step_a");
+
+        ctrl.sound_form.ducking_enabled = true;
+        ctrl.append_sound_ducking_bus("music [SC]");
+        ctrl.sound_form.ducking_intensity = "0.6".to_string();
+        ctrl.save_sound();
+        assert!(
+            !ctrl.status_is_error,
+            "layered save: {}",
+            ctrl.status_banner
+        );
+
+        // Both Container and Layered appear immediately in Event Target Sound picker.
+        ctrl.start_new_event();
+        let evt_targets = ctrl.event_target_picker().options;
+        assert!(evt_targets.contains(&"footsteps_rnd".to_string()));
+        assert!(evt_targets.contains(&"impact_layered".to_string()));
+
+        ctrl.event_form.id = "play_footsteps".to_string();
+        ctrl.pick_event_target("footsteps_rnd");
+        ctrl.save_event_action();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.start_new_event();
+        ctrl.event_form.id = "play_impact".to_string();
+        ctrl.pick_event_target("impact_layered");
+        ctrl.save_event_action();
+        assert!(!ctrl.status_is_error);
+
+        // Save .studio.json, reopen from disk, and verify all Container + Layered fields survived round-trip.
+        ctrl.save_project();
+        assert!(!ctrl.status_is_error);
+        ctrl.new_project();
+        assert!(ctrl.request_open_project(Some(proj_path.to_string_lossy().into_owned())));
+        assert!(!ctrl.status_is_error);
+
+        ctrl.select_sound("footsteps_rnd");
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_CONTAINER_INDEX);
+        assert_eq!(ctrl.sound_form.bus_id, "sfx");
+        assert_eq!(
+            ctrl.sound_form.container_mode_index,
+            CONTAINER_MODE_RANDOM_NO_REPEAT_INDEX
+        );
+        assert_eq!(ctrl.sound_form.container_sources.len(), 3);
+        assert_eq!(ctrl.sound_form.container_volume_min, "0.75");
+        assert_eq!(ctrl.sound_form.container_volume_max, "1");
+        assert_eq!(ctrl.sound_form.container_pitch_min, "0.9");
+        assert_eq!(ctrl.sound_form.container_pitch_max, "1.1");
+        assert_eq!(ctrl.sound_form.tail, "tail_whoosh");
+        assert!(ctrl.sound_form.ducking_enabled);
+        assert_eq!(ctrl.sound_form.ducking_targets, "music");
+
+        ctrl.select_sound("impact_layered");
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_LAYERED_INDEX);
+        assert_eq!(ctrl.sound_form.bus_id, "sfx");
+        assert_eq!(ctrl.sound_form.bank_id, "core");
+        assert_eq!(ctrl.sound_form.layered_layers.len(), 2);
+        assert_eq!(ctrl.sound_form.layered_layers[1].delay, 35.0);
+        assert_eq!(ctrl.sound_form.layered_layers[1].rate, 0.95);
+        assert!(ctrl.sound_form.ducking_enabled);
+
+        // Export across all 3 packaging modes cleanly.
+        for (idx, mode_tag, expected_file) in [
+            (0, "combined", "scenegrid.config.json"),
+            (1, "split", "sound-map.json"),
+            (2, "ts", "index.ts"),
+        ] {
+            let out_dir = root.join(format!("export_{mode_tag}"));
+            ctrl.packaging_mode_index = idx;
+            ctrl.export_output_dir_input = out_dir.to_string_lossy().into_owned();
+            ctrl.export_package();
+            assert!(
+                !ctrl.status_is_error,
+                "export {mode_tag} failed: {} (diagnostics: {:?})",
+                ctrl.status_banner, ctrl.diagnostics
+            );
+            assert!(out_dir.join(expected_file).is_file());
+        }
+
+        // Split/Combined JSON must not place Container or Layered into manifest.
+        let split_manifest =
+            fs::read_to_string(root.join("export_split/sound-manifest.json")).unwrap();
+        assert!(!split_manifest.contains("\"footsteps_rnd\""));
+        assert!(!split_manifest.contains("\"impact_layered\""));
+        assert!(split_manifest.contains("\"step_a\""));
+
+        let split_sound_map = fs::read_to_string(root.join("export_split/sound-map.json")).unwrap();
+        assert!(split_sound_map.contains("\"footsteps_rnd\""));
+        assert!(split_sound_map.contains("\"isContainer\": true"));
+        assert!(split_sound_map.contains("\"impact_layered\""));
+        assert!(split_sound_map.contains("\"isLayered\": true"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_composite_safe_rename_updates_all_refs_and_undoes_atomically() {
+        use studio_core::operations::{
+            ContainerMode, ContainerSoundUpsertInput, ContainerSourceItem, LayerConfig,
+            LayeredSoundUpsertInput,
+        };
+
+        let mut ctrl = DesktopController::new();
+        for id in ["step_a", "step_b"] {
+            ctrl.core
+                .upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+                    id: id.to_string(),
+                    bus_id: "master".to_string(),
+                    asset_stem: None,
+                    source_path: None,
+                    bank_id: Some("core".to_string()),
+                    manifest_priority_high: false,
+                    is_loop: false,
+                    pitch_var: None,
+                    volume_var: None,
+                    random_offset: None,
+                    voice_priority: None,
+                    voice_virtualization: None,
+                    chunk_is_looping: false,
+                    ducking: None,
+                    tail: None,
+                    spatial: None,
+                    has_panner: None,
+                })
+                .unwrap();
+        }
+        ctrl.core
+            .upsert_container_sound_from_input(ContainerSoundUpsertInput {
+                id: "footsteps".to_string(),
+                bus_id: None,
+                mode: ContainerMode::Random,
+                sources: vec![
+                    ContainerSourceItem::SoundId("step_a".to_string()),
+                    ContainerSourceItem::Weighted {
+                        id: "step_b".to_string(),
+                        weight: 2.0,
+                    },
+                ],
+                volume_range: None,
+                pitch_range: None,
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                ducking: None,
+                tail: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_layered_sound_from_input(LayeredSoundUpsertInput {
+                id: "impact".to_string(),
+                bus_id: "master".to_string(),
+                bank_id: Some("core".to_string()),
+                layers: vec![LayerConfig::new("step_a", 0.0, 1.0, 1.0)],
+                ducking: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_event_action(EventActionInput {
+                event_id: "evt_step".to_string(),
+                action_type: "play".to_string(),
+                target: "footsteps".to_string(),
+                ..EventActionInput::default()
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_event_action(EventActionInput {
+                event_id: "evt_impact".to_string(),
+                action_type: "play".to_string(),
+                target: "impact".to_string(),
+                ..EventActionInput::default()
+            })
+            .unwrap();
+        ctrl.refresh_snapshot("Seeded composite refs.", false);
+
+        // 1. Rename referenced Leaf sound -> updates Container sources, Layered layers, and Bank.
+        ctrl.select_sound("step_a");
+        ctrl.rename_selected_sound("step_alpha");
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.sound_form.id, "step_alpha");
+        assert!(
+            ctrl.layered_layer_src_picker()
+                .options
+                .contains(&"step_alpha".to_string())
+        );
+
+        ctrl.select_sound("footsteps");
+        assert_eq!(
+            ctrl.sound_form.container_sources[0].sound_id(),
+            "step_alpha"
+        );
+        ctrl.select_sound("impact");
+        assert_eq!(ctrl.sound_form.layered_layers[0].src, "step_alpha");
+
+        // Single undo restores all references back to step_a.
+        ctrl.undo();
+        assert!(!ctrl.status_is_error);
+        ctrl.select_sound("footsteps");
+        assert_eq!(ctrl.sound_form.container_sources[0].sound_id(), "step_a");
+        ctrl.select_sound("impact");
+        assert_eq!(ctrl.sound_form.layered_layers[0].src, "step_a");
+
+        // 2. Rename Container sound -> updates event target and follows selection, rolls back in 1 undo.
+        ctrl.select_sound("footsteps");
+        ctrl.rename_selected_sound("footsteps_v2");
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.sound_form.id, "footsteps_v2");
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_CONTAINER_INDEX);
+        assert!(
+            ctrl.container_source_id_picker()
+                .options
+                .contains(&"footsteps_v2".to_string())
+        );
+        assert_eq!(
+            ctrl.snapshot
+                .events
+                .iter()
+                .find(|e| e.id == "evt_step")
+                .unwrap()
+                .actions[0]
+                .target,
+            "footsteps_v2"
+        );
+        ctrl.undo();
+        assert_eq!(ctrl.sound_form.id, "footsteps");
+        assert_eq!(
+            ctrl.snapshot
+                .events
+                .iter()
+                .find(|e| e.id == "evt_step")
+                .unwrap()
+                .actions[0]
+                .target,
+            "footsteps"
+        );
+
+        // 3. Rename Layered sound -> updates bank membership and event target, rolls back in 1 undo.
+        ctrl.select_sound("impact");
+        ctrl.rename_selected_sound("impact_v2");
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.sound_form.id, "impact_v2");
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_LAYERED_INDEX);
+        assert!(
+            ctrl.snapshot
+                .banks
+                .iter()
+                .find(|b| b.id == "core")
+                .unwrap()
+                .sounds
+                .contains(&"impact_v2".to_string())
+        );
+        assert_eq!(
+            ctrl.snapshot
+                .events
+                .iter()
+                .find(|e| e.id == "evt_impact")
+                .unwrap()
+                .actions[0]
+                .target,
+            "impact_v2"
+        );
+        ctrl.undo();
+        assert_eq!(ctrl.sound_form.id, "impact");
+        assert!(
+            ctrl.snapshot
+                .banks
+                .iter()
+                .find(|b| b.id == "core")
+                .unwrap()
+                .sounds
+                .contains(&"impact".to_string())
+        );
+    }
+
+    #[test]
+    fn desktop_controller_rejects_malformed_composite_numeric_inputs_without_mutating() {
+        let mut ctrl = DesktopController::new();
+        ctrl.core
+            .upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+                id: "leaf_one".to_string(),
+                bus_id: "master".to_string(),
+                asset_stem: None,
+                source_path: None,
+                bank_id: Some("core".to_string()),
+                manifest_priority_high: false,
+                is_loop: false,
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                voice_priority: None,
+                voice_virtualization: None,
+                chunk_is_looping: false,
+                ducking: None,
+                tail: None,
+                spatial: None,
+                has_panner: None,
+            })
+            .unwrap();
+        ctrl.refresh_snapshot("Seeded leaf.", false);
+        let rev_before = ctrl.history_state().current_revision;
+        let sounds_before = ctrl.snapshot.sounds.clone();
+
+        // Malformed source weight strings & non-positive weights
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_CONTAINER_INDEX);
+        ctrl.sound_form.id = "bad_container".to_string();
+        for bad_weight in ["abc", "NaN", "0", "-1.5"] {
+            ctrl.pick_container_source_id("leaf_one");
+            ctrl.sound_form.container_source_weight_draft = bad_weight.to_string();
+            ctrl.commit_container_source();
+            assert!(ctrl.status_is_error, "expected weight '{bad_weight}' error");
+            assert!(ctrl.sound_form.container_sources.is_empty());
+        }
+
+        // Valid source added, now test malformed volume/pitch ranges and ducking intensity on save_sound
+        ctrl.sound_form.container_source_weight_draft.clear();
+        ctrl.commit_container_source();
+        assert_eq!(ctrl.sound_form.container_sources.len(), 1);
+
+        // Half-filled volume range
+        ctrl.sound_form.container_volume_min = "0.5".to_string();
+        ctrl.sound_form.container_volume_max.clear();
+        ctrl.save_sound();
+        assert!(ctrl.status_is_error);
+        assert_eq!(ctrl.history_state().current_revision, rev_before);
+
+        // Malformed pitch range
+        ctrl.sound_form.container_volume_min.clear();
+        ctrl.sound_form.container_pitch_min = "bad".to_string();
+        ctrl.sound_form.container_pitch_max = "1.2".to_string();
+        ctrl.save_sound();
+        assert!(ctrl.status_is_error);
+        assert_eq!(ctrl.history_state().current_revision, rev_before);
+
+        // Malformed ducking intensity
+        ctrl.sound_form.container_pitch_min.clear();
+        ctrl.sound_form.container_pitch_max.clear();
+        ctrl.sound_form.ducking_enabled = true;
+        ctrl.sound_form.ducking_intensity = "not_a_float".to_string();
+        ctrl.save_sound();
+        assert!(ctrl.status_is_error);
+        assert_eq!(ctrl.history_state().current_revision, rev_before);
+
+        // Malformed Layered delay / volume / rate inputs
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_LAYERED_INDEX);
+        ctrl.sound_form.id = "bad_layered".to_string();
+        ctrl.pick_layered_layer_src("leaf_one");
+
+        ctrl.sound_form.layered_delay_draft = "nope".to_string();
+        ctrl.commit_layered_layer();
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.sound_form.layered_layers.is_empty());
+
+        ctrl.sound_form.layered_delay_draft = "0".to_string();
+        ctrl.sound_form.layered_volume_draft = "inf".to_string();
+        ctrl.commit_layered_layer();
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.sound_form.layered_layers.is_empty());
+
+        ctrl.sound_form.layered_volume_draft = "1.0".to_string();
+        ctrl.sound_form.layered_rate_draft = "fast".to_string();
+        ctrl.commit_layered_layer();
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.sound_form.layered_layers.is_empty());
+
+        ctrl.sound_form.layered_rate_draft = "1.0".to_string();
+        ctrl.sound_form.ducking_enabled = true;
+        ctrl.sound_form.ducking_intensity = "bad_duck".to_string();
+        ctrl.save_sound();
+        assert!(ctrl.status_is_error);
+        assert_eq!(ctrl.history_state().current_revision, rev_before);
+        assert_eq!(ctrl.snapshot.sounds, sounds_before);
+    }
+
+    #[test]
+    fn desktop_controller_composite_diagnostics_and_navigate_to_diagnostic_open_exact_editors() {
+        let mut ctrl = DesktopController::new();
+        ctrl.core
+            .upsert_bus_from_input(BusUpsertInput {
+                id: "master".to_string(),
+                gain: 1.0,
+                send_target: None,
+                send_gain: None,
+                filter: None,
+                sidechain: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_bus_from_input(BusUpsertInput {
+                id: "music".to_string(),
+                gain: 1.0,
+                send_target: Some("master".to_string()),
+                send_gain: Some(1.0),
+                filter: None,
+                sidechain: Some(BusSidechainConfig { enabled: true }),
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_bus_from_input(BusUpsertInput {
+                id: "silent_sfx".to_string(),
+                gain: 1.0,
+                send_target: Some("master".to_string()),
+                send_gain: Some(1.0),
+                filter: None,
+                sidechain: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_snapshot_bus_override(SnapshotBusOverrideInput {
+                snapshot_id: "muted_snap".to_string(),
+                bus_id: "silent_sfx".to_string(),
+                gain: 0.0,
+                filter: SnapshotFilterOverride::Inherit,
+                sends: BTreeMap::new(),
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_bank_from_input(BankUpsertInput {
+                id: "bank_b".to_string(),
+                sounds: vec![],
+            })
+            .unwrap();
+        for (id, bank) in [("leaf_a", "core"), ("leaf_b", "bank_b")] {
+            ctrl.core
+                .upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+                    id: id.to_string(),
+                    bus_id: "master".to_string(),
+                    asset_stem: None,
+                    source_path: None,
+                    bank_id: Some(bank.to_string()),
+                    manifest_priority_high: false,
+                    is_loop: false,
+                    pitch_var: None,
+                    volume_var: None,
+                    random_offset: None,
+                    voice_priority: None,
+                    voice_virtualization: None,
+                    chunk_is_looping: false,
+                    ducking: None,
+                    tail: None,
+                    spatial: None,
+                    has_panner: None,
+                })
+                .unwrap();
+        }
+        ctrl.refresh_snapshot("Seeded.", false);
+
+        // 1. Empty Container + Empty Layered -> live error diagnostics
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_CONTAINER_INDEX);
+        ctrl.sound_form.id = "empty_cnt".to_string();
+        ctrl.save_sound();
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.entity_id == "empty_cnt" && d.code == "empty_container_sources")
+        );
+
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_LAYERED_INDEX);
+        ctrl.sound_form.id = "empty_lyr".to_string();
+        ctrl.sound_form.bus_id = "master".to_string();
+        ctrl.sound_form.bank_id.clear();
+        ctrl.save_sound();
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.entity_id == "empty_lyr" && d.code == "empty_layered_layers")
+        );
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.entity_id == "empty_lyr" && d.code == "sound_missing_from_banks")
+        );
+
+        // 2. Container cycle error + Quirks (random_no_repeat with 2 sources, cross-bank children, ghost ducking)
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_CONTAINER_INDEX);
+        ctrl.sound_form.id = "cycle_cnt".to_string();
+        ctrl.pick_container_source_id("cycle_cnt");
+        ctrl.commit_container_source();
+        ctrl.save_sound();
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.entity_id == "cycle_cnt" && d.code == "cyclic_sound_reference")
+        );
+
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_CONTAINER_INDEX);
+        ctrl.sound_form.id = "quirky_cnt".to_string();
+        ctrl.pick_sound_bus_id("silent_sfx");
+        ctrl.sound_form.container_mode_index = CONTAINER_MODE_RANDOM_NO_REPEAT_INDEX;
+        ctrl.pick_container_source_id("leaf_a");
+        ctrl.commit_container_source();
+        ctrl.pick_container_source_id("leaf_b");
+        ctrl.commit_container_source();
+        ctrl.sound_form.ducking_enabled = true;
+        ctrl.append_sound_ducking_bus("music [SC]");
+        ctrl.save_sound();
+        assert!(ctrl.diagnostics.iter().any(|d| d.entity_id == "quirky_cnt"
+            && d.code == "container_random_no_repeat_two_sources_quirk"));
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.entity_id == "quirky_cnt" && d.code == "container_cross_bank_children")
+        );
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.entity_id == "quirky_cnt" && d.code == "ghost_ducking_risk")
+        );
+
+        // 3. Layered unused volume quirk + missing/non-leaf layer ref preservation
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_LAYERED_INDEX);
+        ctrl.sound_form.id = "quirky_lyr".to_string();
+        ctrl.pick_sound_bus_id("master");
+        ctrl.pick_sound_bank_id("core");
+        ctrl.pick_layered_layer_src("leaf_a");
+        ctrl.sound_form.layered_volume_draft = "0.6".to_string();
+        ctrl.commit_layered_layer();
+        ctrl.save_sound();
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.entity_id == "quirky_lyr" && d.code == "layered_unused_volume_quirk")
+        );
+
+        // Loading a Layered sound whose layer.src is a non-leaf sound preserves "(missing) <id>" in picker.
+        ctrl.core
+            .upsert_layered_sound_from_input(LayeredSoundUpsertInput {
+                id: "broken_lyr".to_string(),
+                bus_id: "master".to_string(),
+                bank_id: Some("core".to_string()),
+                layers: vec![LayerConfig::new("quirky_cnt", 0.0, 1.0, 1.0)],
+                ducking: None,
+            })
+            .unwrap();
+        ctrl.refresh_snapshot("Added broken layered.", false);
+        ctrl.select_sound("broken_lyr");
+        ctrl.select_layered_layer(0);
+        let picker = ctrl.layered_layer_src_picker();
+        assert!(picker.is_missing);
+        assert_eq!(picker.options[0], "(missing) quirky_cnt");
+
+        // 4. navigate_to_diagnostic opens exact Container & Layered editors and clears hiding filters.
+        let cnt_diag_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| d.entity_id == "quirky_cnt")
+            .unwrap();
+        ctrl.select_tab(TAB_BUSES);
+        ctrl.set_sound_filter("definitely_no_match");
+        ctrl.set_explorer_filter("definitely_no_match");
+        ctrl.navigate_to_diagnostic(cnt_diag_idx);
+        assert_eq!(ctrl.active_tab, TAB_SOUNDS);
+        assert_eq!(ctrl.sound_form.id, "quirky_cnt");
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_CONTAINER_INDEX);
+        assert!(ctrl.sound_filter.is_empty());
+        assert!(ctrl.explorer_filter.is_empty());
+
+        let lyr_diag_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| d.entity_id == "quirky_lyr")
+            .unwrap();
+        ctrl.select_tab(TAB_EVENTS);
+        ctrl.set_sound_filter("definitely_no_match");
+        ctrl.set_explorer_filter("definitely_no_match");
+        ctrl.navigate_to_diagnostic(lyr_diag_idx);
+        assert_eq!(ctrl.active_tab, TAB_SOUNDS);
+        assert_eq!(ctrl.sound_form.id, "quirky_lyr");
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_LAYERED_INDEX);
+        assert!(ctrl.sound_filter.is_empty());
+        assert!(ctrl.explorer_filter.is_empty());
     }
 }

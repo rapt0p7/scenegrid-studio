@@ -1,6 +1,7 @@
 export struct ExplorerEntityRow {
     id: string,
     subtitle: string,
+    kind-badge: string,
     selected: bool,
     has-filter: bool,
     has-sidechain: bool,
@@ -35,6 +36,7 @@ export struct MixerChannelRow {
 
 export struct SoundRow {
     id: string,
+    kind-badge: string,
     bus-id: string,
     stem: string,
     bank-id: string,
@@ -42,6 +44,24 @@ export struct SoundRow {
     is-loop: bool,
     source-path: string,
     m3-summary: string,
+}
+
+export struct ContainerSourceRow {
+    index: int,
+    label: string,
+    summary: string,
+    selected: bool,
+    can-move-up: bool,
+    can-move-down: bool,
+}
+
+export struct LayeredLayerRow {
+    index: int,
+    label: string,
+    summary: string,
+    selected: bool,
+    can-move-up: bool,
+    can-move-down: bool,
 }
 
 export struct BankRow {
@@ -245,7 +265,11 @@ export global AppState {
     in-out property <string> bus-form-filter-reverb-time: "";
     in-out property <string> bus-form-filter-reverb-decay: "";
 
-    // Leaf sound editor form (no unsupported `src`)
+    // Sound editor form (Leaf, Container, Layered)
+    in-out property <int> sound-form-kind-index: 0;
+    in property <string> sound-form-deferred-notice: "";
+    in property <string> sound-form-locked-kind-label: "";
+    in property <string> sound-form-locked-kind-badge: "";
     in-out property <string> sound-form-id: "";
     in-out property <string> sound-form-bus-id: "master";
     in-out property <string> sound-form-source-path: "";
@@ -270,6 +294,29 @@ export global AppState {
     in-out property <string> sound-form-spatial-ref-distance: "";
     in-out property <string> sound-form-spatial-max-distance: "";
     in-out property <string> sound-form-spatial-rolloff-factor: "";
+
+    // Container sound editor state
+    in-out property <int> sound-form-container-mode-index: 0;
+    in property <[ContainerSourceRow]> container-sources: [];
+    in property <int> container-selected-source-index: -1;
+    in property <[string]> container-source-id-options: [];
+    in-out property <int> container-source-id-index: 0;
+    in property <bool> container-source-id-missing: false;
+    in-out property <string> container-source-weight-draft: "";
+    in-out property <string> sound-form-container-volume-min: "";
+    in-out property <string> sound-form-container-volume-max: "";
+    in-out property <string> sound-form-container-pitch-min: "";
+    in-out property <string> sound-form-container-pitch-max: "";
+
+    // Layered sound editor state
+    in property <[LayeredLayerRow]> layered-layers: [];
+    in property <int> layered-selected-layer-index: -1;
+    in property <[string]> layered-src-options: [];
+    in-out property <int> layered-src-index: 0;
+    in property <bool> layered-src-missing: false;
+    in-out property <string> layered-delay-draft: "0";
+    in-out property <string> layered-volume-draft: "1.0";
+    in-out property <string> layered-rate-draft: "1.0";
 
     // Bank editor form
     in-out property <string> bank-form-id: "core";
@@ -393,6 +440,7 @@ export global AppActions {
     callback mixer-open-preview-snapshot();
 
     callback save-sound();
+    callback sound-kind-changed(int);
     callback rename-sound(string);
     callback pick-sound-bus-id(string);
     callback pick-sound-bank-id(string);
@@ -403,6 +451,20 @@ export global AppActions {
     callback browse-wav-for-sound();
     callback remove-sound(string);
     callback select-sound(string);
+    callback pick-container-source-id(string);
+    callback commit-container-source();
+    callback select-container-source(int);
+    callback cancel-container-source-edit();
+    callback remove-container-source(int);
+    callback move-container-source-up(int);
+    callback move-container-source-down(int);
+    callback pick-layered-layer-src(string);
+    callback commit-layered-layer();
+    callback select-layered-layer(int);
+    callback cancel-layered-layer-edit();
+    callback remove-layered-layer(int);
+    callback move-layered-layer-up(int);
+    callback move-layered-layer-down(int);
 
     callback save-bank();
     callback rename-bank(string);
