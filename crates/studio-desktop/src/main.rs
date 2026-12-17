@@ -328,6 +328,61 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_layered_volume_draft(ctrl.sound_form.layered_volume_draft.clone().into());
     state.set_layered_rate_draft(ctrl.sound_form.layered_rate_draft.clone().into());
 
+    state.set_sound_form_switch_group(ctrl.sound_form.switch_group.clone().into());
+    let selected_switch_key = ctrl.sound_form.switch_selected_entry_key.as_deref();
+    let switch_entry_rows: Vec<SwitchEntryRow> = ctrl
+        .sound_form
+        .switch_entries
+        .iter()
+        .map(|(k, target)| SwitchEntryRow {
+            key: k.clone().into(),
+            target_sound_id: target.clone().into(),
+            selected: selected_switch_key == Some(k.as_str()),
+        })
+        .collect();
+    state.set_switch_entries(ModelRc::new(VecModel::from(switch_entry_rows)));
+    state.set_switch_selected_entry_key(
+        ctrl.sound_form
+            .switch_selected_entry_key
+            .clone()
+            .unwrap_or_default()
+            .into(),
+    );
+    state.set_switch_entry_key_draft(ctrl.sound_form.switch_entry_key_draft.clone().into());
+    state.set_sound_form_switch_hysteresis(ctrl.sound_form.switch_hysteresis.clone().into());
+
+    let scatterer_total = ctrl.sound_form.scatterer_sources.len();
+    let scatterer_source_rows: Vec<ScattererSourceRow> = ctrl
+        .sound_form
+        .scatterer_sources
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| ScattererSourceRow {
+            index: idx as i32,
+            label: format!("#{}", idx + 1).into(),
+            summary: controller::format_container_source_summary(item).into(),
+            selected: ctrl.sound_form.scatterer_selected_source_index == Some(idx),
+            can_move_up: idx > 0,
+            can_move_down: idx + 1 < scatterer_total,
+        })
+        .collect();
+    state.set_scatterer_sources(ModelRc::new(VecModel::from(scatterer_source_rows)));
+    state.set_scatterer_selected_source_index(
+        ctrl.sound_form
+            .scatterer_selected_source_index
+            .map_or(-1, |idx| idx as i32),
+    );
+    state.set_scatterer_source_weight_draft(
+        ctrl.sound_form.scatterer_source_weight_draft.clone().into(),
+    );
+    state.set_sound_form_scatterer_spawn_min(ctrl.sound_form.scatterer_spawn_min.clone().into());
+    state.set_sound_form_scatterer_spawn_max(ctrl.sound_form.scatterer_spawn_max.clone().into());
+    state.set_sound_form_scatterer_dist_min(ctrl.sound_form.scatterer_dist_min.clone().into());
+    state.set_sound_form_scatterer_dist_max(ctrl.sound_form.scatterer_dist_max.clone().into());
+    state.set_sound_form_scatterer_max_polyphony(
+        ctrl.sound_form.scatterer_max_polyphony.clone().into(),
+    );
+
     state.set_bank_form_id(ctrl.bank_form.id.clone().into());
     state.set_bank_rename_input(ctrl.bank_rename_input.clone().into());
     state.set_bank_form_sounds(ctrl.bank_form.sounds.clone().into());
@@ -395,6 +450,21 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_layered_src_options(string_model(layered_src_picker.options));
     state.set_layered_src_index(layered_src_picker.selected_index);
     state.set_layered_src_missing(layered_src_picker.is_missing);
+
+    let switch_default_picker = ctrl.switch_default_picker();
+    state.set_switch_default_options(string_model(switch_default_picker.options));
+    state.set_switch_default_index(switch_default_picker.selected_index);
+    state.set_switch_default_missing(switch_default_picker.is_missing);
+
+    let switch_entry_target_picker = ctrl.switch_entry_target_picker();
+    state.set_switch_entry_target_options(string_model(switch_entry_target_picker.options));
+    state.set_switch_entry_target_index(switch_entry_target_picker.selected_index);
+    state.set_switch_entry_target_missing(switch_entry_target_picker.is_missing);
+
+    let scatterer_source_picker = ctrl.scatterer_source_id_picker();
+    state.set_scatterer_source_id_options(string_model(scatterer_source_picker.options));
+    state.set_scatterer_source_id_index(scatterer_source_picker.selected_index);
+    state.set_scatterer_source_id_missing(scatterer_source_picker.is_missing);
 
     let snap_bus_picker = ctrl.snapshot_bus_id_picker();
     state.set_snap_bus_id_options(string_model(snap_bus_picker.options));
@@ -519,6 +589,18 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.sound_form.layered_delay_draft = state.get_layered_delay_draft().into();
     ctrl.sound_form.layered_volume_draft = state.get_layered_volume_draft().into();
     ctrl.sound_form.layered_rate_draft = state.get_layered_rate_draft().into();
+
+    ctrl.sound_form.switch_group = state.get_sound_form_switch_group().into();
+    ctrl.sound_form.switch_entry_key_draft = state.get_switch_entry_key_draft().into();
+    ctrl.sound_form.switch_hysteresis = state.get_sound_form_switch_hysteresis().into();
+
+    ctrl.sound_form.scatterer_source_weight_draft =
+        state.get_scatterer_source_weight_draft().into();
+    ctrl.sound_form.scatterer_spawn_min = state.get_sound_form_scatterer_spawn_min().into();
+    ctrl.sound_form.scatterer_spawn_max = state.get_sound_form_scatterer_spawn_max().into();
+    ctrl.sound_form.scatterer_dist_min = state.get_sound_form_scatterer_dist_min().into();
+    ctrl.sound_form.scatterer_dist_max = state.get_sound_form_scatterer_dist_max().into();
+    ctrl.sound_form.scatterer_max_polyphony = state.get_sound_form_scatterer_max_polyphony().into();
 
     ctrl.bank_form.id = state.get_bank_form_id().into();
     ctrl.bank_rename_input = state.get_bank_rename_input().into();
@@ -1874,6 +1956,124 @@ fn main() -> Result<(), Box<dyn Error>> {
         i32,
         |c: &mut DesktopController, idx: i32| {
             c.move_layered_layer_down(idx);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_switch_default,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_switch_default(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_switch_entry_target,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_switch_entry_target(selection.as_str());
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_commit_switch_entry,
+        |c: &mut DesktopController| c.commit_switch_entry()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_switch_entry,
+        SharedString,
+        |c: &mut DesktopController, key: SharedString| {
+            c.select_switch_entry(key.as_str());
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_cancel_switch_entry_edit,
+        |c: &mut DesktopController| c.cancel_switch_entry_edit()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_remove_switch_entry,
+        SharedString,
+        |c: &mut DesktopController, key: SharedString| {
+            c.remove_switch_entry(key.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_scatterer_source_id,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_scatterer_source_id(selection.as_str());
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_commit_scatterer_source,
+        |c: &mut DesktopController| c.commit_scatterer_source()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_scatterer_source,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.select_scatterer_source(idx);
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_cancel_scatterer_source_edit,
+        |c: &mut DesktopController| c.cancel_scatterer_source_edit()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_remove_scatterer_source,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.remove_scatterer_source(idx);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_move_scatterer_source_up,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.move_scatterer_source_up(idx);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_move_scatterer_source_down,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.move_scatterer_source_down(idx);
         }
     );
 

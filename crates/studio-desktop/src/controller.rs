@@ -23,10 +23,10 @@ use studio_core::operations::{
     EventActionInput, EventActionView, EventView, ExportConfigUpdate, HistoryStateView,
     LayerConfig, LayeredSoundUpsertInput, LeafSoundUpsertInput, OperationError,
     PackagingModeOption, ProjectMetadataUpdate, ProjectSnapshotView, RenameEntityOutcome,
-    SnapshotBusOverrideInput, SnapshotBusOverrideView, SnapshotFilterOverride,
-    SnapshotSendOverride, SnapshotView, SoundDuckingConfig, SoundKind, SoundView, SpatialConfig,
-    SpatialDistanceModel, SpatialPanningModel, SpatialSetting, WavAssetUpsertInput,
-    diagnostics_to_views,
+    ScattererSoundUpsertInput, SnapshotBusOverrideInput, SnapshotBusOverrideView,
+    SnapshotFilterOverride, SnapshotSendOverride, SnapshotView, SoundDuckingConfig, SoundKind,
+    SoundView, SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting,
+    SwitchSoundUpsertInput, WavAssetUpsertInput, diagnostics_to_views,
 };
 
 pub const TAB_BUSES: i32 = 0;
@@ -108,6 +108,11 @@ const CANCEL_STOP_ACTIVE_FALSE_INDEX: i32 = 2;
 pub const SOUND_KIND_LEAF_INDEX: i32 = 0;
 pub const SOUND_KIND_CONTAINER_INDEX: i32 = 1;
 pub const SOUND_KIND_LAYERED_INDEX: i32 = 2;
+pub const SOUND_KIND_SWITCH_INDEX: i32 = 3;
+pub const SOUND_KIND_SCATTERER_INDEX: i32 = 4;
+
+const DEFAULT_SCATTERER_SPAWN_MIN: &str = "500";
+const DEFAULT_SCATTERER_SPAWN_MAX: &str = "2000";
 
 const CONTAINER_MODE_RANDOM_INDEX: i32 = 0;
 const CONTAINER_MODE_RANDOM_NO_REPEAT_INDEX: i32 = 1;
@@ -587,8 +592,8 @@ pub const fn format_sound_locked_kind_label(kind: SoundKind) -> &'static str {
         SoundKind::Leaf => "Leaf Sound",
         SoundKind::Container => "Container",
         SoundKind::Layered => "Layered",
-        SoundKind::Switch => "Switch (read-only)",
-        SoundKind::Scatterer => "Scatterer (read-only)",
+        SoundKind::Switch => "Switch",
+        SoundKind::Scatterer => "Scatterer",
         SoundKind::SmartLoop => "SmartLoop (read-only)",
     }
 }
@@ -597,16 +602,20 @@ const fn index_from_sound_kind(kind: SoundKind) -> i32 {
     match kind {
         SoundKind::Container => SOUND_KIND_CONTAINER_INDEX,
         SoundKind::Layered => SOUND_KIND_LAYERED_INDEX,
-        SoundKind::Leaf | SoundKind::Switch | SoundKind::Scatterer | SoundKind::SmartLoop => {
-            SOUND_KIND_LEAF_INDEX
-        }
+        SoundKind::Switch => SOUND_KIND_SWITCH_INDEX,
+        SoundKind::Scatterer => SOUND_KIND_SCATTERER_INDEX,
+        SoundKind::Leaf | SoundKind::SmartLoop => SOUND_KIND_LEAF_INDEX,
     }
 }
 
 const fn is_editable_sound_kind(kind: SoundKind) -> bool {
     matches!(
         kind,
-        SoundKind::Leaf | SoundKind::Container | SoundKind::Layered
+        SoundKind::Leaf
+            | SoundKind::Container
+            | SoundKind::Layered
+            | SoundKind::Switch
+            | SoundKind::Scatterer
     )
 }
 
@@ -811,6 +820,12 @@ fn default_bus_form() -> BusFormState {
     }
 }
 
+struct ParsedVariation {
+    pitch_var: Option<f64>,
+    volume_var: Option<f64>,
+    random_offset: Option<f64>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SoundFormState {
     pub kind_index: i32,
@@ -853,6 +868,22 @@ pub struct SoundFormState {
     pub layered_delay_draft: String,
     pub layered_volume_draft: String,
     pub layered_rate_draft: String,
+    pub switch_group: String,
+    pub switch_entries: BTreeMap<String, String>,
+    pub switch_selected_entry_key: Option<String>,
+    pub switch_entry_key_draft: String,
+    pub switch_entry_target_draft: String,
+    pub switch_default: String,
+    pub switch_hysteresis: String,
+    pub scatterer_sources: Vec<ContainerSourceItem>,
+    pub scatterer_selected_source_index: Option<usize>,
+    pub scatterer_source_id_draft: String,
+    pub scatterer_source_weight_draft: String,
+    pub scatterer_spawn_min: String,
+    pub scatterer_spawn_max: String,
+    pub scatterer_dist_min: String,
+    pub scatterer_dist_max: String,
+    pub scatterer_max_polyphony: String,
 }
 
 fn default_sound_form() -> SoundFormState {
@@ -862,6 +893,8 @@ fn default_sound_form() -> SoundFormState {
         layered_delay_draft: "0".to_string(),
         layered_volume_draft: "1.0".to_string(),
         layered_rate_draft: "1.0".to_string(),
+        scatterer_spawn_min: DEFAULT_SCATTERER_SPAWN_MIN.to_string(),
+        scatterer_spawn_max: DEFAULT_SCATTERER_SPAWN_MAX.to_string(),
         ..SoundFormState::default()
     }
 }
@@ -2006,13 +2039,9 @@ impl DesktopController {
         if is_editable_sound_kind(kind) {
             return String::new();
         }
-        let milestone = match kind {
-            SoundKind::SmartLoop => "M8 (SmartLoop)",
-            _ => "M6.2b (Switch / Scatterer)",
-        };
         let id = self.sound_form.id.trim();
         format!(
-            "Read-only deferred {milestone} sound '{id}' ({kind:?}) — editing arrives in {milestone}; existing sound is preserved unchanged."
+            "Read-only deferred M8 (SmartLoop) sound '{id}' ({kind:?}) — editing arrives in M8 (SmartLoop); existing sound is preserved unchanged."
         )
     }
 
@@ -2040,7 +2069,7 @@ impl DesktopController {
             );
             return;
         }
-        let normalized = if (SOUND_KIND_LEAF_INDEX..=SOUND_KIND_LAYERED_INDEX).contains(&index) {
+        let normalized = if (SOUND_KIND_LEAF_INDEX..=SOUND_KIND_SCATTERER_INDEX).contains(&index) {
             index
         } else {
             SOUND_KIND_LEAF_INDEX
@@ -2048,15 +2077,32 @@ impl DesktopController {
         let prev = self.sound_form.kind_index;
         self.sound_form.kind_index = normalized;
 
-        if normalized == SOUND_KIND_CONTAINER_INDEX && prev != SOUND_KIND_CONTAINER_INDEX {
-            if self.sound_form.bus_id.trim() == "master" {
-                self.sound_form.bus_id.clear();
+        let prev_bus_optional = matches!(
+            prev,
+            SOUND_KIND_CONTAINER_INDEX | SOUND_KIND_SWITCH_INDEX | SOUND_KIND_SCATTERER_INDEX
+        );
+        match normalized {
+            SOUND_KIND_CONTAINER_INDEX | SOUND_KIND_SWITCH_INDEX => {
+                if !matches!(prev, SOUND_KIND_CONTAINER_INDEX | SOUND_KIND_SWITCH_INDEX)
+                    && self.sound_form.bus_id.trim() == "master"
+                {
+                    self.sound_form.bus_id.clear();
+                }
             }
-        } else if normalized != SOUND_KIND_CONTAINER_INDEX
-            && prev == SOUND_KIND_CONTAINER_INDEX
-            && self.sound_form.bus_id.trim().is_empty()
-        {
-            self.sound_form.bus_id = self.default_bus_id_for_new_sound();
+            SOUND_KIND_SCATTERER_INDEX => {
+                self.sound_form.bus_id.clear();
+                if self.sound_form.scatterer_spawn_min.trim().is_empty() {
+                    self.sound_form.scatterer_spawn_min = DEFAULT_SCATTERER_SPAWN_MIN.to_string();
+                }
+                if self.sound_form.scatterer_spawn_max.trim().is_empty() {
+                    self.sound_form.scatterer_spawn_max = DEFAULT_SCATTERER_SPAWN_MAX.to_string();
+                }
+            }
+            _ => {
+                if prev_bus_optional && self.sound_form.bus_id.trim().is_empty() {
+                    self.sound_form.bus_id = self.default_bus_id_for_new_sound();
+                }
+            }
         }
 
         if normalized == SOUND_KIND_LAYERED_INDEX {
@@ -2081,6 +2127,18 @@ impl DesktopController {
         self.sound_form.container_source_weight_draft.clear();
     }
 
+    fn clear_scatterer_source_draft(&mut self) {
+        self.sound_form.scatterer_selected_source_index = None;
+        self.sound_form.scatterer_source_id_draft.clear();
+        self.sound_form.scatterer_source_weight_draft.clear();
+    }
+
+    fn clear_switch_entry_draft(&mut self) {
+        self.sound_form.switch_selected_entry_key = None;
+        self.sound_form.switch_entry_key_draft.clear();
+        self.sound_form.switch_entry_target_draft.clear();
+    }
+
     fn clear_layered_layer_draft(&mut self) {
         self.sound_form.layered_selected_layer_index = None;
         self.sound_form.layered_src_draft.clear();
@@ -2089,28 +2147,32 @@ impl DesktopController {
         self.sound_form.layered_rate_draft = "1.0".to_string();
     }
 
-    pub fn commit_container_source(&mut self) {
-        let source_id = self.sound_form.container_source_id_draft.trim().to_string();
+    fn commit_source_list_item(
+        kind_label: &str,
+        sources: &mut Vec<ContainerSourceItem>,
+        selected_index: &mut Option<usize>,
+        id_draft: &mut String,
+        weight_draft: &mut String,
+    ) -> Result<String, String> {
+        let source_id = id_draft.trim().to_string();
         if source_id.is_empty() {
-            self.set_error_banner("Select a Source Sound before adding a container source.");
-            return;
+            return Err(format!(
+                "Select a Source Sound before adding a {kind_label} source."
+            ));
         }
-        let weight = match parse_optional_f64(
-            &self.sound_form.container_source_weight_draft,
-            "Container source weight",
-        ) {
-            Ok(Some(w)) if w <= 0.0 => {
-                self.set_error_banner(format!(
-                    "Container source weight must be > 0.0 when specified, got {w}."
-                ));
-                return;
-            }
-            Ok(w) => w,
-            Err(msg) => {
-                self.set_error_banner(msg);
-                return;
-            }
-        };
+        let weight_label = format!(
+            "{} source weight",
+            kind_label.get(..1).map_or_default(str::to_uppercase)
+                + kind_label.get(1..).unwrap_or_default()
+        );
+        let weight = parse_optional_f64(weight_draft, &weight_label)?;
+        if let Some(w) = weight
+            && w <= 0.0
+        {
+            return Err(format!(
+                "{weight_label} must be > 0.0 when specified, got {w}."
+            ));
+        }
 
         let item = match weight {
             Some(w) => ContainerSourceItem::Weighted {
@@ -2120,41 +2182,143 @@ impl DesktopController {
             None => ContainerSourceItem::SoundId(source_id),
         };
 
-        if let Some(idx) = self.sound_form.container_selected_source_index
-            && idx < self.sound_form.container_sources.len()
+        let msg = if let Some(idx) = *selected_index
+            && idx < sources.len()
         {
-            self.sound_form.container_sources[idx] = item;
-            self.clear_container_source_draft();
-            self.set_status_info(format!("Updated container source #{}.", idx + 1));
+            sources[idx] = item;
+            format!("Updated {kind_label} source #{}.", idx + 1)
         } else {
-            self.sound_form.container_sources.push(item);
-            let count = self.sound_form.container_sources.len();
-            self.clear_container_source_draft();
-            self.set_status_info(format!("Added container source #{count}."));
+            sources.push(item);
+            format!("Added {kind_label} source #{}.", sources.len())
+        };
+        *selected_index = None;
+        id_draft.clear();
+        weight_draft.clear();
+        Ok(msg)
+    }
+
+    fn select_source_list_item(
+        kind_label: &str,
+        sources: &[ContainerSourceItem],
+        selected_index: &mut Option<usize>,
+        id_draft: &mut String,
+        weight_draft: &mut String,
+        index: i32,
+    ) -> Result<String, String> {
+        let idx = usize::try_from(index)
+            .map_err(|_| format!("Invalid {kind_label} source index {index}."))?;
+        let item = sources
+            .get(idx)
+            .cloned()
+            .ok_or_else(|| format!("{kind_label} source #{} was not found.", idx + 1))?;
+        *selected_index = Some(idx);
+        match item {
+            ContainerSourceItem::SoundId(id) => {
+                *id_draft = id;
+                weight_draft.clear();
+            }
+            ContainerSourceItem::Weighted { id, weight } => {
+                *id_draft = id;
+                *weight_draft = format_decimal_display(weight);
+            }
+        }
+        Ok(format!("Editing {kind_label} source #{}.", idx + 1))
+    }
+
+    fn remove_source_list_item(
+        kind_label: &str,
+        sources: &mut Vec<ContainerSourceItem>,
+        selected_index: &mut Option<usize>,
+        id_draft: &mut String,
+        weight_draft: &mut String,
+        index: i32,
+    ) -> Result<String, String> {
+        let idx = usize::try_from(index)
+            .map_err(|_| format!("Invalid {kind_label} source index {index}."))?;
+        if idx >= sources.len() {
+            return Err(format!("{kind_label} source #{} was not found.", idx + 1));
+        }
+        sources.remove(idx);
+        match *selected_index {
+            Some(sel) if sel == idx => {
+                *selected_index = None;
+                id_draft.clear();
+                weight_draft.clear();
+            }
+            Some(sel) if sel > idx => {
+                *selected_index = Some(sel - 1);
+            }
+            _ => {}
+        }
+        Ok(format!("Removed {kind_label} source #{}.", idx + 1))
+    }
+
+    fn move_source_list_item(
+        kind_label: &str,
+        sources: &mut [ContainerSourceItem],
+        selected_index: &mut Option<usize>,
+        index: i32,
+        move_earlier: bool,
+    ) -> Result<Option<String>, String> {
+        let idx = usize::try_from(index)
+            .map_err(|_| format!("Invalid {kind_label} source index {index}."))?;
+        let len = sources.len();
+        if idx >= len {
+            return Err(format!("{kind_label} source #{} was not found.", idx + 1));
+        }
+        let new_idx = if move_earlier {
+            if idx == 0 {
+                return Ok(None);
+            }
+            idx - 1
+        } else {
+            if idx + 1 >= len {
+                return Ok(None);
+            }
+            idx + 1
+        };
+        sources.swap(idx, new_idx);
+        if let Some(sel) = *selected_index {
+            if sel == idx {
+                *selected_index = Some(new_idx);
+            } else if sel == new_idx {
+                *selected_index = Some(idx);
+            }
+        }
+        Ok(Some(format!(
+            "Moved {kind_label} source #{} to #{}.",
+            idx + 1,
+            new_idx + 1
+        )))
+    }
+
+    pub fn commit_container_source(&mut self) {
+        let f = &mut self.sound_form;
+        match Self::commit_source_list_item(
+            "container",
+            &mut f.container_sources,
+            &mut f.container_selected_source_index,
+            &mut f.container_source_id_draft,
+            &mut f.container_source_weight_draft,
+        ) {
+            Ok(msg) => self.set_status_info(msg),
+            Err(msg) => self.set_error_banner(msg),
         }
     }
 
     pub fn select_container_source(&mut self, index: i32) {
-        let Ok(idx) = usize::try_from(index) else {
-            self.set_error_banner(format!("Invalid container source index {index}."));
-            return;
-        };
-        let Some(item) = self.sound_form.container_sources.get(idx).cloned() else {
-            self.set_error_banner(format!("Container source #{} was not found.", idx + 1));
-            return;
-        };
-        self.sound_form.container_selected_source_index = Some(idx);
-        match item {
-            ContainerSourceItem::SoundId(id) => {
-                self.sound_form.container_source_id_draft = id;
-                self.sound_form.container_source_weight_draft.clear();
-            }
-            ContainerSourceItem::Weighted { id, weight } => {
-                self.sound_form.container_source_id_draft = id;
-                self.sound_form.container_source_weight_draft = format_decimal_display(weight);
-            }
+        let f = &mut self.sound_form;
+        match Self::select_source_list_item(
+            "container",
+            &f.container_sources,
+            &mut f.container_selected_source_index,
+            &mut f.container_source_id_draft,
+            &mut f.container_source_weight_draft,
+            index,
+        ) {
+            Ok(msg) => self.set_status_info(msg),
+            Err(msg) => self.set_error_banner(msg),
         }
-        self.set_status_info(format!("Editing container source #{}.", idx + 1));
     }
 
     pub fn cancel_container_source_edit(&mut self) {
@@ -2163,23 +2327,18 @@ impl DesktopController {
     }
 
     pub fn remove_container_source(&mut self, index: i32) {
-        let Ok(idx) = usize::try_from(index) else {
-            self.set_error_banner(format!("Invalid container source index {index}."));
-            return;
-        };
-        if idx >= self.sound_form.container_sources.len() {
-            self.set_error_banner(format!("Container source #{} was not found.", idx + 1));
-            return;
+        let f = &mut self.sound_form;
+        match Self::remove_source_list_item(
+            "container",
+            &mut f.container_sources,
+            &mut f.container_selected_source_index,
+            &mut f.container_source_id_draft,
+            &mut f.container_source_weight_draft,
+            index,
+        ) {
+            Ok(msg) => self.set_status_info(msg),
+            Err(msg) => self.set_error_banner(msg),
         }
-        self.sound_form.container_sources.remove(idx);
-        match self.sound_form.container_selected_source_index {
-            Some(sel) if sel == idx => self.clear_container_source_draft(),
-            Some(sel) if sel > idx => {
-                self.sound_form.container_selected_source_index = Some(sel - 1);
-            }
-            _ => {}
-        }
-        self.set_status_info(format!("Removed container source #{}.", idx + 1));
     }
 
     pub fn move_container_source_up(&mut self, index: i32) {
@@ -2191,39 +2350,161 @@ impl DesktopController {
     }
 
     fn move_container_source(&mut self, index: i32, move_earlier: bool) {
-        let Ok(idx) = usize::try_from(index) else {
-            self.set_error_banner(format!("Invalid container source index {index}."));
-            return;
-        };
-        let len = self.sound_form.container_sources.len();
-        if idx >= len {
-            self.set_error_banner(format!("Container source #{} was not found.", idx + 1));
+        let f = &mut self.sound_form;
+        match Self::move_source_list_item(
+            "container",
+            &mut f.container_sources,
+            &mut f.container_selected_source_index,
+            index,
+            move_earlier,
+        ) {
+            Ok(Some(msg)) => self.set_status_info(msg),
+            Ok(None) => {}
+            Err(msg) => self.set_error_banner(msg),
+        }
+    }
+
+    pub fn commit_scatterer_source(&mut self) {
+        let f = &mut self.sound_form;
+        match Self::commit_source_list_item(
+            "scatterer",
+            &mut f.scatterer_sources,
+            &mut f.scatterer_selected_source_index,
+            &mut f.scatterer_source_id_draft,
+            &mut f.scatterer_source_weight_draft,
+        ) {
+            Ok(msg) => self.set_status_info(msg),
+            Err(msg) => self.set_error_banner(msg),
+        }
+    }
+
+    pub fn select_scatterer_source(&mut self, index: i32) {
+        let f = &mut self.sound_form;
+        match Self::select_source_list_item(
+            "scatterer",
+            &f.scatterer_sources,
+            &mut f.scatterer_selected_source_index,
+            &mut f.scatterer_source_id_draft,
+            &mut f.scatterer_source_weight_draft,
+            index,
+        ) {
+            Ok(msg) => self.set_status_info(msg),
+            Err(msg) => self.set_error_banner(msg),
+        }
+    }
+
+    pub fn cancel_scatterer_source_edit(&mut self) {
+        self.clear_scatterer_source_draft();
+        self.set_status_info("Cancelled scatterer source edit.");
+    }
+
+    pub fn remove_scatterer_source(&mut self, index: i32) {
+        let f = &mut self.sound_form;
+        match Self::remove_source_list_item(
+            "scatterer",
+            &mut f.scatterer_sources,
+            &mut f.scatterer_selected_source_index,
+            &mut f.scatterer_source_id_draft,
+            &mut f.scatterer_source_weight_draft,
+            index,
+        ) {
+            Ok(msg) => self.set_status_info(msg),
+            Err(msg) => self.set_error_banner(msg),
+        }
+    }
+
+    pub fn move_scatterer_source_up(&mut self, index: i32) {
+        self.move_scatterer_source(index, true);
+    }
+
+    pub fn move_scatterer_source_down(&mut self, index: i32) {
+        self.move_scatterer_source(index, false);
+    }
+
+    fn move_scatterer_source(&mut self, index: i32, move_earlier: bool) {
+        let f = &mut self.sound_form;
+        match Self::move_source_list_item(
+            "scatterer",
+            &mut f.scatterer_sources,
+            &mut f.scatterer_selected_source_index,
+            index,
+            move_earlier,
+        ) {
+            Ok(Some(msg)) => self.set_status_info(msg),
+            Ok(None) => {}
+            Err(msg) => self.set_error_banner(msg),
+        }
+    }
+
+    pub fn commit_switch_entry(&mut self) {
+        let key = self.sound_form.switch_entry_key_draft.trim().to_string();
+        if key.is_empty() {
+            self.set_error_banner("Enter a Switch Key before adding a switch entry.");
             return;
         }
-        let new_idx = if move_earlier {
-            if idx == 0 {
+        let target = self.sound_form.switch_entry_target_draft.trim().to_string();
+        if target.is_empty() {
+            self.set_error_banner("Select a Target Sound before adding a switch entry.");
+            return;
+        }
+
+        let status = if let Some(old_key) = self.sound_form.switch_selected_entry_key.take() {
+            if old_key != key && self.sound_form.switch_entries.contains_key(&key) {
+                self.sound_form.switch_selected_entry_key = Some(old_key);
+                self.set_error_banner(format!(
+                    "Switch key '{key}' already exists; remove or edit that entry instead."
+                ));
                 return;
             }
-            idx - 1
+            self.sound_form.switch_entries.remove(&old_key);
+            self.sound_form
+                .switch_entries
+                .insert(key.clone(), target.clone());
+            format!("Updated switch entry '{key}' -> '{target}'.")
         } else {
-            if idx + 1 >= len {
-                return;
+            let replaced = self
+                .sound_form
+                .switch_entries
+                .insert(key.clone(), target.clone())
+                .is_some();
+            if replaced {
+                format!("Updated switch entry '{key}' -> '{target}'.")
+            } else {
+                format!("Added switch entry '{key}' -> '{target}'.")
             }
-            idx + 1
         };
-        self.sound_form.container_sources.swap(idx, new_idx);
-        if let Some(sel) = self.sound_form.container_selected_source_index {
-            if sel == idx {
-                self.sound_form.container_selected_source_index = Some(new_idx);
-            } else if sel == new_idx {
-                self.sound_form.container_selected_source_index = Some(idx);
-            }
+
+        self.clear_switch_entry_draft();
+        self.set_status_info(status);
+    }
+
+    pub fn select_switch_entry(&mut self, key: &str) {
+        let trimmed = key.trim();
+        let Some(target) = self.sound_form.switch_entries.get(trimmed).cloned() else {
+            self.set_error_banner(format!("Switch entry '{trimmed}' was not found."));
+            return;
+        };
+        self.sound_form.switch_selected_entry_key = Some(trimmed.to_string());
+        self.sound_form.switch_entry_key_draft = trimmed.to_string();
+        self.sound_form.switch_entry_target_draft = target;
+        self.set_status_info(format!("Editing switch entry '{trimmed}'."));
+    }
+
+    pub fn cancel_switch_entry_edit(&mut self) {
+        self.clear_switch_entry_draft();
+        self.set_status_info("Cancelled switch entry edit.");
+    }
+
+    pub fn remove_switch_entry(&mut self, key: &str) {
+        let trimmed = key.trim();
+        if self.sound_form.switch_entries.remove(trimmed).is_none() {
+            self.set_error_banner(format!("Switch entry '{trimmed}' was not found."));
+            return;
         }
-        self.set_status_info(format!(
-            "Moved container source #{} to #{}.",
-            idx + 1,
-            new_idx + 1
-        ));
+        if self.sound_form.switch_selected_entry_key.as_deref() == Some(trimmed) {
+            self.clear_switch_entry_draft();
+        }
+        self.set_status_info(format!("Removed switch entry '{trimmed}'."));
     }
 
     pub fn commit_layered_layer(&mut self) {
@@ -2439,6 +2720,8 @@ impl DesktopController {
             SOUND_KIND_LEAF_INDEX => self.save_leaf_sound(&trimmed_id),
             SOUND_KIND_CONTAINER_INDEX => self.save_container_sound(&trimmed_id),
             SOUND_KIND_LAYERED_INDEX => self.save_layered_sound(&trimmed_id),
+            SOUND_KIND_SWITCH_INDEX => self.save_switch_sound(&trimmed_id),
+            SOUND_KIND_SCATTERER_INDEX => self.save_scatterer_sound(&trimmed_id),
             other => {
                 self.set_error_banner(format!("Unsupported sound kind index {other}."));
             }
@@ -2643,6 +2926,145 @@ impl DesktopController {
         }
     }
 
+    fn parse_sound_variation_from_form(&self) -> Result<ParsedVariation, String> {
+        Ok(ParsedVariation {
+            pitch_var: parse_optional_f64(&self.sound_form.pitch_var, "Variation pitchVar")?,
+            volume_var: parse_optional_f64(&self.sound_form.volume_var, "Variation volumeVar")?,
+            random_offset: parse_optional_f64(
+                &self.sound_form.random_offset,
+                "Variation randomOffset",
+            )?,
+        })
+    }
+
+    fn save_switch_sound(&mut self, trimmed_id: &str) {
+        let hysteresis =
+            match parse_optional_f64(&self.sound_form.switch_hysteresis, "Switch hysteresis") {
+                Ok(h) => h,
+                Err(msg) => {
+                    self.set_error_banner(msg);
+                    return;
+                }
+            };
+        let variation = match self.parse_sound_variation_from_form() {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let ducking = match self.parse_sound_ducking_from_form() {
+            Ok(d) => d,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+
+        let input = SwitchSoundUpsertInput {
+            id: self.sound_form.id.clone(),
+            bus_id: optional_trimmed(&self.sound_form.bus_id),
+            switch_group: self.sound_form.switch_group.clone(),
+            switches: self.sound_form.switch_entries.clone(),
+            default_switch: optional_trimmed(&self.sound_form.switch_default),
+            hysteresis,
+            pitch_var: variation.pitch_var,
+            volume_var: variation.volume_var,
+            random_offset: variation.random_offset,
+            ducking,
+            tail: optional_trimmed(&self.sound_form.tail),
+        };
+
+        match self.core.upsert_switch_sound_from_input(input) {
+            Ok(()) => {
+                self.sound_form.id = trimmed_id.to_string();
+                self.finish_mutation("Saved switch sound configuration.");
+                self.select_sound(trimmed_id);
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    fn save_scatterer_sound(&mut self, trimmed_id: &str) {
+        let spawn_min = match parse_required_f64(
+            &self.sound_form.scatterer_spawn_min,
+            "Scatterer spawn rate min (ms)",
+        ) {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let spawn_max = match parse_required_f64(
+            &self.sound_form.scatterer_spawn_max,
+            "Scatterer spawn rate max (ms)",
+        ) {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let scatter_distance = match parse_optional_range(
+            &self.sound_form.scatterer_dist_min,
+            &self.sound_form.scatterer_dist_max,
+            "Scatterer scatter distance",
+        ) {
+            Ok(r) => r,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let max_polyphony = match parse_optional_u32(
+            &self.sound_form.scatterer_max_polyphony,
+            "Scatterer max polyphony",
+        ) {
+            Ok(p) => p,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let variation = match self.parse_sound_variation_from_form() {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let ducking = match self.parse_sound_ducking_from_form() {
+            Ok(d) => d,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+
+        let input = ScattererSoundUpsertInput {
+            id: self.sound_form.id.clone(),
+            sources: self.sound_form.scatterer_sources.clone(),
+            spawn_rate: [spawn_min, spawn_max],
+            scatter_distance,
+            max_polyphony,
+            pitch_var: variation.pitch_var,
+            volume_var: variation.volume_var,
+            random_offset: variation.random_offset,
+            ducking,
+            tail: optional_trimmed(&self.sound_form.tail),
+        };
+
+        match self.core.upsert_scatterer_sound_from_input(input) {
+            Ok(()) => {
+                self.sound_form.id = trimmed_id.to_string();
+                self.finish_mutation("Saved scatterer sound configuration.");
+                self.select_sound(trimmed_id);
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
     pub fn select_sound(&mut self, id: &str) {
         if let Some(s) = self.snapshot.sounds.iter().find(|s| s.id == id).cloned() {
             self.sound_rename_input.clear();
@@ -2724,6 +3146,44 @@ impl DesktopController {
                 self.sound_form.layered_layers.clear();
             }
             self.clear_layered_layer_draft();
+
+            if let Some(switch) = s.switch {
+                self.sound_form.switch_group = switch.switch_group;
+                self.sound_form.switch_entries = switch.switches;
+                self.sound_form.switch_default = switch.default_switch.unwrap_or_default();
+                self.sound_form.switch_hysteresis = format_opt_f64(switch.hysteresis);
+            } else {
+                self.sound_form.switch_group.clear();
+                self.sound_form.switch_entries.clear();
+                self.sound_form.switch_default.clear();
+                self.sound_form.switch_hysteresis.clear();
+            }
+            self.clear_switch_entry_draft();
+
+            if let Some(scatterer) = s.scatterer {
+                self.sound_form.scatterer_sources = scatterer.sources;
+                self.sound_form.scatterer_spawn_min =
+                    format_delay_ms_display(scatterer.spawn_rate[0]);
+                self.sound_form.scatterer_spawn_max =
+                    format_delay_ms_display(scatterer.spawn_rate[1]);
+                if let Some([min, max]) = scatterer.scatter_distance {
+                    self.sound_form.scatterer_dist_min = min.to_string();
+                    self.sound_form.scatterer_dist_max = max.to_string();
+                } else {
+                    self.sound_form.scatterer_dist_min.clear();
+                    self.sound_form.scatterer_dist_max.clear();
+                }
+                self.sound_form.scatterer_max_polyphony =
+                    format_opt_display(scatterer.max_polyphony);
+            } else {
+                self.sound_form.scatterer_sources.clear();
+                self.sound_form.scatterer_spawn_min = DEFAULT_SCATTERER_SPAWN_MIN.to_string();
+                self.sound_form.scatterer_spawn_max = DEFAULT_SCATTERER_SPAWN_MAX.to_string();
+                self.sound_form.scatterer_dist_min.clear();
+                self.sound_form.scatterer_dist_max.clear();
+                self.sound_form.scatterer_max_polyphony.clear();
+            }
+            self.clear_scatterer_source_draft();
         }
     }
 
@@ -5428,7 +5888,10 @@ impl DesktopController {
     }
 
     pub fn sound_bus_id_picker(&self) -> ReferencePickerOptions {
-        let optional = self.sound_form.kind_index == SOUND_KIND_CONTAINER_INDEX;
+        let optional = matches!(
+            self.sound_form.kind_index,
+            SOUND_KIND_CONTAINER_INDEX | SOUND_KIND_SWITCH_INDEX
+        );
         build_reference_picker_options(&self.available_bus_ids(), &self.sound_form.bus_id, optional)
     }
 
@@ -5485,6 +5948,47 @@ impl DesktopController {
     pub fn pick_layered_layer_src(&mut self, selection: &str) {
         let leaf_ids = self.available_leaf_sound_ids();
         self.sound_form.layered_src_draft = decode_reference_picker_selection(selection, &leaf_ids);
+    }
+
+    pub fn switch_default_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_sound_ids(),
+            &self.sound_form.switch_default,
+            true,
+        )
+    }
+
+    pub fn pick_switch_default(&mut self, selection: &str) {
+        let sound_ids = self.available_sound_ids();
+        self.sound_form.switch_default = decode_reference_picker_selection(selection, &sound_ids);
+    }
+
+    pub fn switch_entry_target_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_sound_ids(),
+            &self.sound_form.switch_entry_target_draft,
+            false,
+        )
+    }
+
+    pub fn pick_switch_entry_target(&mut self, selection: &str) {
+        let sound_ids = self.available_sound_ids();
+        self.sound_form.switch_entry_target_draft =
+            decode_reference_picker_selection(selection, &sound_ids);
+    }
+
+    pub fn scatterer_source_id_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_sound_ids(),
+            &self.sound_form.scatterer_source_id_draft,
+            false,
+        )
+    }
+
+    pub fn pick_scatterer_source_id(&mut self, selection: &str) {
+        let sound_ids = self.available_sound_ids();
+        self.sound_form.scatterer_source_id_draft =
+            decode_reference_picker_selection(selection, &sound_ids);
     }
 
     pub fn snapshot_bus_id_picker(&self) -> ReferencePickerOptions {
@@ -15393,8 +15897,8 @@ mod tests {
             "master"
         );
 
-        // Save project, inject deferred Switch / Scatterer / SmartLoop sounds into `.studio.json`, reopen,
-        // and verify they display clean badges + read-only guard without panicking or mutating.
+        // Save project, inject Switch / Scatterer / deferred SmartLoop sounds into `.studio.json`, reopen,
+        // and verify Switch/Scatterer open editable while SmartLoop remains guarded read-only without mutating.
         assert!(ctrl.save_project_as_to_path(&proj_path.to_string_lossy()));
         let raw_json = fs::read_to_string(&proj_path).unwrap();
         let injected = raw_json.replacen(
@@ -15412,26 +15916,37 @@ mod tests {
         assert_eq!(format_sound_kind_badge(SoundKind::Scatterer), "SCT");
         assert_eq!(format_sound_kind_badge(SoundKind::SmartLoop), "SL");
 
-        for (deferred_id, expected_note) in [
-            ("surface_sw", "M6.2b"),
-            ("birds_sct", "M6.2b"),
-            ("music_loop", "M8"),
-        ] {
-            ctrl.select_sound(deferred_id);
-            let notice = ctrl.selected_deferred_sound_notice();
-            assert!(
-                notice.contains(expected_note),
-                "expected '{expected_note}' notice for {deferred_id}, got '{notice}'"
-            );
-            let before = ctrl.core.project().unwrap().sounds[deferred_id].clone();
-            ctrl.sound_form.bus_id = "master".to_string();
-            ctrl.sound_form.stem = "corrupt".to_string();
-            ctrl.save_sound();
-            assert!(ctrl.status_is_error);
-            assert!(ctrl.status_banner.contains("read-only deferred"));
-            let after = ctrl.core.project().unwrap().sounds[deferred_id].clone();
-            assert_eq!(before, after);
-        }
+        ctrl.select_sound("surface_sw");
+        assert!(ctrl.selected_deferred_sound_notice().is_empty());
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_SWITCH_INDEX);
+        assert_eq!(format_sound_locked_kind_label(SoundKind::Switch), "Switch");
+
+        ctrl.select_sound("birds_sct");
+        assert!(ctrl.selected_deferred_sound_notice().is_empty());
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_SCATTERER_INDEX);
+        assert_eq!(
+            format_sound_locked_kind_label(SoundKind::Scatterer),
+            "Scatterer"
+        );
+
+        ctrl.select_sound("music_loop");
+        let notice = ctrl.selected_deferred_sound_notice();
+        assert!(
+            notice.contains("M8"),
+            "expected 'M8' notice for music_loop, got '{notice}'"
+        );
+        assert_eq!(
+            format_sound_locked_kind_label(SoundKind::SmartLoop),
+            "SmartLoop (read-only)"
+        );
+        let before = ctrl.core.project().unwrap().sounds["music_loop"].clone();
+        ctrl.sound_form.bus_id = "master".to_string();
+        ctrl.sound_form.stem = "corrupt".to_string();
+        ctrl.save_sound();
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.status_banner.contains("read-only deferred"));
+        let after = ctrl.core.project().unwrap().sounds["music_loop"].clone();
+        assert_eq!(before, after);
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -16318,15 +16833,651 @@ mod tests {
         let master_channel = channels.iter().find(|c| c.bus_id == "master").unwrap();
         assert_eq!(master_channel.sound_count, 0);
 
-        // save_sound refuses to overwrite Switch/Scatterer before M6.2b.
-        for id in ["footstep_sw", "birds_sct"] {
-            ctrl.select_sound(id);
-            let before = ctrl.core.project().unwrap().sounds[id].clone();
-            ctrl.sound_form.bus_id = "master".to_string();
-            ctrl.save_sound();
-            assert!(ctrl.status_is_error);
-            assert!(ctrl.status_banner.contains("read-only deferred"));
-            assert_eq!(ctrl.core.project().unwrap().sounds[id], before);
+        // Switch and Scatterer open editable with kind locking in M6.2b.
+        ctrl.select_sound("footstep_sw");
+        assert!(ctrl.selected_deferred_sound_notice().is_empty());
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_SWITCH_INDEX);
+        ctrl.set_sound_kind_index(SOUND_KIND_LEAF_INDEX);
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_SWITCH_INDEX);
+        ctrl.sound_form.switch_hysteresis = "0.25".to_string();
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error);
+        assert_eq!(
+            ctrl.core.project().unwrap().sounds["footstep_sw"]
+                .switch
+                .as_ref()
+                .unwrap()
+                .hysteresis,
+            Some(0.25)
+        );
+
+        ctrl.select_sound("birds_sct");
+        assert!(ctrl.selected_deferred_sound_notice().is_empty());
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_SCATTERER_INDEX);
+        ctrl.set_sound_kind_index(SOUND_KIND_LEAF_INDEX);
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_SCATTERER_INDEX);
+        ctrl.sound_form.scatterer_max_polyphony = "6".to_string();
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error);
+        assert_eq!(
+            ctrl.core.project().unwrap().sounds["birds_sct"]
+                .scatterer
+                .as_ref()
+                .unwrap()
+                .max_polyphony,
+            Some(6)
+        );
+    }
+
+    #[test]
+    fn desktop_controller_switch_and_scatterer_authoring_round_trips_and_exports_three_modes() {
+        let root = temp_dir("switch-scatterer-roundtrip");
+        let grass_wav = root.join("wav/foot_grass.wav");
+        let stone_wav = root.join("wav/foot_stone.wav");
+        let bird_a_wav = root.join("wav/bird_a.wav");
+        let bird_b_wav = root.join("wav/bird_b.wav");
+        let tail_wav = root.join("wav/tail_whoosh.wav");
+        fs::create_dir_all(grass_wav.parent().unwrap()).unwrap();
+        for wav in [&grass_wav, &stone_wav, &bird_a_wav, &bird_b_wav, &tail_wav] {
+            fs::write(wav, make_test_wav(1, 48_000, 16, 4800)).unwrap();
         }
+        let proj_path = root.join("switch_scatterer_roundtrip.studio.json");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_name_input = "Switch Scatterer Roundtrip".to_string();
+        ctrl.apply_metadata();
+        assert!(ctrl.save_project_as_to_path(&proj_path.to_string_lossy()));
+
+        // Buses (master + sfx + music [SC])
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.bus_form = BusFormState {
+            id: "sfx".to_string(),
+            gain: "0.9".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.bus_form = BusFormState {
+            id: "music".to_string(),
+            gain: "0.8".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "1.0".to_string(),
+            sidechain_enabled: true,
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        for (id, wav) in [
+            ("foot_grass", &grass_wav),
+            ("foot_stone", &stone_wav),
+            ("bird_a", &bird_a_wav),
+            ("bird_b", &bird_b_wav),
+            ("tail_whoosh", &tail_wav),
+        ] {
+            ctrl.start_new_sound();
+            ctrl.sound_form.id = id.to_string();
+            ctrl.sound_form.bus_id = "sfx".to_string();
+            ctrl.sound_form.bank_id = "core".to_string();
+            ctrl.sound_form.source_path = wav.to_string_lossy().into_owned();
+            ctrl.save_sound();
+            assert!(
+                !ctrl.status_is_error,
+                "failed creating {id}: {}",
+                ctrl.status_banner
+            );
+        }
+
+        // Create Switch sound: add entries, edit & rename key, remove extra entry, optional bus + default + hysteresis.
+        ctrl.start_new_sound();
+        let dirty_before_sw = ctrl.has_unsaved_changes;
+        ctrl.set_sound_kind_index(SOUND_KIND_SWITCH_INDEX);
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_SWITCH_INDEX);
+        assert!(ctrl.sound_form.bus_id.is_empty());
+        assert_eq!(ctrl.has_unsaved_changes, dirty_before_sw);
+
+        ctrl.sound_form.id = "surface_sw".to_string();
+        ctrl.pick_sound_bus_id("sfx");
+        ctrl.sound_form.switch_group = "surface".to_string();
+        ctrl.sound_form.switch_hysteresis = "0.2".to_string();
+        ctrl.pick_switch_default("foot_grass");
+
+        ctrl.sound_form.switch_entry_key_draft = "0".to_string();
+        ctrl.pick_switch_entry_target("foot_grass");
+        ctrl.commit_switch_entry();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.sound_form.switch_entry_key_draft = "temp".to_string();
+        ctrl.pick_switch_entry_target("foot_stone");
+        ctrl.commit_switch_entry();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.sound_form.switch_entry_key_draft = "extra".to_string();
+        ctrl.pick_switch_entry_target("tail_whoosh");
+        ctrl.commit_switch_entry();
+        ctrl.remove_switch_entry("extra");
+
+        // Edit and rename key 'temp' -> '1'
+        ctrl.select_switch_entry("temp");
+        assert_eq!(
+            ctrl.sound_form.switch_selected_entry_key.as_deref(),
+            Some("temp")
+        );
+        ctrl.sound_form.switch_entry_key_draft = "1".to_string();
+        ctrl.commit_switch_entry();
+        assert!(!ctrl.status_is_error);
+        assert!(ctrl.sound_form.switch_selected_entry_key.is_none());
+
+        ctrl.sound_form.pitch_var = "0.05".to_string();
+        ctrl.sound_form.ducking_enabled = true;
+        ctrl.append_sound_ducking_bus("music [SC]");
+        ctrl.sound_form.ducking_intensity = "0.4".to_string();
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.active_sound_id(), Some("surface_sw"));
+
+        // Create Scatterer sound: default spawn rate "500"/"2000" without dirtying when starting new.
+        ctrl.start_new_sound();
+        let dirty_before = ctrl.has_unsaved_changes;
+        ctrl.set_sound_kind_index(SOUND_KIND_SCATTERER_INDEX);
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_SCATTERER_INDEX);
+        assert_eq!(ctrl.sound_form.scatterer_spawn_min, "500");
+        assert_eq!(ctrl.sound_form.scatterer_spawn_max, "2000");
+        assert!(ctrl.sound_form.bus_id.is_empty());
+        assert_eq!(ctrl.has_unsaved_changes, dirty_before);
+
+        ctrl.sound_form.id = "forest_sct".to_string();
+        ctrl.sound_form.scatterer_spawn_min = "300".to_string();
+        ctrl.sound_form.scatterer_spawn_max = "900".to_string();
+        ctrl.sound_form.scatterer_dist_min = "2.5".to_string();
+        ctrl.sound_form.scatterer_dist_max = "12".to_string();
+        ctrl.sound_form.scatterer_max_polyphony = "5".to_string();
+        ctrl.pick_sound_tail("tail_whoosh");
+
+        ctrl.pick_scatterer_source_id("bird_a");
+        ctrl.commit_scatterer_source();
+        ctrl.pick_scatterer_source_id("bird_b");
+        ctrl.sound_form.scatterer_source_weight_draft = "1.5".to_string();
+        ctrl.commit_scatterer_source();
+        ctrl.pick_scatterer_source_id("tail_whoosh");
+        ctrl.commit_scatterer_source();
+        ctrl.remove_scatterer_source(2);
+
+        // Edit source #2 weight -> 2.5 and move up to #1, then back down to #2
+        ctrl.select_scatterer_source(1);
+        ctrl.sound_form.scatterer_source_weight_draft = "2.5".to_string();
+        ctrl.commit_scatterer_source();
+        ctrl.move_scatterer_source_up(1);
+        assert_eq!(ctrl.sound_form.scatterer_sources[0].sound_id(), "bird_b");
+        ctrl.move_scatterer_source_down(0);
+        assert_eq!(ctrl.sound_form.scatterer_sources[0].sound_id(), "bird_a");
+        assert_eq!(ctrl.sound_form.scatterer_sources[1].sound_id(), "bird_b");
+
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.active_sound_id(), Some("forest_sct"));
+
+        // Verify Visual Mixer counts routed Switch (5 leaves + 1 routed Switch = 6; Scatterer not counted).
+        let sfx_ch = ctrl
+            .mixer_channels()
+            .into_iter()
+            .find(|c| c.bus_id == "sfx")
+            .unwrap();
+        assert_eq!(sfx_ch.sound_count, 6);
+
+        // Both Switch & Scatterer appear in Events Target Sound ID picker.
+        ctrl.start_new_event();
+        let target_opts = ctrl.event_target_picker().options;
+        assert!(target_opts.contains(&"surface_sw".to_string()));
+        assert!(target_opts.contains(&"forest_sct".to_string()));
+
+        // Wire play events for export verification.
+        ctrl.event_form.id = "play_surface".to_string();
+        ctrl.pick_event_target("surface_sw");
+        ctrl.save_event_action();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.start_new_event();
+        ctrl.event_form.id = "play_forest".to_string();
+        ctrl.pick_event_target("forest_sct");
+        ctrl.event_form.allow_tail = true;
+        ctrl.save_event_action();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.save_project();
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Reopen `.studio.json` and confirm Switch & Scatterer fields survived round-trip.
+        assert!(ctrl.request_open_project(Some(proj_path.to_string_lossy().into_owned())));
+        ctrl.select_sound("surface_sw");
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_SWITCH_INDEX);
+        assert_eq!(ctrl.sound_form.bus_id, "sfx");
+        assert_eq!(ctrl.sound_form.switch_group, "surface");
+        assert_eq!(ctrl.sound_form.switch_hysteresis, "0.2");
+        assert_eq!(ctrl.sound_form.switch_default, "foot_grass");
+        assert_eq!(
+            ctrl.sound_form.switch_entries,
+            BTreeMap::from([
+                ("0".to_string(), "foot_grass".to_string()),
+                ("1".to_string(), "foot_stone".to_string()),
+            ])
+        );
+        assert_eq!(ctrl.sound_form.pitch_var, "0.05");
+        assert!(ctrl.sound_form.ducking_enabled);
+
+        ctrl.select_sound("forest_sct");
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_SCATTERER_INDEX);
+        assert!(ctrl.sound_form.bus_id.is_empty());
+        assert_eq!(ctrl.sound_form.scatterer_spawn_min, "300");
+        assert_eq!(ctrl.sound_form.scatterer_spawn_max, "900");
+        assert_eq!(ctrl.sound_form.scatterer_dist_min, "2.5");
+        assert_eq!(ctrl.sound_form.scatterer_dist_max, "12");
+        assert_eq!(ctrl.sound_form.scatterer_max_polyphony, "5");
+        assert_eq!(ctrl.sound_form.tail, "tail_whoosh");
+        assert_eq!(
+            ctrl.sound_form.scatterer_sources,
+            vec![
+                ContainerSourceItem::SoundId("bird_a".to_string()),
+                ContainerSourceItem::Weighted {
+                    id: "bird_b".to_string(),
+                    weight: 2.5,
+                },
+            ]
+        );
+
+        // Export in all 3 modes.
+        for (mode_idx, sub_dir, sentinel) in [
+            (0, "out_combined", "scenegrid.config.json"),
+            (1, "out_split", "sound-map.json"),
+            (2, "out_ts", "index.ts"),
+        ] {
+            let out_dir = root.join(sub_dir);
+            ctrl.packaging_mode_index = mode_idx;
+            ctrl.export_output_dir_input = out_dir.to_string_lossy().into_owned();
+            ctrl.apply_export_settings();
+            ctrl.export_package();
+            assert!(
+                !ctrl.status_is_error,
+                "export {sub_dir} failed: {}",
+                ctrl.status_banner
+            );
+            assert!(out_dir.join(sentinel).is_file(), "missing {sentinel}");
+        }
+
+        let split_manifest =
+            fs::read_to_string(root.join("out_split/sound-manifest.json")).unwrap();
+        assert!(!split_manifest.contains("\"surface_sw\""));
+        assert!(!split_manifest.contains("\"forest_sct\""));
+        assert!(split_manifest.contains("\"bird_a\""));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_switch_and_scatterer_safe_rename_and_undo_redo() {
+        let mut ctrl = DesktopController::new();
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.bus_form = BusFormState {
+            id: "sfx".to_string(),
+            gain: "0.9".to_string(),
+            send_target: "master".to_string(),
+            send_gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+
+        for id in ["step_a", "bird_a", "tail_leaf"] {
+            ctrl.start_new_sound();
+            ctrl.sound_form.id = id.to_string();
+            ctrl.sound_form.bus_id = "sfx".to_string();
+            ctrl.sound_form.bank_id = "core".to_string();
+            ctrl.save_sound();
+        }
+
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_SWITCH_INDEX);
+        ctrl.sound_form.id = "surface_sw".to_string();
+        ctrl.pick_sound_bus_id("sfx");
+        ctrl.sound_form.switch_group = "surface".to_string();
+        ctrl.pick_switch_default("step_a");
+        ctrl.sound_form.switch_entry_key_draft = "0".to_string();
+        ctrl.pick_switch_entry_target("step_a");
+        ctrl.commit_switch_entry();
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_SCATTERER_INDEX);
+        ctrl.sound_form.id = "birds_sct".to_string();
+        ctrl.pick_scatterer_source_id("bird_a");
+        ctrl.commit_scatterer_source();
+        ctrl.pick_sound_tail("tail_leaf");
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error);
+
+        // 1. Rename referenced leaf 'step_a' -> 'step_grass': Switch entry + defaultSwitch update + undo/redo.
+        ctrl.select_sound("step_a");
+        ctrl.rename_selected_sound("step_grass");
+        assert!(!ctrl.status_is_error);
+        ctrl.select_sound("surface_sw");
+        assert_eq!(ctrl.sound_form.switch_default, "step_grass");
+        assert_eq!(
+            ctrl.sound_form.switch_entries.get("0").map(String::as_str),
+            Some("step_grass")
+        );
+
+        ctrl.undo();
+        ctrl.select_sound("surface_sw");
+        assert_eq!(ctrl.sound_form.switch_default, "step_a");
+        assert_eq!(
+            ctrl.sound_form.switch_entries.get("0").map(String::as_str),
+            Some("step_a")
+        );
+        ctrl.redo();
+        ctrl.select_sound("surface_sw");
+        assert_eq!(ctrl.sound_form.switch_default, "step_grass");
+
+        // 2. Rename Switch bus 'sfx' -> 'foley': Switch.bus_id updates + undo/redo.
+        ctrl.select_bus("sfx");
+        ctrl.rename_selected_bus("foley");
+        assert!(!ctrl.status_is_error);
+        ctrl.select_sound("surface_sw");
+        assert_eq!(ctrl.sound_form.bus_id, "foley");
+        ctrl.undo();
+        ctrl.select_sound("surface_sw");
+        assert_eq!(ctrl.sound_form.bus_id, "sfx");
+        ctrl.redo();
+        ctrl.select_sound("surface_sw");
+        assert_eq!(ctrl.sound_form.bus_id, "foley");
+
+        // 3. Rename Switch and Scatterer themselves and verify undo/redo restores IDs.
+        ctrl.select_sound("surface_sw");
+        ctrl.rename_selected_sound("ground_sw");
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.active_sound_id(), Some("ground_sw"));
+
+        ctrl.select_sound("birds_sct");
+        ctrl.rename_selected_sound("ambient_birds_sct");
+        assert!(!ctrl.status_is_error);
+        assert_eq!(ctrl.active_sound_id(), Some("ambient_birds_sct"));
+
+        ctrl.undo();
+        assert!(ctrl.snapshot.sounds.iter().any(|s| s.id == "birds_sct"));
+        ctrl.undo();
+        assert!(ctrl.snapshot.sounds.iter().any(|s| s.id == "surface_sw"));
+        ctrl.redo();
+        assert!(ctrl.snapshot.sounds.iter().any(|s| s.id == "ground_sw"));
+        ctrl.redo();
+        assert!(
+            ctrl.snapshot
+                .sounds
+                .iter()
+                .any(|s| s.id == "ambient_birds_sct")
+        );
+    }
+
+    #[test]
+    fn desktop_controller_switch_and_scatterer_malformed_inputs_reject_with_zero_mutation() {
+        let mut ctrl = DesktopController::new();
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.start_new_sound();
+        ctrl.sound_form.id = "leaf_a".to_string();
+        ctrl.sound_form.bus_id = "master".to_string();
+        ctrl.sound_form.bank_id = "core".to_string();
+        ctrl.save_sound();
+
+        let rev_before = ctrl.history_state().current_revision;
+        let sounds_before = ctrl.snapshot.sounds.clone();
+
+        // Switch malformed entry & hysteresis checks.
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_SWITCH_INDEX);
+        ctrl.sound_form.id = "bad_sw".to_string();
+        ctrl.sound_form.switch_group = "surface".to_string();
+
+        ctrl.sound_form.switch_entry_key_draft.clear();
+        ctrl.pick_switch_entry_target("leaf_a");
+        ctrl.commit_switch_entry();
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.sound_form.switch_entries.is_empty());
+
+        ctrl.sound_form.switch_entry_key_draft = "0".to_string();
+        ctrl.sound_form.switch_entry_target_draft.clear();
+        ctrl.commit_switch_entry();
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.sound_form.switch_entries.is_empty());
+
+        // Colliding key rename during edit is rejected.
+        ctrl.sound_form.switch_entry_key_draft = "0".to_string();
+        ctrl.pick_switch_entry_target("leaf_a");
+        ctrl.commit_switch_entry();
+        ctrl.sound_form.switch_entry_key_draft = "1".to_string();
+        ctrl.pick_switch_entry_target("leaf_a");
+        ctrl.commit_switch_entry();
+        ctrl.select_switch_entry("0");
+        ctrl.sound_form.switch_entry_key_draft = "1".to_string();
+        ctrl.commit_switch_entry();
+        assert!(ctrl.status_is_error);
+        assert_eq!(ctrl.sound_form.switch_entries.len(), 2);
+
+        ctrl.sound_form.switch_hysteresis = "not_a_number".to_string();
+        ctrl.save_sound();
+        assert!(ctrl.status_is_error);
+        assert_eq!(ctrl.history_state().current_revision, rev_before);
+        assert_eq!(ctrl.snapshot.sounds, sounds_before);
+
+        // Scatterer malformed source weight, spawnRate, partial scatterDistance, and non-integer maxPolyphony.
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_SCATTERER_INDEX);
+        ctrl.sound_form.id = "bad_sct".to_string();
+
+        ctrl.pick_scatterer_source_id("leaf_a");
+        ctrl.sound_form.scatterer_source_weight_draft = "bad".to_string();
+        ctrl.commit_scatterer_source();
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.sound_form.scatterer_sources.is_empty());
+
+        ctrl.sound_form.scatterer_source_weight_draft = "0".to_string();
+        ctrl.commit_scatterer_source();
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.sound_form.scatterer_sources.is_empty());
+
+        ctrl.sound_form.scatterer_source_weight_draft.clear();
+        ctrl.commit_scatterer_source();
+        assert!(!ctrl.status_is_error);
+
+        ctrl.sound_form.scatterer_spawn_min = "abc".to_string();
+        ctrl.save_sound();
+        assert!(ctrl.status_is_error);
+        assert_eq!(ctrl.history_state().current_revision, rev_before);
+
+        ctrl.sound_form.scatterer_spawn_min = "500".to_string();
+        ctrl.sound_form.scatterer_dist_min = "2.0".to_string();
+        ctrl.sound_form.scatterer_dist_max.clear();
+        ctrl.save_sound();
+        assert!(ctrl.status_is_error);
+        assert_eq!(ctrl.history_state().current_revision, rev_before);
+
+        ctrl.sound_form.scatterer_dist_min.clear();
+        ctrl.sound_form.scatterer_max_polyphony = "2.5".to_string();
+        ctrl.save_sound();
+        assert!(ctrl.status_is_error);
+        assert_eq!(ctrl.history_state().current_revision, rev_before);
+        assert_eq!(ctrl.snapshot.sounds, sounds_before);
+    }
+
+    #[test]
+    fn desktop_controller_switch_and_scatterer_diagnostics_and_navigate_to_diagnostic() {
+        let mut ctrl = DesktopController::new();
+        ctrl.core
+            .upsert_bus_from_input(BusUpsertInput {
+                id: "master".to_string(),
+                gain: 1.0,
+                send_target: None,
+                send_gain: None,
+                filter: None,
+                sidechain: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_bank_from_input(BankUpsertInput {
+                id: "bank_b".to_string(),
+                sounds: vec![],
+            })
+            .unwrap();
+        for (id, bank) in [("leaf_a", "core"), ("leaf_b", "bank_b")] {
+            ctrl.core
+                .upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+                    id: id.to_string(),
+                    bus_id: "master".to_string(),
+                    asset_stem: None,
+                    source_path: None,
+                    bank_id: Some(bank.to_string()),
+                    manifest_priority_high: false,
+                    is_loop: false,
+                    pitch_var: None,
+                    volume_var: None,
+                    random_offset: None,
+                    voice_priority: None,
+                    voice_virtualization: None,
+                    chunk_is_looping: false,
+                    ducking: None,
+                    tail: None,
+                    spatial: None,
+                    has_panner: None,
+                })
+                .unwrap();
+        }
+        ctrl.refresh_snapshot("Seeded.", false);
+
+        // 1. Switch errors + SwitchUnusedTailQuirk warning.
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_SWITCH_INDEX);
+        ctrl.sound_form.id = "bad_sw".to_string();
+        ctrl.sound_form.switch_group = "surface".to_string();
+        ctrl.sound_form.switch_hysteresis = "-0.5".to_string();
+        ctrl.pick_sound_tail("leaf_a");
+        ctrl.save_sound();
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.entity_id == "bad_sw" && d.code == "empty_switch_targets")
+        );
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.entity_id == "bad_sw" && d.code == "invalid_switch_hysteresis")
+        );
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.entity_id == "bad_sw" && d.code == "switch_unused_tail_quirk")
+        );
+
+        // 2. Cyclic Switch reference.
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_SWITCH_INDEX);
+        ctrl.sound_form.id = "cycle_sw".to_string();
+        ctrl.sound_form.switch_group = "surface".to_string();
+        ctrl.sound_form.switch_entry_key_draft = "0".to_string();
+        ctrl.pick_switch_entry_target("cycle_sw");
+        ctrl.commit_switch_entry();
+        ctrl.save_sound();
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.entity_id == "cycle_sw" && d.code == "cyclic_sound_reference")
+        );
+
+        // 3. Scatterer errors + warnings.
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_SCATTERER_INDEX);
+        ctrl.sound_form.id = "bad_sct".to_string();
+        ctrl.pick_scatterer_source_id("leaf_a");
+        ctrl.commit_scatterer_source();
+        ctrl.pick_scatterer_source_id("leaf_b");
+        ctrl.commit_scatterer_source();
+        ctrl.sound_form.scatterer_spawn_min = "800".to_string();
+        ctrl.sound_form.scatterer_spawn_max = "200".to_string();
+        ctrl.sound_form.scatterer_max_polyphony = "0".to_string();
+        ctrl.sound_form.pitch_var = "0.1".to_string();
+        ctrl.sound_form.ducking_enabled = true;
+        ctrl.append_sound_ducking_bus("master");
+        ctrl.save_sound();
+
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.entity_id == "bad_sct" && d.code == "invalid_scatterer_spawn_rate")
+        );
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.entity_id == "bad_sct" && d.code == "invalid_scatterer_max_polyphony")
+        );
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.entity_id == "bad_sct" && d.code == "scatterer_cross_bank_children")
+        );
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.entity_id == "bad_sct" && d.code == "scatterer_unused_variation_quirk")
+        );
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.entity_id == "bad_sct" && d.code == "scatterer_unused_ducking_quirk")
+        );
+
+        // 4. navigate_to_diagnostic opens populated Switch and Scatterer editors and clears hiding filters.
+        let sw_diag_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| d.entity_id == "bad_sw")
+            .unwrap();
+        ctrl.select_tab(TAB_BUSES);
+        ctrl.set_sound_filter("definitely_no_match");
+        ctrl.set_explorer_filter("definitely_no_match");
+        ctrl.navigate_to_diagnostic(sw_diag_idx);
+        assert_eq!(ctrl.active_tab, TAB_SOUNDS);
+        assert_eq!(ctrl.sound_form.id, "bad_sw");
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_SWITCH_INDEX);
+        assert_eq!(ctrl.sound_form.switch_group, "surface");
+        assert!(ctrl.sound_filter.is_empty());
+        assert!(ctrl.explorer_filter.is_empty());
+
+        let sct_diag_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| d.entity_id == "bad_sct")
+            .unwrap();
+        ctrl.select_tab(TAB_EVENTS);
+        ctrl.set_sound_filter("definitely_no_match");
+        ctrl.set_explorer_filter("definitely_no_match");
+        ctrl.navigate_to_diagnostic(sct_diag_idx);
+        assert_eq!(ctrl.active_tab, TAB_SOUNDS);
+        assert_eq!(ctrl.sound_form.id, "bad_sct");
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_SCATTERER_INDEX);
+        assert_eq!(ctrl.sound_form.scatterer_sources.len(), 2);
+        assert!(ctrl.sound_filter.is_empty());
+        assert!(ctrl.explorer_filter.is_empty());
     }
 }

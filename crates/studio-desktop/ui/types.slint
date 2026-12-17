@@ -64,6 +64,21 @@ export struct LayeredLayerRow {
     can-move-down: bool,
 }
 
+export struct SwitchEntryRow {
+    key: string,
+    target-sound-id: string,
+    selected: bool,
+}
+
+export struct ScattererSourceRow {
+    index: int,
+    label: string,
+    summary: string,
+    selected: bool,
+    can-move-up: bool,
+    can-move-down: bool,
+}
+
 export struct BankRow {
     id: string,
     declared-id: string,
@@ -265,7 +280,7 @@ export global AppState {
     in-out property <string> bus-form-filter-reverb-time: "";
     in-out property <string> bus-form-filter-reverb-decay: "";
 
-    // Sound editor form (Leaf, Container, Layered)
+    // Sound editor form (Leaf, Container, Layered, Switch, Scatterer)
     in-out property <int> sound-form-kind-index: 0;
     in property <string> sound-form-deferred-notice: "";
     in property <string> sound-form-locked-kind-label: "";
@@ -317,6 +332,32 @@ export global AppState {
     in-out property <string> layered-delay-draft: "0";
     in-out property <string> layered-volume-draft: "1.0";
     in-out property <string> layered-rate-draft: "1.0";
+
+    // Switch sound editor state
+    in-out property <string> sound-form-switch-group: "";
+    in property <[SwitchEntryRow]> switch-entries: [];
+    in property <string> switch-selected-entry-key: "";
+    in-out property <string> switch-entry-key-draft: "";
+    in property <[string]> switch-entry-target-options: [];
+    in-out property <int> switch-entry-target-index: 0;
+    in property <bool> switch-entry-target-missing: false;
+    in property <[string]> switch-default-options: [];
+    in-out property <int> switch-default-index: 0;
+    in property <bool> switch-default-missing: false;
+    in-out property <string> sound-form-switch-hysteresis: "";
+
+    // Scatterer sound editor state
+    in property <[ScattererSourceRow]> scatterer-sources: [];
+    in property <int> scatterer-selected-source-index: -1;
+    in property <[string]> scatterer-source-id-options: [];
+    in-out property <int> scatterer-source-id-index: 0;
+    in property <bool> scatterer-source-id-missing: false;
+    in-out property <string> scatterer-source-weight-draft: "";
+    in-out property <string> sound-form-scatterer-spawn-min: "500";
+    in-out property <string> sound-form-scatterer-spawn-max: "2000";
+    in-out property <string> sound-form-scatterer-dist-min: "";
+    in-out property <string> sound-form-scatterer-dist-max: "";
+    in-out property <string> sound-form-scatterer-max-polyphony: "";
 
     // Bank editor form
     in-out property <string> bank-form-id: "core";
@@ -465,6 +506,19 @@ export global AppActions {
     callback remove-layered-layer(int);
     callback move-layered-layer-up(int);
     callback move-layered-layer-down(int);
+    callback pick-switch-default(string);
+    callback pick-switch-entry-target(string);
+    callback commit-switch-entry();
+    callback select-switch-entry(string);
+    callback cancel-switch-entry-edit();
+    callback remove-switch-entry(string);
+    callback pick-scatterer-source-id(string);
+    callback commit-scatterer-source();
+    callback select-scatterer-source(int);
+    callback cancel-scatterer-source-edit();
+    callback remove-scatterer-source(int);
+    callback move-scatterer-source-up(int);
+    callback move-scatterer-source-down(int);
 
     callback save-bank();
     callback rename-bank(string);

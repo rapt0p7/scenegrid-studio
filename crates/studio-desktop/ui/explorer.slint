@@ -139,13 +139,25 @@ component TreeEntityItem inherits Rectangle {
             label: root.item.kind-badge;
             fg: root.item.kind-badge == "CNT"
                 ? Theme.info
-                : (root.item.kind-badge == "LYR" ? Theme.send-badge : Theme.warning);
+                : (root.item.kind-badge == "LYR"
+                    ? Theme.send-badge
+                    : (root.item.kind-badge == "SW"
+                        ? Theme.spatial
+                        : (root.item.kind-badge == "SCT" ? Theme.success : Theme.warning)));
             bg: root.item.kind-badge == "CNT"
                 ? Theme.info-subtle
-                : (root.item.kind-badge == "LYR" ? Theme.send-badge-subtle : Theme.warning-subtle);
+                : (root.item.kind-badge == "LYR"
+                    ? Theme.send-badge-subtle
+                    : (root.item.kind-badge == "SW"
+                        ? Theme.spatial-subtle
+                        : (root.item.kind-badge == "SCT" ? Theme.success-subtle : Theme.warning-subtle)));
             border: root.item.kind-badge == "CNT"
                 ? Theme.info-border
-                : (root.item.kind-badge == "LYR" ? Theme.send-badge-border : Theme.warning-border);
+                : (root.item.kind-badge == "LYR"
+                    ? Theme.send-badge-border
+                    : (root.item.kind-badge == "SW"
+                        ? Theme.spatial-border
+                        : (root.item.kind-badge == "SCT" ? Theme.success-border : Theme.warning-border)));
         }
 
         if root.item.has-filter : BadgePill {
