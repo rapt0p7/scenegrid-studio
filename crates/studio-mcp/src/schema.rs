@@ -12,7 +12,7 @@ pub struct McpToolDefinition {
     pub input_schema: Value,
 }
 
-/// Returns the deterministic catalog of all M1–M3 MCP tools exposed by `studio-mcp`.
+/// Returns the deterministic catalog of all M1–M6.1a MCP tools exposed by `studio-mcp`.
 pub fn list_tools() -> Vec<McpToolDefinition> {
     vec![
         // Lifecycle & Status (8)
@@ -201,7 +201,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
                 &["bus_id", "target_bus"],
             ),
         ),
-        // Sounds & WAV Assets (M1 + M3.4a + M5.1) (5)
+        // Sounds & WAV Assets (M1 + M3.4a + M5.1 + M6.1a) (7)
         tool(
             "upsert_leaf_sound",
             "Creates or updates a leaf sound, optional source WAV asset, single-bank membership, and M3.4a ducking/tail/spatial/hasPanner properties.",
@@ -262,33 +262,8 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
                         "chunk_is_looping",
                         bool_default_false("Sets CLI alias metadata chunk_is_looping when true."),
                     ),
-                    (
-                        "ducking",
-                        json!({
-                            "oneOf": [
-                                {
-                                    "type": "object",
-                                    "properties": {
-                                        "target": {
-                                            "oneOf": [
-                                                { "type": "string" },
-                                                { "type": "array", "items": { "type": "string" } },
-                                                { "type": "null" }
-                                            ]
-                                        },
-                                        "intensity": { "type": ["number", "null"] }
-                                    },
-                                    "additionalProperties": false
-                                },
-                                { "type": "null" }
-                            ],
-                            "description": "Optional sidechain ducking trigger targeting one or more buses."
-                        }),
-                    ),
-                    (
-                        "tail",
-                        nullable_string_schema("Optional tail asset/behavior tag."),
-                    ),
+                    ("ducking", nullable_sound_ducking_schema()),
+                    ("tail", nullable_string_schema("Optional tail SoundId.")),
                     (
                         "spatial",
                         json!({
@@ -322,8 +297,109 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
             ),
         ),
         tool(
+            "upsert_container_sound",
+            "Creates or updates a bank-exempt Container composite sound (isContainer: true) with playback mode, bare or weighted sources, and optional bus/ranges/variation/ducking/tail.",
+            object_schema(
+                [
+                    ("id", string_schema("Canonical SoundId.")),
+                    (
+                        "bus_id",
+                        nullable_string_schema(
+                            "Optional BusId override (when omitted, inherits selected child bus).",
+                        ),
+                    ),
+                    (
+                        "mode",
+                        json!({
+                            "type": "string",
+                            "enum": ["random", "random_no_repeat", "sequence"],
+                            "description": "Container playback selection mode."
+                        }),
+                    ),
+                    (
+                        "sources",
+                        json!({
+                            "type": "array",
+                            "items": {
+                                "oneOf": [
+                                    { "type": "string" },
+                                    {
+                                        "type": "object",
+                                        "properties": {
+                                            "id": { "type": "string" },
+                                            "weight": { "type": "number" }
+                                        },
+                                        "required": ["id", "weight"],
+                                        "additionalProperties": false
+                                    }
+                                ]
+                            },
+                            "description": "Non-empty list of bare SoundId strings or weighted { id, weight } items."
+                        }),
+                    ),
+                    (
+                        "volume_range",
+                        nullable_range_tuple_schema("Optional [min, max] volume range tuple."),
+                    ),
+                    (
+                        "pitch_range",
+                        nullable_range_tuple_schema("Optional [min, max] pitch range tuple."),
+                    ),
+                    (
+                        "pitch_var",
+                        nullable_number_schema("Optional playback pitch randomization range."),
+                    ),
+                    (
+                        "volume_var",
+                        nullable_number_schema("Optional playback volume randomization range."),
+                    ),
+                    (
+                        "random_offset",
+                        nullable_number_schema("Optional random start offset in seconds."),
+                    ),
+                    ("ducking", nullable_sound_ducking_schema()),
+                    ("tail", nullable_string_schema("Optional tail SoundId.")),
+                ],
+                &["id", "mode", "sources"],
+            ),
+        ),
+        tool(
+            "upsert_layered_sound",
+            "Creates or updates a Layered composite sound (isLayered: true) with required BusId, single-bank assignment, ordered layer entries, and optional ducking.",
+            object_schema(
+                [
+                    ("id", string_schema("Canonical SoundId.")),
+                    ("bus_id", string_schema("Existing target BusId.")),
+                    (
+                        "bank_id",
+                        nullable_string_schema("Optional BankId for single-bank assignment."),
+                    ),
+                    (
+                        "layers",
+                        json!({
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "src": { "type": "string", "description": "Referenced manifest-backed leaf SoundId." },
+                                    "delay": { "type": "number", "description": "Layer delay in milliseconds (>= 0)." },
+                                    "volume": { "type": "number", "description": "Layer linear volume (>= 0, default 1.0)." },
+                                    "rate": { "type": "number", "description": "Layer playback rate (> 0, default 1.0)." }
+                                },
+                                "required": ["src", "delay", "volume", "rate"],
+                                "additionalProperties": false
+                            },
+                            "description": "Non-empty list of layered leaf sound entries."
+                        }),
+                    ),
+                    ("ducking", nullable_sound_ducking_schema()),
+                ],
+                &["id", "bus_id", "layers"],
+            ),
+        ),
+        tool(
             "rename_sound",
-            "Atomically renames an existing sound and updates every tail, bank membership, and event action reference.",
+            "Atomically renames an existing sound and updates every tail, Container.sources, Layered.layers[].src, bank membership, and event action reference.",
             rename_entity_schema("sound", "SoundId"),
         ),
         tool(
@@ -791,6 +867,44 @@ fn bus_filter_override_schema() -> Value {
             { "type": "null" }
         ],
         "description": "Omit to inherit base bus filter, pass null to explicitly clear/bypass, or supply a filter object to override."
+    })
+}
+
+fn nullable_sound_ducking_schema() -> Value {
+    json!({
+        "oneOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "oneOf": [
+                            { "type": "string" },
+                            { "type": "array", "items": { "type": "string" } },
+                            { "type": "null" }
+                        ]
+                    },
+                    "intensity": { "type": ["number", "null"] }
+                },
+                "additionalProperties": false
+            },
+            { "type": "null" }
+        ],
+        "description": "Optional sidechain ducking trigger targeting one or more buses."
+    })
+}
+
+fn nullable_range_tuple_schema(description: &str) -> Value {
+    json!({
+        "oneOf": [
+            {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 2,
+                "maxItems": 2
+            },
+            { "type": "null" }
+        ],
+        "description": description
     })
 }
 

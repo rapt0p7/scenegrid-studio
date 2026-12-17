@@ -11,9 +11,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use super::model::{
-    BiquadFilterType, BusFilterConfig, DEFAULT_RAM_QUOTA_MB, DuckingTarget, ExportPackagingMode,
-    LARGE_ASSET_WARNING_MB, ManifestPriority, SnapshotFilterOverride, SnapshotSendOverride,
-    SoundKind, SpatialDistanceModel, SpatialPanningModel, SpatialSetting, StudioProject,
+    BiquadFilterType, BusFilterConfig, ContainerMode, ContainerSourceItem, DEFAULT_RAM_QUOTA_MB,
+    DuckingTarget, ExportPackagingMode, LARGE_ASSET_WARNING_MB, ManifestPriority,
+    SnapshotFilterOverride, SnapshotSendOverride, SoundKind, SpatialDistanceModel,
+    SpatialPanningModel, SpatialSetting, StudioProject,
 };
 use super::pcm;
 use super::validation::{
@@ -272,6 +273,53 @@ struct LeafSoundDto {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ContainerSoundDto {
+    is_container: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bus_id: Option<String>,
+    mode: ContainerMode,
+    sources: Vec<ContainerSourceItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    volume_range: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pitch_range: Option<[f64; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    variation: Option<VariationDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ducking: Option<SoundDuckingDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tail: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LayerDto {
+    src: String,
+    delay: f64,
+    volume: f64,
+    rate: f64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LayeredSoundDto {
+    is_layered: bool,
+    bus_id: String,
+    layers: Vec<LayerDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ducking: Option<SoundDuckingDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum SoundMapEntryDto {
+    Leaf(LeafSoundDto),
+    Container(ContainerSoundDto),
+    Layered(LayeredSoundDto),
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct StopOptionsDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     allow_tail: Option<bool>,
@@ -361,7 +409,7 @@ struct SceneGridCombinedConfig {
     manifest: BTreeMap<String, ManifestEntryDto>,
     buses: BTreeMap<String, BusDto>,
     snapshots: BTreeMap<String, SnapshotDto>,
-    sound_map: BTreeMap<String, LeafSoundDto>,
+    sound_map: BTreeMap<String, SoundMapEntryDto>,
     events: BTreeMap<String, EventDto>,
     banks: BTreeMap<String, BankDto>,
     precalculated_sizes: BTreeMap<String, f64>,
@@ -1253,7 +1301,11 @@ fn check_existing_export_directory_staleness(
             serde_json::from_str::<serde_json::Value>(&raw)
     {
         for existing_sound_id in entries.keys() {
-            if !project.sounds.contains_key(existing_sound_id) {
+            if !project
+                .sounds
+                .get(existing_sound_id)
+                .is_some_and(|s| s.kind == SoundKind::Leaf)
+            {
                 report.push_warning(
                     DiagnosticCode::StaleExportArtifact,
                     EntityType::Project,
@@ -1656,44 +1708,89 @@ fn normalize_project_config(
     let sound_map = project
         .sounds
         .iter()
-        .map(|(sound_id, sound)| {
+        .filter_map(|(sound_id, sound)| {
             let variation = sound.variation.as_ref().map(|v| VariationDto {
                 pitch_var: v.pitch_var,
                 volume_var: v.volume_var,
                 random_offset: v.random_offset,
             });
-            let voice = sound.voice.as_ref().map(|v| VoiceDto {
-                priority: v.priority,
-                virtualization: v.virtualization,
-            });
             let ducking = sound.ducking.as_ref().map(|d| SoundDuckingDto {
                 target: d.target.clone(),
                 intensity: d.intensity,
             });
-            let spatial = sound.spatial.as_ref().map(|s| match s {
-                SpatialSetting::Bool(flag) => SpatialSettingDto::Bool(*flag),
-                SpatialSetting::Config(cfg) => SpatialSettingDto::Config(SpatialConfigDto {
-                    distance_model: cfg.distance_model,
-                    panning_model: cfg.panning_model,
-                    ref_distance: cfg.ref_distance,
-                    max_distance: cfg.max_distance,
-                    rolloff_factor: cfg.rolloff_factor,
-                }),
-            });
-            let has_panner = sound.has_panner.filter(|enabled| *enabled);
-            (
-                sound_id.clone(),
-                LeafSoundDto {
-                    bus_id: sound.bus_id.clone(),
-                    is_loop: sound.is_loop,
-                    variation,
-                    voice,
-                    ducking,
-                    tail: sound.tail.clone(),
-                    spatial,
-                    has_panner,
-                },
-            )
+
+            let entry = match sound.kind {
+                SoundKind::Leaf => {
+                    let voice = sound.voice.as_ref().map(|v| VoiceDto {
+                        priority: v.priority,
+                        virtualization: v.virtualization,
+                    });
+                    let spatial = sound.spatial.as_ref().map(|s| match s {
+                        SpatialSetting::Bool(flag) => SpatialSettingDto::Bool(*flag),
+                        SpatialSetting::Config(cfg) => {
+                            SpatialSettingDto::Config(SpatialConfigDto {
+                                distance_model: cfg.distance_model,
+                                panning_model: cfg.panning_model,
+                                ref_distance: cfg.ref_distance,
+                                max_distance: cfg.max_distance,
+                                rolloff_factor: cfg.rolloff_factor,
+                            })
+                        }
+                    });
+                    let has_panner = sound.has_panner.filter(|enabled| *enabled);
+                    SoundMapEntryDto::Leaf(LeafSoundDto {
+                        bus_id: sound.bus_id.clone(),
+                        is_loop: sound.is_loop,
+                        variation,
+                        voice,
+                        ducking,
+                        tail: sound.tail.clone(),
+                        spatial,
+                        has_panner,
+                    })
+                }
+                SoundKind::Container => {
+                    let cfg = sound
+                        .container
+                        .as_ref()
+                        .expect("validated container sound has container config");
+                    SoundMapEntryDto::Container(ContainerSoundDto {
+                        is_container: true,
+                        bus_id: sound.effective_bus_id().map(ToString::to_string),
+                        mode: cfg.mode,
+                        sources: cfg.sources.clone(),
+                        volume_range: cfg.volume_range,
+                        pitch_range: cfg.pitch_range,
+                        variation,
+                        ducking,
+                        tail: sound.tail.clone(),
+                    })
+                }
+                SoundKind::Layered => {
+                    let cfg = sound
+                        .layered
+                        .as_ref()
+                        .expect("validated layered sound has layered config");
+                    SoundMapEntryDto::Layered(LayeredSoundDto {
+                        is_layered: true,
+                        bus_id: sound.bus_id.clone(),
+                        layers: cfg
+                            .layers
+                            .iter()
+                            .map(|layer| LayerDto {
+                                src: layer.src.clone(),
+                                delay: layer.delay,
+                                volume: layer.volume,
+                                rate: layer.rate,
+                            })
+                            .collect(),
+                        ducking,
+                    })
+                }
+                SoundKind::SmartLoop | SoundKind::Switch | SoundKind::Scatterer => return None,
+            };
+
+            Some((sound_id.clone(), entry))
         })
         .collect();
 
@@ -1826,6 +1923,9 @@ fn build_aliases(project: &StudioProject) -> BTreeMap<String, AliasEntryDto> {
     let mut aliases = BTreeMap::new();
 
     for (sound_id, sound) in &project.sounds {
+        if sound.kind != SoundKind::Leaf {
+            continue;
+        }
         let force_structured = sound
             .cli_alias
             .as_ref()

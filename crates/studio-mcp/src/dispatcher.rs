@@ -10,10 +10,11 @@ use serde_json::{Map, Value, json};
 use studio_core::StudioCore;
 use studio_core::operations::{
     ApplicationStatus, BankUpsertInput, BusFilterConfig, BusSidechainConfig, BusUpsertInput,
-    EventActionInput, ExportConfigUpdate, HistoryStateView, LeafSoundUpsertInput, OperationError,
-    PackagingModeOption, ProjectMetadataUpdate, RenameEntityOutcome, SnapshotBusGainInput,
-    SnapshotBusOverrideInput, SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig,
-    SpatialSetting, WavAssetUpsertInput,
+    ContainerMode, ContainerSoundUpsertInput, ContainerSourceItem, EventActionInput,
+    ExportConfigUpdate, HistoryStateView, LayerConfig, LayeredSoundUpsertInput,
+    LeafSoundUpsertInput, OperationError, PackagingModeOption, ProjectMetadataUpdate,
+    RenameEntityOutcome, SnapshotBusGainInput, SnapshotBusOverrideInput, SnapshotFilterOverride,
+    SnapshotSendOverride, SoundDuckingConfig, SpatialSetting, WavAssetUpsertInput,
 };
 use studio_core::scenegrid::CompatibilityStatus;
 
@@ -251,6 +252,44 @@ impl McpToolDispatcher {
                         tail: args.tail,
                         spatial: args.spatial,
                         has_panner: args.has_panner,
+                    })?;
+                Ok(json!({
+                    "id": id,
+                    "history": self.core.history_state(),
+                }))
+            }
+            "upsert_container_sound" => {
+                let args: UpsertContainerSoundArgs = parse_args(name, arguments)?;
+                let id = args.id.trim().to_string();
+                self.core
+                    .upsert_container_sound_from_input(ContainerSoundUpsertInput {
+                        id: args.id,
+                        bus_id: args.bus_id,
+                        mode: args.mode,
+                        sources: args.sources,
+                        volume_range: args.volume_range,
+                        pitch_range: args.pitch_range,
+                        pitch_var: args.pitch_var,
+                        volume_var: args.volume_var,
+                        random_offset: args.random_offset,
+                        ducking: args.ducking,
+                        tail: args.tail,
+                    })?;
+                Ok(json!({
+                    "id": id,
+                    "history": self.core.history_state(),
+                }))
+            }
+            "upsert_layered_sound" => {
+                let args: UpsertLayeredSoundArgs = parse_args(name, arguments)?;
+                let id = args.id.trim().to_string();
+                self.core
+                    .upsert_layered_sound_from_input(LayeredSoundUpsertInput {
+                        id: args.id,
+                        bus_id: args.bus_id,
+                        bank_id: args.bank_id,
+                        layers: args.layers,
+                        ducking: args.ducking,
                     })?;
                 Ok(json!({
                     "id": id,
@@ -783,6 +822,42 @@ struct UpsertLeafSoundArgs {
     spatial: Option<SpatialSetting>,
     #[serde(default)]
     has_panner: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpsertContainerSoundArgs {
+    id: String,
+    #[serde(default)]
+    bus_id: Option<String>,
+    mode: ContainerMode,
+    sources: Vec<ContainerSourceItem>,
+    #[serde(default)]
+    volume_range: Option<[f64; 2]>,
+    #[serde(default)]
+    pitch_range: Option<[f64; 2]>,
+    #[serde(default)]
+    pitch_var: Option<f64>,
+    #[serde(default)]
+    volume_var: Option<f64>,
+    #[serde(default)]
+    random_offset: Option<f64>,
+    #[serde(default)]
+    ducking: Option<SoundDuckingConfig>,
+    #[serde(default)]
+    tail: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpsertLayeredSoundArgs {
+    id: String,
+    bus_id: String,
+    #[serde(default)]
+    bank_id: Option<String>,
+    layers: Vec<LayerConfig>,
+    #[serde(default)]
+    ducking: Option<SoundDuckingConfig>,
 }
 
 #[derive(Deserialize)]

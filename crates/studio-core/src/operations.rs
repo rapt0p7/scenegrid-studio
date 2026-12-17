@@ -8,9 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::scenegrid::SceneGridBoundaryInfo;
 pub use crate::scenegrid::model::{
-    BiquadFilterType, BusFilterConfig, BusSidechainConfig, DuckingTarget, EventAction,
-    EventActionKind, ExportPackagingMode, SnapshotFilterOverride, SnapshotSendOverride,
-    SoundDuckingConfig, SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting,
+    BiquadFilterType, BusFilterConfig, BusSidechainConfig, ContainerConfig, ContainerMode,
+    ContainerSourceItem, DuckingTarget, EventAction, EventActionKind, ExportPackagingMode,
+    LayerConfig, LayeredConfig, SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig,
+    SoundKind, SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting,
     StopOptions,
 };
 use crate::scenegrid::validation::{Diagnostic, EntityType, ValidationReport};
@@ -153,6 +154,42 @@ pub struct LeafSoundUpsertInput {
     pub has_panner: Option<bool>,
 }
 
+/// Composite `Container` sound upsert input (`isContainer: true`, optional `bus_id`, bank-exempt).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContainerSoundUpsertInput {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus_id: Option<String>,
+    pub mode: ContainerMode,
+    pub sources: Vec<ContainerSourceItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_range: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch_range: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch_var: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_var: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub random_offset: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ducking: Option<SoundDuckingConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail: Option<String>,
+}
+
+/// Composite `Layered` sound upsert input (`isLayered: true`, required `bus_id`, single-bank membership).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayeredSoundUpsertInput {
+    pub id: String,
+    pub bus_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bank_id: Option<String>,
+    pub layers: Vec<LayerConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ducking: Option<SoundDuckingConfig>,
+}
+
 /// Milestone 1 bank upsert input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BankUpsertInput {
@@ -247,12 +284,16 @@ pub struct BusView {
     pub sidechain: Option<BusSidechainConfig>,
 }
 
-/// Read-only view of one Milestone 1 leaf sound.
+/// Read-only view of one sound entry (leaf or composite).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SoundView {
     pub id: String,
-    pub bus_id: String,
-    pub asset_stem: String,
+    #[serde(default)]
+    pub kind: SoundKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_stem: Option<String>,
     pub source_path: String,
     pub bank_id: String,
     pub manifest_priority: String,
@@ -271,6 +312,10 @@ pub struct SoundView {
     pub spatial: Option<SpatialSetting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_panner: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<ContainerConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layered: Option<LayeredConfig>,
 }
 
 /// Read-only view of one bank.

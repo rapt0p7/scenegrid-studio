@@ -13,21 +13,23 @@ pub mod scenegrid;
 
 use operations::{
     ApplicationStatus, AssetPreviewView, BankUpsertInput, BankView, BusUpsertInput, BusView,
-    DiagnosticView, EventActionInput, EventActionView, EventView, ExportConfigUpdate,
-    ExportOutcomeView, ExportPlanPreview, HistoryActionOutcome, HistoryStateView,
-    LeafSoundUpsertInput, OperationError, ProjectMetadataUpdate, ProjectSnapshotView,
-    ProjectSummaryView, RenameEntityOutcome, SnapshotBusGainInput, SnapshotBusOverrideInput,
-    SnapshotBusOverrideView, SnapshotView, SoundView, WavAssetUpsertInput, diagnostics_to_views,
+    ContainerSoundUpsertInput, DiagnosticView, EventActionInput, EventActionView, EventView,
+    ExportConfigUpdate, ExportOutcomeView, ExportPlanPreview, HistoryActionOutcome,
+    HistoryStateView, LayeredSoundUpsertInput, LeafSoundUpsertInput, OperationError,
+    ProjectMetadataUpdate, ProjectSnapshotView, ProjectSummaryView, RenameEntityOutcome,
+    SnapshotBusGainInput, SnapshotBusOverrideInput, SnapshotBusOverrideView, SnapshotView,
+    SoundView, WavAssetUpsertInput, diagnostics_to_views,
 };
 use scenegrid::export::{
     self, ExportBundle, ValidatedWavAsset, WavAssetPlan, WavPackageExportPlan,
     WavPackageExportResult,
 };
 use scenegrid::model::{
-    BankConfig, BusConfig, CliAliasMetadata, DuckingTarget, EventAction, EventActionKind,
-    EventConfig, ExportPackagingMode, ExportSettings, ManifestPriority, SnapshotBusConfig,
-    SnapshotConfig, SnapshotSendOverride, SoundConfig, SoundDuckingConfig, SoundKind, StopOptions,
-    StudioProject, VariationConfig, VoiceConfig, VoiceVirtualization, WavAssetSpec,
+    BankConfig, BusConfig, CliAliasMetadata, ContainerConfig, ContainerSourceItem, DuckingTarget,
+    EventAction, EventActionKind, EventConfig, ExportPackagingMode, ExportSettings, LayerConfig,
+    LayeredConfig, ManifestPriority, SnapshotBusConfig, SnapshotConfig, SnapshotSendOverride,
+    SoundConfig, SoundDuckingConfig, SoundKind, StopOptions, StudioProject, VariationConfig,
+    VoiceConfig, VoiceVirtualization, WavAssetSpec,
 };
 use scenegrid::pcm;
 use scenegrid::validation::{self, DiagnosticCode, EntityType, ValidationReport};
@@ -403,7 +405,7 @@ impl StudioCore {
             }
 
             for (sound_id, sound) in &mut project.sounds {
-                if sound.bus_id == old_id {
+                if sound.kind != SoundKind::Scatterer && sound.bus_id == old_id {
                     sound.bus_id = new_id.to_string();
                     updated_locations.push(format!("sounds.{sound_id}.bus_id"));
                 }
@@ -536,7 +538,9 @@ impl StudioCore {
                 .sounds
                 .remove(old_id)
                 .expect("sound existence verified above");
-            sound.explicit_stem_mapping = sound.asset_stem != new_id;
+            if sound.kind == SoundKind::Leaf {
+                sound.explicit_stem_mapping = sound.asset_stem != new_id;
+            }
             project.sounds.insert(new_id.to_string(), sound);
 
             let mut updated_locations = Vec::new();
@@ -545,6 +549,24 @@ impl StudioCore {
                 if sound.tail.as_deref() == Some(old_id) {
                     sound.tail = Some(new_id.to_string());
                     updated_locations.push(format!("sounds.{sound_id}.tail"));
+                }
+                if let Some(container) = sound.container.as_mut() {
+                    for (idx, item) in container.sources.iter_mut().enumerate() {
+                        if item.sound_id() == old_id {
+                            *item.sound_id_mut() = new_id.to_string();
+                            updated_locations
+                                .push(format!("sounds.{sound_id}.container.sources[{idx}]"));
+                        }
+                    }
+                }
+                if let Some(layered) = sound.layered.as_mut() {
+                    for (idx, layer) in layered.layers.iter_mut().enumerate() {
+                        if layer.src == old_id {
+                            layer.src = new_id.to_string();
+                            updated_locations
+                                .push(format!("sounds.{sound_id}.layered.layers[{idx}].src"));
+                        }
+                    }
                 }
             }
 
@@ -1359,18 +1381,7 @@ impl StudioCore {
             None
         };
 
-        let variation = if input.pitch_var.is_some()
-            || input.volume_var.is_some()
-            || input.random_offset.is_some()
-        {
-            Some(VariationConfig {
-                pitch_var: input.pitch_var,
-                volume_var: input.volume_var,
-                random_offset: input.random_offset,
-            })
-        } else {
-            None
-        };
+        let variation = build_variation(input.pitch_var, input.volume_var, input.random_offset);
 
         let virtualization = input
             .voice_virtualization
@@ -1410,30 +1421,12 @@ impl StudioCore {
         } else {
             None
         };
-        sound.ducking = input.ducking.map(|duck| SoundDuckingConfig {
-            target: duck.target.map(|t| match t {
-                DuckingTarget::Single(s) => DuckingTarget::Single(s.trim().to_string()),
-                DuckingTarget::Multiple(list) => DuckingTarget::Multiple(
-                    list.into_iter().map(|s| s.trim().to_string()).collect(),
-                ),
-            }),
-            intensity: duck.intensity,
-        });
-        sound.tail = input
-            .tail
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
+        sound.ducking = normalize_ducking(input.ducking);
+        sound.tail = normalize_optional_trimmed(input.tail);
         sound.spatial = input.spatial;
         sound.has_panner = input.has_panner;
 
-        let bank_id = input
-            .bank_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToString::to_string);
+        let bank_id = normalize_optional_trimmed(input.bank_id);
 
         let label = format!("Upsert sound '{id}'");
         self.mutate_project(label, |project| {
@@ -1443,15 +1436,87 @@ impl StudioCore {
             project.sounds.insert(id.clone(), sound);
 
             if let Some(bank_id) = bank_id {
-                for (existing_bank_id, bank) in &mut project.banks {
-                    if existing_bank_id != &bank_id {
-                        bank.sounds.retain(|s| s != &id);
-                    }
+                assign_sound_exclusively_to_bank(project, &bank_id, &id);
+            }
+            Ok(())
+        })
+    }
+
+    /// Creates or updates a `Container` composite sound (`isContainer: true`, bank-exempt).
+    pub fn upsert_container_sound_from_input(
+        &mut self,
+        input: ContainerSoundUpsertInput,
+    ) -> Result<(), OperationError> {
+        let id = input.id.trim().to_string();
+        ensure_non_empty_id(EntityType::Sound, &id)?;
+        let _ = self.project_ref()?;
+
+        let bus_id = normalize_optional_trimmed(input.bus_id);
+        let sources = input
+            .sources
+            .into_iter()
+            .map(|item| match item {
+                ContainerSourceItem::SoundId(s) => {
+                    ContainerSourceItem::SoundId(s.trim().to_string())
                 }
-                let target_bank = project.banks.entry(bank_id).or_default();
-                if !target_bank.sounds.iter().any(|s| s == &id) {
-                    target_bank.sounds.push(id);
-                }
+                ContainerSourceItem::Weighted { id: s, weight } => ContainerSourceItem::Weighted {
+                    id: s.trim().to_string(),
+                    weight,
+                },
+            })
+            .collect();
+
+        let mut sound = SoundConfig::container(
+            bus_id,
+            ContainerConfig {
+                mode: input.mode,
+                sources,
+                volume_range: input.volume_range,
+                pitch_range: input.pitch_range,
+            },
+        );
+        sound.variation = build_variation(input.pitch_var, input.volume_var, input.random_offset);
+        sound.ducking = normalize_ducking(input.ducking);
+        sound.tail = normalize_optional_trimmed(input.tail);
+
+        let label = format!("Upsert container sound '{id}'");
+        self.mutate_project(label, |project| {
+            project.sounds.insert(id, sound);
+            Ok(())
+        })
+    }
+
+    /// Creates or updates a `Layered` composite sound (`isLayered: true`) and optional single-bank membership.
+    pub fn upsert_layered_sound_from_input(
+        &mut self,
+        input: LayeredSoundUpsertInput,
+    ) -> Result<(), OperationError> {
+        let id = input.id.trim().to_string();
+        ensure_non_empty_id(EntityType::Sound, &id)?;
+        let _ = self.project_ref()?;
+
+        let bus_id = input.bus_id.trim().to_string();
+        let layers = input
+            .layers
+            .into_iter()
+            .map(|layer| LayerConfig {
+                src: layer.src.trim().to_string(),
+                delay: layer.delay,
+                volume: layer.volume,
+                rate: layer.rate,
+            })
+            .collect();
+
+        let mut sound = SoundConfig::layered(bus_id, LayeredConfig { layers });
+        sound.ducking = normalize_ducking(input.ducking);
+
+        let bank_id = normalize_optional_trimmed(input.bank_id);
+
+        let label = format!("Upsert layered sound '{id}'");
+        self.mutate_project(label, |project| {
+            project.sounds.insert(id.clone(), sound);
+            if let Some(bank_id) = bank_id {
+                assign_sound_exclusively_to_bank(project, &bank_id, &id);
             }
             Ok(())
         })
@@ -1846,9 +1911,9 @@ impl StudioCore {
             .sounds
             .iter()
             .map(|(id, sound)| {
-                let source_path = project
-                    .assets
-                    .get(&sound.asset_stem)
+                let source_path = sound
+                    .effective_asset_stem()
+                    .and_then(|stem| project.assets.get(stem))
                     .and_then(|spec| spec.source_path.clone())
                     .unwrap_or_default();
                 let (pitch_var, volume_var, random_offset) = match sound.variation {
@@ -1866,20 +1931,26 @@ impl StudioCore {
                     ),
                     None => (None, String::new()),
                 };
+                let manifest_priority = if sound.kind == SoundKind::Leaf {
+                    match sound.manifest_priority {
+                        ManifestPriority::Low => "low".to_string(),
+                        ManifestPriority::High => "high".to_string(),
+                    }
+                } else {
+                    String::new()
+                };
                 SoundView {
                     id: id.clone(),
-                    bus_id: sound.bus_id.clone(),
-                    asset_stem: sound.asset_stem.clone(),
+                    kind: sound.kind,
+                    bus_id: sound.effective_bus_id().map(ToString::to_string),
+                    asset_stem: sound.effective_asset_stem().map(ToString::to_string),
                     source_path,
                     bank_id: sound_to_bank
                         .get(id.as_str())
                         .copied()
                         .unwrap_or("")
                         .to_string(),
-                    manifest_priority: match sound.manifest_priority {
-                        ManifestPriority::Low => "low".to_string(),
-                        ManifestPriority::High => "high".to_string(),
-                    },
+                    manifest_priority,
                     is_loop: sound.is_loop.unwrap_or(false),
                     pitch_var,
                     volume_var,
@@ -1895,6 +1966,8 @@ impl StudioCore {
                     tail: sound.tail.clone(),
                     spatial: sound.spatial.clone(),
                     has_panner: sound.has_panner,
+                    container: sound.container.clone(),
+                    layered: sound.layered.clone(),
                 }
             })
             .collect();
@@ -2657,6 +2730,53 @@ fn out_of_range_event_action_error(
         ),
     );
     OperationError::ValidationFailed(report)
+}
+
+fn normalize_optional_trimmed(raw: Option<String>) -> Option<String> {
+    raw.as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+fn normalize_ducking(ducking: Option<SoundDuckingConfig>) -> Option<SoundDuckingConfig> {
+    ducking.map(|duck| SoundDuckingConfig {
+        target: duck.target.map(|t| match t {
+            DuckingTarget::Single(s) => DuckingTarget::Single(s.trim().to_string()),
+            DuckingTarget::Multiple(list) => {
+                DuckingTarget::Multiple(list.into_iter().map(|s| s.trim().to_string()).collect())
+            }
+        }),
+        intensity: duck.intensity,
+    })
+}
+
+fn build_variation(
+    pitch_var: Option<f64>,
+    volume_var: Option<f64>,
+    random_offset: Option<f64>,
+) -> Option<VariationConfig> {
+    if pitch_var.is_some() || volume_var.is_some() || random_offset.is_some() {
+        Some(VariationConfig {
+            pitch_var,
+            volume_var,
+            random_offset,
+        })
+    } else {
+        None
+    }
+}
+
+fn assign_sound_exclusively_to_bank(project: &mut StudioProject, bank_id: &str, sound_id: &str) {
+    for (existing_bank_id, bank) in &mut project.banks {
+        if existing_bank_id != bank_id {
+            bank.sounds.retain(|s| s != sound_id);
+        }
+    }
+    let target_bank = project.banks.entry(bank_id.to_string()).or_default();
+    if !target_bank.sounds.iter().any(|s| s == sound_id) {
+        target_bank.sounds.push(sound_id.to_string());
+    }
 }
 
 fn normalize_optional_dir_setting(

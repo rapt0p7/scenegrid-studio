@@ -10,11 +10,11 @@ use std::path::{Path, PathBuf};
 
 use studio_core::StudioCore;
 use studio_core::operations::{
-    ApplicationStatus, BankUpsertInput, BusUpsertInput, DiagnosticView, EventAction,
-    EventActionInput, ExportConfigUpdate, ExportOutcomeView, ExportPlanPreview,
-    HistoryActionOutcome, HistoryStateView, LeafSoundUpsertInput, OperationError,
-    ProjectMetadataUpdate, ProjectSnapshotView, RenameEntityOutcome, SnapshotBusGainInput,
-    SnapshotBusOverrideInput, WavAssetUpsertInput,
+    ApplicationStatus, BankUpsertInput, BusUpsertInput, ContainerSoundUpsertInput, DiagnosticView,
+    EventAction, EventActionInput, ExportConfigUpdate, ExportOutcomeView, ExportPlanPreview,
+    HistoryActionOutcome, HistoryStateView, LayeredSoundUpsertInput, LeafSoundUpsertInput,
+    OperationError, ProjectMetadataUpdate, ProjectSnapshotView, RenameEntityOutcome,
+    SnapshotBusGainInput, SnapshotBusOverrideInput, WavAssetUpsertInput,
 };
 use studio_core::scenegrid::export::{
     ExportBundle, ValidatedWavAsset, WavAssetPlan, WavPackageExportPlan, WavPackageExportResult,
@@ -191,6 +191,22 @@ impl<'a> McpAdapter<'a> {
         input: LeafSoundUpsertInput,
     ) -> Result<(), OperationError> {
         self.core.upsert_leaf_sound_from_input(input)
+    }
+
+    /// Creates or updates a `Container` composite sound via `StudioCore`.
+    pub fn upsert_container_sound_from_input(
+        &mut self,
+        input: ContainerSoundUpsertInput,
+    ) -> Result<(), OperationError> {
+        self.core.upsert_container_sound_from_input(input)
+    }
+
+    /// Creates or updates a `Layered` composite sound and optional single-bank membership via `StudioCore`.
+    pub fn upsert_layered_sound_from_input(
+        &mut self,
+        input: LayeredSoundUpsertInput,
+    ) -> Result<(), OperationError> {
+        self.core.upsert_layered_sound_from_input(input)
     }
 
     /// Removes an existing sound via `StudioCore`.

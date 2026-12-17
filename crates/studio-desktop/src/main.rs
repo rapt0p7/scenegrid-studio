@@ -546,8 +546,8 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         .into_iter()
         .map(|s| SoundRow {
             id: s.id.clone().into(),
-            bus_id: s.bus_id.clone().into(),
-            stem: s.asset_stem.clone().into(),
+            bus_id: controller::format_sound_bus_display(s).into(),
+            stem: controller::format_sound_stem_display(s).into(),
             bank_id: s.bank_id.clone().into(),
             priority: s.manifest_priority.clone().into(),
             is_loop: s.is_loop,
@@ -644,7 +644,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         .into_iter()
         .map(|s| ExplorerEntityRow {
             id: s.id.clone().into(),
-            subtitle: s.bus_id.clone().into(),
+            subtitle: controller::format_sound_explorer_subtitle(s).into(),
             selected: ctrl.active_tab == controller::TAB_SOUNDS
                 && selected_explorer_id.as_deref() == Some(s.id.as_str()),
             has_filter: false,

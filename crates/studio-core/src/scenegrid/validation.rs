@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::model::{
-    BusFilterConfig, DEFAULT_RAM_QUOTA_MB, DuckingTarget, EventActionKind, LARGE_ASSET_WARNING_MB,
-    ManifestPriority, SnapshotConfig, SnapshotFilterOverride, SnapshotSendOverride,
-    SoundDuckingConfig, SoundKind, SpatialSetting, StudioProject,
+    BusFilterConfig, ContainerMode, ContainerSourceItem, DEFAULT_RAM_QUOTA_MB, DuckingTarget,
+    EventActionKind, LARGE_ASSET_WARNING_MB, ManifestPriority, SnapshotConfig,
+    SnapshotFilterOverride, SnapshotSendOverride, SoundConfig, SoundDuckingConfig, SoundKind,
+    SpatialSetting, StudioProject, VariationConfig,
 };
 use super::pcm;
 
@@ -59,6 +60,19 @@ pub enum DiagnosticCode {
     CyclicBusSend,
     DeferredFeatureUnsupported,
     InvalidSoundOption,
+    MissingCompositeConfig,
+    EmptyContainerSources,
+    InvalidContainerSourceWeight,
+    InvalidContainerRange,
+    CyclicSoundReference,
+    EmptyLayeredLayers,
+    InvalidLayerOption,
+    LayeredNonManifestSource,
+    ContainerCrossBankChildren,
+    ContainerRandomNoRepeatTwoSourcesQuirk,
+    ContainerUnusedRangeQuirk,
+    ContainerUnusedTailQuirk,
+    LayeredUnusedVolumeQuirk,
     DuckingTargetSidechainDisabled,
     InvalidDuckingConfig,
     DuckingMultiTargetIntensityQuirk,
@@ -577,142 +591,724 @@ fn validate_sounds(project: &StudioProject, report: &mut ValidationReport) {
             );
         }
 
-        if sound.kind != SoundKind::Leaf {
-            report.push_error(
-                DiagnosticCode::DeferredFeatureUnsupported,
-                EntityType::Sound,
-                sound_id,
-                format!("sounds.{sound_id}.kind"),
-                format!(
-                    "Sound '{sound_id}' uses deferred Milestone kind '{:?}'. Milestone 1 supports leaf sounds only.",
-                    sound.kind
-                ),
-            );
-            continue;
-        }
-
-        if !project.buses.contains_key(&sound.bus_id) {
-            report.push_error(
-                DiagnosticCode::UnknownBusReference,
-                EntityType::Sound,
-                sound_id,
-                format!("sounds.{sound_id}.bus_id"),
-                format!(
-                    "Sound '{sound_id}' references unknown bus '{}'.",
-                    sound.bus_id
-                ),
-            );
-        }
-
-        if !pcm::is_valid_single_dot_stem(&sound.asset_stem) {
-            report.push_error(
-                DiagnosticCode::InvalidAssetStem,
-                EntityType::Sound,
-                sound_id,
-                format!("sounds.{sound_id}.asset_stem"),
-                format!(
-                    "Sound '{sound_id}' has invalid asset_stem '{}': expected single-dot stem ([A-Za-z0-9_-]+).",
-                    sound.asset_stem
-                ),
-            );
-        } else if !project.assets.contains_key(&sound.asset_stem) {
-            report.push_error(
-                DiagnosticCode::MissingAssetSpec,
-                EntityType::Sound,
-                sound_id,
-                format!("sounds.{sound_id}.asset_stem"),
-                format!(
-                    "Sound '{sound_id}' references asset stem '{}', which is missing from project assets.",
-                    sound.asset_stem
-                ),
-            );
-        }
-
-        if let Some(ref variation) = sound.variation {
-            if let Some(pitch) = variation.pitch_var
-                && (!pitch.is_finite() || pitch < 0.0)
-            {
+        match sound.kind {
+            SoundKind::Switch | SoundKind::Scatterer | SoundKind::SmartLoop => {
                 report.push_error(
-                    DiagnosticCode::InvalidSoundOption,
+                    DiagnosticCode::DeferredFeatureUnsupported,
                     EntityType::Sound,
                     sound_id,
-                    format!("sounds.{sound_id}.variation.pitch_var"),
-                    format!("Sound '{sound_id}' pitch_var must be finite and >= 0.0, got {pitch}."),
-                );
-            }
-            if let Some(vol) = variation.volume_var
-                && (!vol.is_finite() || vol < 0.0)
-            {
-                report.push_error(
-                    DiagnosticCode::InvalidSoundOption,
-                    EntityType::Sound,
-                    sound_id,
-                    format!("sounds.{sound_id}.variation.volume_var"),
-                    format!("Sound '{sound_id}' volume_var must be finite and >= 0.0, got {vol}."),
-                );
-            }
-            if let Some(offset) = variation.random_offset
-                && (!offset.is_finite() || offset < 0.0)
-            {
-                report.push_error(
-                    DiagnosticCode::InvalidSoundOption,
-                    EntityType::Sound,
-                    sound_id,
-                    format!("sounds.{sound_id}.variation.random_offset"),
+                    format!("sounds.{sound_id}.kind"),
                     format!(
-                        "Sound '{sound_id}' random_offset must be finite and >= 0.0, got {offset}."
+                        "Sound '{sound_id}' uses deferred Milestone kind '{:?}'.",
+                        sound.kind
+                    ),
+                );
+            }
+            SoundKind::Leaf => validate_leaf_sound(project, sound_id, sound, report),
+            SoundKind::Container => validate_container_sound(project, sound_id, sound, report),
+            SoundKind::Layered => validate_layered_sound(project, sound_id, sound, report),
+        }
+    }
+
+    detect_composite_sound_cycles(project, report);
+}
+
+fn validate_leaf_sound(
+    project: &StudioProject,
+    sound_id: &str,
+    sound: &SoundConfig,
+    report: &mut ValidationReport,
+) {
+    if sound.container.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.container"),
+            format!("Leaf sound '{sound_id}' must not define container configuration."),
+        );
+    }
+    if sound.layered.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.layered"),
+            format!("Leaf sound '{sound_id}' must not define layered configuration."),
+        );
+    }
+
+    if !project.buses.contains_key(&sound.bus_id) {
+        report.push_error(
+            DiagnosticCode::UnknownBusReference,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.bus_id"),
+            format!(
+                "Sound '{sound_id}' references unknown bus '{}'.",
+                sound.bus_id
+            ),
+        );
+    }
+
+    if !pcm::is_valid_single_dot_stem(&sound.asset_stem) {
+        report.push_error(
+            DiagnosticCode::InvalidAssetStem,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.asset_stem"),
+            format!(
+                "Sound '{sound_id}' has invalid asset_stem '{}': expected single-dot stem ([A-Za-z0-9_-]+).",
+                sound.asset_stem
+            ),
+        );
+    } else if !project.assets.contains_key(&sound.asset_stem) {
+        report.push_error(
+            DiagnosticCode::MissingAssetSpec,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.asset_stem"),
+            format!(
+                "Sound '{sound_id}' references asset stem '{}', which is missing from project assets.",
+                sound.asset_stem
+            ),
+        );
+    }
+
+    if let Some(ref variation) = sound.variation {
+        validate_sound_variation(sound_id, variation, report);
+    }
+
+    if let Some(ref voice) = sound.voice
+        && let Some(priority) = voice.priority
+        && !priority.is_finite()
+    {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.voice.priority"),
+            format!("Sound '{sound_id}' voice.priority must be finite."),
+        );
+    }
+
+    if let Some(ref ducking) = sound.ducking {
+        validate_sound_ducking(project, sound_id, ducking, report);
+    }
+
+    if let Some(ref tail_id) = sound.tail {
+        validate_sound_tail(project, sound_id, tail_id, report);
+    }
+
+    validate_sound_spatial_and_panner(sound_id, sound, report);
+}
+
+fn validate_container_sound(
+    project: &StudioProject,
+    sound_id: &str,
+    sound: &SoundConfig,
+    report: &mut ValidationReport,
+) {
+    if let Some(bus_id) = sound.effective_bus_id()
+        && !project.buses.contains_key(bus_id)
+    {
+        report.push_error(
+            DiagnosticCode::UnknownBusReference,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.bus_id"),
+            format!("Container sound '{sound_id}' references unknown bus '{bus_id}'."),
+        );
+    }
+
+    if sound.layered.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.layered"),
+            format!("Container sound '{sound_id}' must not define layered configuration."),
+        );
+    }
+    if !sound.asset_stem.is_empty() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.asset_stem"),
+            format!("Container sound '{sound_id}' does not own a WAV asset_stem."),
+        );
+    }
+    if sound.is_loop.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.is_loop"),
+            format!("Container sound '{sound_id}' does not support isLoop."),
+        );
+    }
+    if sound.voice.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.voice"),
+            format!("Container sound '{sound_id}' does not support voice settings."),
+        );
+    }
+    if sound.cli_alias.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.cli_alias"),
+            format!("Container sound '{sound_id}' does not support CLI alias metadata."),
+        );
+    }
+    if sound.spatial.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.spatial"),
+            format!("Container sound '{sound_id}' does not support spatial settings."),
+        );
+        validate_sound_spatial_and_panner(sound_id, sound, report);
+    }
+    if sound.has_panner.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.hasPanner"),
+            format!("Container sound '{sound_id}' does not support hasPanner."),
+        );
+    }
+
+    if let Some(ref variation) = sound.variation {
+        validate_sound_variation(sound_id, variation, report);
+    }
+
+    if let Some(ref ducking) = sound.ducking {
+        validate_sound_ducking(project, sound_id, ducking, report);
+    }
+
+    if let Some(ref tail_id) = sound.tail {
+        validate_sound_tail(project, sound_id, tail_id, report);
+        report.push_warning(
+            DiagnosticCode::ContainerUnusedTailQuirk,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.tail"),
+            format!(
+                "Container sound '{sound_id}' sets tail '{tail_id}'; SceneGrid Console 7dfbcb35 AudioRouter.getTailSoundId() resolves the played leaf child ID and ignores Container.tail."
+            ),
+        );
+    }
+
+    let Some(ref container) = sound.container else {
+        report.push_error(
+            DiagnosticCode::MissingCompositeConfig,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.container"),
+            format!("Container sound '{sound_id}' is missing its container configuration."),
+        );
+        return;
+    };
+
+    if container.sources.is_empty() {
+        report.push_error(
+            DiagnosticCode::EmptyContainerSources,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.container.sources"),
+            format!("Container sound '{sound_id}' must define at least one source."),
+        );
+    } else {
+        for (idx, item) in container.sources.iter().enumerate() {
+            let item_path = format!("sounds.{sound_id}.container.sources[{idx}]");
+            let target_id = item.sound_id();
+            if target_id.trim().is_empty() {
+                report.push_error(
+                    DiagnosticCode::EmptyIdentifier,
+                    EntityType::Sound,
+                    sound_id,
+                    &item_path,
+                    format!("Container sound '{sound_id}' source[{idx}] must not be empty."),
+                );
+            } else if !project.sounds.contains_key(target_id) {
+                report.push_error(
+                    DiagnosticCode::UnknownSoundReference,
+                    EntityType::Sound,
+                    sound_id,
+                    &item_path,
+                    format!(
+                        "Container sound '{sound_id}' source[{idx}] references unknown sound '{target_id}'."
+                    ),
+                );
+            }
+
+            if let ContainerSourceItem::Weighted { weight, .. } = item
+                && (!weight.is_finite() || *weight <= 0.0)
+            {
+                report.push_error(
+                    DiagnosticCode::InvalidContainerSourceWeight,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("{item_path}.weight"),
+                    format!(
+                        "Container sound '{sound_id}' source[{idx}] weight must be finite and > 0.0, got {weight}."
                     ),
                 );
             }
         }
 
-        if let Some(ref voice) = sound.voice
-            && let Some(priority) = voice.priority
-            && !priority.is_finite()
-        {
-            report.push_error(
-                DiagnosticCode::InvalidSoundOption,
+        if container.mode == ContainerMode::RandomNoRepeat && container.sources.len() == 2 {
+            report.push_warning(
+                DiagnosticCode::ContainerRandomNoRepeatTwoSourcesQuirk,
                 EntityType::Sound,
                 sound_id,
-                format!("sounds.{sound_id}.voice.priority"),
-                format!("Sound '{sound_id}' voice.priority must be finite."),
+                format!("sounds.{sound_id}.container.sources"),
+                format!(
+                    "Container sound '{sound_id}' uses random_no_repeat with exactly 2 sources; SceneGrid Console 7dfbcb35 ContainerPlaybackPolicy loops infinitely on the 3rd play when history holds both indices."
+                ),
+            );
+        }
+    }
+
+    if let Some([min, max]) = container.volume_range {
+        let field_path = format!("sounds.{sound_id}.container.volume_range");
+        if !min.is_finite() || !max.is_finite() || min > max {
+            report.push_error(
+                DiagnosticCode::InvalidContainerRange,
+                EntityType::Sound,
+                sound_id,
+                field_path,
+                format!(
+                    "Container sound '{sound_id}' volume_range [{min}, {max}] must be finite with min <= max."
+                ),
+            );
+        } else {
+            report.push_warning(
+                DiagnosticCode::ContainerUnusedRangeQuirk,
+                EntityType::Sound,
+                sound_id,
+                field_path,
+                format!(
+                    "Container sound '{sound_id}' sets volumeRange [{min}, {max}], which is unread at runtime in SceneGrid Console 7dfbcb35."
+                ),
+            );
+        }
+    }
+
+    if let Some([min, max]) = container.pitch_range {
+        let field_path = format!("sounds.{sound_id}.container.pitch_range");
+        if !min.is_finite() || !max.is_finite() || min > max {
+            report.push_error(
+                DiagnosticCode::InvalidContainerRange,
+                EntityType::Sound,
+                sound_id,
+                field_path,
+                format!(
+                    "Container sound '{sound_id}' pitch_range [{min}, {max}] must be finite with min <= max."
+                ),
+            );
+        } else {
+            report.push_warning(
+                DiagnosticCode::ContainerUnusedRangeQuirk,
+                EntityType::Sound,
+                sound_id,
+                field_path,
+                format!(
+                    "Container sound '{sound_id}' sets pitchRange [{min}, {max}], which is unread at runtime in SceneGrid Console 7dfbcb35."
+                ),
+            );
+        }
+    }
+}
+
+fn validate_layered_sound(
+    project: &StudioProject,
+    sound_id: &str,
+    sound: &SoundConfig,
+    report: &mut ValidationReport,
+) {
+    if sound.bus_id.trim().is_empty() || !project.buses.contains_key(&sound.bus_id) {
+        report.push_error(
+            DiagnosticCode::UnknownBusReference,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.bus_id"),
+            format!(
+                "Layered sound '{sound_id}' references unknown or missing bus '{}'.",
+                sound.bus_id
+            ),
+        );
+    }
+
+    if sound.container.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.container"),
+            format!("Layered sound '{sound_id}' must not define container configuration."),
+        );
+    }
+    if !sound.asset_stem.is_empty() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.asset_stem"),
+            format!("Layered sound '{sound_id}' does not own a WAV asset_stem."),
+        );
+    }
+    if sound.is_loop.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.is_loop"),
+            format!("Layered sound '{sound_id}' does not support isLoop."),
+        );
+    }
+    if sound.variation.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.variation"),
+            format!("Layered sound '{sound_id}' does not support variation settings."),
+        );
+    }
+    if sound.voice.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.voice"),
+            format!("Layered sound '{sound_id}' does not support voice settings."),
+        );
+    }
+    if sound.cli_alias.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.cli_alias"),
+            format!("Layered sound '{sound_id}' does not support CLI alias metadata."),
+        );
+    }
+    if sound.tail.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.tail"),
+            format!("Layered sound '{sound_id}' does not support tail."),
+        );
+    }
+    if sound.spatial.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.spatial"),
+            format!("Layered sound '{sound_id}' does not support spatial settings."),
+        );
+    }
+    if sound.has_panner.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.hasPanner"),
+            format!("Layered sound '{sound_id}' does not support hasPanner."),
+        );
+    }
+
+    if let Some(ref ducking) = sound.ducking {
+        validate_sound_ducking(project, sound_id, ducking, report);
+    }
+
+    let Some(ref layered) = sound.layered else {
+        report.push_error(
+            DiagnosticCode::MissingCompositeConfig,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.layered"),
+            format!("Layered sound '{sound_id}' is missing its layered configuration."),
+        );
+        return;
+    };
+
+    if layered.layers.is_empty() {
+        report.push_error(
+            DiagnosticCode::EmptyLayeredLayers,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.layered.layers"),
+            format!("Layered sound '{sound_id}' must define at least one layer."),
+        );
+        return;
+    }
+
+    for (idx, layer) in layered.layers.iter().enumerate() {
+        let layer_path = format!("sounds.{sound_id}.layered.layers[{idx}]");
+        if layer.src.trim().is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::Sound,
+                sound_id,
+                format!("{layer_path}.src"),
+                format!("Layered sound '{sound_id}' layer[{idx}].src must not be empty."),
+            );
+        } else if let Some(target_sound) = project.sounds.get(&layer.src) {
+            if target_sound.kind != SoundKind::Leaf {
+                report.push_error(
+                    DiagnosticCode::LayeredNonManifestSource,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("{layer_path}.src"),
+                    format!(
+                        "Layered sound '{sound_id}' layer[{idx}].src '{}' is {:?}; Console AudioRouter.handleLayering() requires a manifest-backed leaf sound.",
+                        layer.src, target_sound.kind
+                    ),
+                );
+            }
+        } else {
+            report.push_error(
+                DiagnosticCode::UnknownSoundReference,
+                EntityType::Sound,
+                sound_id,
+                format!("{layer_path}.src"),
+                format!(
+                    "Layered sound '{sound_id}' layer[{idx}] references unknown sound '{}'.",
+                    layer.src
+                ),
             );
         }
 
-        if let Some(ref ducking) = sound.ducking {
-            validate_sound_ducking(project, sound_id, ducking, report);
+        if !layer.delay.is_finite() || layer.delay < 0.0 {
+            report.push_error(
+                DiagnosticCode::InvalidLayerOption,
+                EntityType::Sound,
+                sound_id,
+                format!("{layer_path}.delay"),
+                format!(
+                    "Layered sound '{sound_id}' layer[{idx}].delay must be finite and >= 0.0, got {}.",
+                    layer.delay
+                ),
+            );
         }
 
-        if let Some(ref tail_id) = sound.tail {
-            let tail_path = format!("sounds.{sound_id}.tail");
-            if tail_id.is_empty() {
+        if !layer.volume.is_finite() || layer.volume < 0.0 {
+            report.push_error(
+                DiagnosticCode::InvalidLayerOption,
+                EntityType::Sound,
+                sound_id,
+                format!("{layer_path}.volume"),
+                format!(
+                    "Layered sound '{sound_id}' layer[{idx}].volume must be finite and >= 0.0, got {}.",
+                    layer.volume
+                ),
+            );
+        } else if (layer.volume - 1.0).abs() > f64::EPSILON {
+            report.push_warning(
+                DiagnosticCode::LayeredUnusedVolumeQuirk,
+                EntityType::Sound,
+                sound_id,
+                format!("{layer_path}.volume"),
+                format!(
+                    "Layered sound '{sound_id}' layer[{idx}].volume ({}) is not 1.0; SceneGrid Console 7dfbcb35 AudioRouter.handleLayering() does not apply per-layer volume at runtime.",
+                    layer.volume
+                ),
+            );
+        }
+
+        if !layer.rate.is_finite() || layer.rate <= 0.0 {
+            report.push_error(
+                DiagnosticCode::InvalidLayerOption,
+                EntityType::Sound,
+                sound_id,
+                format!("{layer_path}.rate"),
+                format!(
+                    "Layered sound '{sound_id}' layer[{idx}].rate must be finite and > 0.0, got {}.",
+                    layer.rate
+                ),
+            );
+        }
+    }
+}
+
+fn validate_sound_variation(
+    sound_id: &str,
+    variation: &VariationConfig,
+    report: &mut ValidationReport,
+) {
+    if let Some(pitch) = variation.pitch_var
+        && (!pitch.is_finite() || pitch < 0.0)
+    {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.variation.pitch_var"),
+            format!("Sound '{sound_id}' pitch_var must be finite and >= 0.0, got {pitch}."),
+        );
+    }
+    if let Some(vol) = variation.volume_var
+        && (!vol.is_finite() || vol < 0.0)
+    {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.variation.volume_var"),
+            format!("Sound '{sound_id}' volume_var must be finite and >= 0.0, got {vol}."),
+        );
+    }
+    if let Some(offset) = variation.random_offset
+        && (!offset.is_finite() || offset < 0.0)
+    {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.variation.random_offset"),
+            format!("Sound '{sound_id}' random_offset must be finite and >= 0.0, got {offset}."),
+        );
+    }
+}
+
+fn validate_sound_tail(
+    project: &StudioProject,
+    sound_id: &str,
+    tail_id: &str,
+    report: &mut ValidationReport,
+) {
+    let tail_path = format!("sounds.{sound_id}.tail");
+    if tail_id.is_empty() {
+        report.push_error(
+            DiagnosticCode::EmptyIdentifier,
+            EntityType::Sound,
+            sound_id,
+            tail_path,
+            format!("Sound '{sound_id}' tail SoundId must not be empty."),
+        );
+    } else if tail_id == sound_id {
+        report.push_error(
+            DiagnosticCode::SelfSoundTail,
+            EntityType::Sound,
+            sound_id,
+            tail_path,
+            format!("Sound '{sound_id}' cannot reference itself as its own tail."),
+        );
+    } else if !project.sounds.contains_key(tail_id) {
+        report.push_error(
+            DiagnosticCode::UnknownSoundReference,
+            EntityType::Sound,
+            sound_id,
+            tail_path,
+            format!("Sound '{sound_id}' references unknown tail sound '{tail_id}'."),
+        );
+    }
+}
+
+fn detect_composite_sound_cycles(project: &StudioProject, report: &mut ValidationReport) {
+    let mut adjacency = BTreeMap::<&str, BTreeMap<&str, usize>>::new();
+    for (sound_id, sound) in &project.sounds {
+        if sound.kind != SoundKind::Container {
+            continue;
+        }
+        let Some(ref container) = sound.container else {
+            continue;
+        };
+        let edges = adjacency.entry(sound_id.as_str()).or_default();
+        for (idx, item) in container.sources.iter().enumerate() {
+            let target = item.sound_id();
+            if target == sound_id {
                 report.push_error(
-                    DiagnosticCode::EmptyIdentifier,
+                    DiagnosticCode::CyclicSoundReference,
                     EntityType::Sound,
                     sound_id,
-                    tail_path,
-                    format!("Sound '{sound_id}' tail SoundId must not be empty."),
+                    format!("sounds.{sound_id}.container.sources[{idx}]"),
+                    format!("Composite sound '{sound_id}' cannot reference itself in sources."),
                 );
-            } else if tail_id == sound_id {
+            } else if project.sounds.contains_key(target) {
+                edges.entry(target).or_insert(idx);
+            }
+        }
+    }
+
+    let mut visited = BTreeSet::<&str>::new();
+    let mut visiting = BTreeSet::<&str>::new();
+    let mut path = Vec::<&str>::new();
+
+    fn dfs<'a>(
+        sound_id: &'a str,
+        adjacency: &BTreeMap<&'a str, BTreeMap<&'a str, usize>>,
+        visited: &mut BTreeSet<&'a str>,
+        visiting: &mut BTreeSet<&'a str>,
+        path: &mut Vec<&'a str>,
+        report: &mut ValidationReport,
+    ) {
+        if visiting.contains(sound_id) {
+            if let Some(cycle_start) = path.iter().position(|id| *id == sound_id) {
+                let mut cycle: Vec<&str> = path[cycle_start..].to_vec();
+                cycle.push(sound_id);
+                let origin_sound = path.last().copied().unwrap_or(sound_id);
+                let source_idx = adjacency
+                    .get(origin_sound)
+                    .and_then(|targets| targets.get(sound_id))
+                    .copied()
+                    .unwrap_or(0);
                 report.push_error(
-                    DiagnosticCode::SelfSoundTail,
+                    DiagnosticCode::CyclicSoundReference,
                     EntityType::Sound,
-                    sound_id,
-                    tail_path,
-                    format!("Sound '{sound_id}' cannot reference itself as its own tail."),
+                    origin_sound,
+                    format!("sounds.{origin_sound}.container.sources[{source_idx}]"),
+                    format!(
+                        "Composite sound cycle detected across container sources: {}.",
+                        cycle.join(" -> ")
+                    ),
                 );
-            } else if !project.sounds.contains_key(tail_id) {
-                report.push_error(
-                    DiagnosticCode::UnknownSoundReference,
-                    EntityType::Sound,
-                    sound_id,
-                    tail_path,
-                    format!("Sound '{sound_id}' references unknown tail sound '{tail_id}'."),
-                );
+            }
+            return;
+        }
+
+        if visited.contains(sound_id) {
+            return;
+        }
+
+        visiting.insert(sound_id);
+        path.push(sound_id);
+
+        if let Some(targets) = adjacency.get(sound_id) {
+            for target_sound in targets.keys() {
+                dfs(target_sound, adjacency, visited, visiting, path, report);
             }
         }
 
-        validate_sound_spatial_and_panner(sound_id, sound, report);
+        path.pop();
+        visiting.remove(sound_id);
+        visited.insert(sound_id);
+    }
+
+    for sound_id in adjacency.keys() {
+        if !visited.contains(sound_id) {
+            dfs(
+                sound_id,
+                &adjacency,
+                &mut visited,
+                &mut visiting,
+                &mut path,
+                report,
+            );
+        }
     }
 }
 
@@ -983,7 +1579,7 @@ fn validate_banks(project: &StudioProject, report: &mut ValidationReport) {
                 *sound_id,
                 "banks",
                 format!(
-                    "Sound '{sound_id}' belongs to multiple banks [{}]; Milestone 1 requires exactly one bank per leaf sound.",
+                    "Sound '{sound_id}' belongs to multiple banks [{}]; SceneGrid requires exactly one bank per bank-assigned sound.",
                     bank_list.join(", ")
                 ),
             );
@@ -991,16 +1587,45 @@ fn validate_banks(project: &StudioProject, report: &mut ValidationReport) {
     }
 
     for (sound_id, sound) in &project.sounds {
-        if sound.kind == SoundKind::Leaf && !sound_to_banks.contains_key(sound_id.as_str()) {
+        if matches!(sound.kind, SoundKind::Leaf | SoundKind::Layered)
+            && !sound_to_banks.contains_key(sound_id.as_str())
+        {
             report.push_error(
                 DiagnosticCode::SoundMissingFromBanks,
                 EntityType::Sound,
                 sound_id,
                 "banks",
                 format!(
-                    "Leaf sound '{sound_id}' is not assigned to any bank and cannot be loaded."
+                    "Sound '{sound_id}' ({:?}) is not assigned to any bank and cannot be loaded.",
+                    sound.kind
                 ),
             );
+        }
+
+        if sound.kind == SoundKind::Container
+            && let Some(ref container) = sound.container
+        {
+            let mut distinct_banks = BTreeSet::<&str>::new();
+            for item in &container.sources {
+                if let Some(banks) = sound_to_banks.get(item.sound_id()) {
+                    for bank_id in banks {
+                        distinct_banks.insert(*bank_id);
+                    }
+                }
+            }
+            if distinct_banks.len() > 1 {
+                let bank_names: Vec<&str> = distinct_banks.into_iter().collect();
+                report.push_warning(
+                    DiagnosticCode::ContainerCrossBankChildren,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("sounds.{sound_id}.container.sources"),
+                    format!(
+                        "Container '{sound_id}' uses sounds from different banks [{}]; ensure they are loaded together to avoid missing sounds.",
+                        bank_names.join(", ")
+                    ),
+                );
+            }
         }
     }
 }
@@ -1255,13 +1880,19 @@ fn validate_ghost_ducking(project: &StudioProject, report: &mut ValidationReport
     }
 
     for (sound_id, sound) in &project.sounds {
-        if sound.kind != SoundKind::Leaf {
+        if !matches!(
+            sound.kind,
+            SoundKind::Leaf | SoundKind::Container | SoundKind::Layered
+        ) {
             continue;
         }
         let Some(ref ducking) = sound.ducking else {
             continue;
         };
-        let Some(parent_bus) = project.buses.get(&sound.bus_id) else {
+        let Some(bus_id) = sound.effective_bus_id() else {
+            continue;
+        };
+        let Some(parent_bus) = project.buses.get(bus_id) else {
             continue;
         };
 
@@ -1273,7 +1904,7 @@ fn validate_ghost_ducking(project: &StudioProject, report: &mut ValidationReport
         for (snapshot_id, snapshot) in &project.snapshots {
             let logical_gain = snapshot
                 .buses
-                .get(&sound.bus_id)
+                .get(bus_id)
                 .and_then(|b| b.gain)
                 .or(parent_bus.gain)
                 .unwrap_or(1.0);
@@ -1285,8 +1916,7 @@ fn validate_ghost_ducking(project: &StudioProject, report: &mut ValidationReport
                     sound_id,
                     format!("sounds.{sound_id}.ducking"),
                     format!(
-                        "Ghost Ducking Risk: Sound '{sound_id}' on bus '{}' triggers ducking on [{targets_str}]. However, bus '{}' has a logical gain of 0 in snapshot '{snapshot_id}'. This will cause silent ducking.",
-                        sound.bus_id, sound.bus_id
+                        "Ghost Ducking Risk: Sound '{sound_id}' on bus '{bus_id}' triggers ducking on [{targets_str}]. However, bus '{bus_id}' has a logical gain of 0 in snapshot '{snapshot_id}'. This will cause silent ducking."
                     ),
                 );
             }
@@ -1771,6 +2401,9 @@ fn validate_alias_looping(project: &StudioProject, report: &mut ValidationReport
     let mut looping_by_stem = BTreeMap::<&str, Vec<(&str, bool)>>::new();
 
     for (sound_id, sound) in &project.sounds {
+        if sound.kind != SoundKind::Leaf {
+            continue;
+        }
         if let Some(ref alias) = sound.cli_alias
             && let Some(is_looping) = alias.chunk_is_looping
         {

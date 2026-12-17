@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use studio_core::StudioCore;
 use studio_core::operations::{
     BankUpsertInput, BiquadFilterType, BusFilterConfig, BusSidechainConfig, BusUpsertInput,
-    DuckingTarget, EventActionInput, ExportConfigUpdate, LeafSoundUpsertInput, OperationError,
+    ContainerMode, ContainerSoundUpsertInput, ContainerSourceItem, DuckingTarget, EventActionInput,
+    ExportConfigUpdate, LayerConfig, LayeredSoundUpsertInput, LeafSoundUpsertInput, OperationError,
     PackagingModeOption, ProjectMetadataUpdate, SnapshotBusGainInput, SnapshotBusOverrideInput,
     SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig, SpatialConfig,
     SpatialDistanceModel, SpatialPanningModel, SpatialSetting, WavAssetUpsertInput,
@@ -111,6 +112,8 @@ fn list_tools_catalog_is_complete_unique_deterministic_and_dispatchable() {
         "remove_bus",
         "remove_bus_send",
         "upsert_leaf_sound",
+        "upsert_container_sound",
+        "upsert_layered_sound",
         "rename_sound",
         "remove_sound",
         "upsert_wav_asset",
@@ -1358,4 +1361,197 @@ fn safe_rename_tools_refactor_all_domains_support_undo_redo_and_reject_collision
     let _ = adapter.rename_bank("gameplay", "gameplay_v2").unwrap();
     let _ = adapter.rename_sound("footstep_sfx", "step_v2").unwrap();
     let _ = adapter.rename_bus("fx", "fx_v2").unwrap();
+}
+
+#[test]
+fn container_and_layered_mcp_dispatcher_parity_with_rename_and_undo_redo() {
+    let ws = TempDirGuard::new("composite-parity");
+    for stem in ["step_a", "step_b", "step_c", "thud"] {
+        write_pcm_wav(&ws.path.join(format!("wavs/{stem}.wav")), 24_000, 1, 48_000);
+    }
+
+    let mut dispatcher = McpToolDispatcher::new(&ws.path).unwrap();
+    dispatcher
+        .call_tool("create_project", json!({ "project_name": "comp-parity" }))
+        .unwrap();
+    dispatcher
+        .call_tool("upsert_bus", json!({ "id": "master", "gain": 1.0 }))
+        .unwrap();
+    dispatcher
+        .call_tool(
+            "upsert_bus",
+            json!({ "id": "sfx", "gain": 0.9, "send_target": "master", "send_gain": 1.0 }),
+        )
+        .unwrap();
+
+    for stem in ["step_a", "step_b", "step_c", "thud"] {
+        dispatcher
+            .call_tool(
+                "upsert_leaf_sound",
+                json!({
+                    "id": stem,
+                    "bus_id": "sfx",
+                    "source_path": format!("wavs/{stem}.wav"),
+                    "bank_id": "core"
+                }),
+            )
+            .unwrap();
+    }
+
+    dispatcher
+        .call_tool(
+            "upsert_container_sound",
+            json!({
+                "id": "footsteps",
+                "bus_id": null,
+                "mode": "random_no_repeat",
+                "sources": [
+                    "step_a",
+                    { "id": "step_b", "weight": 2.0 },
+                    "step_c"
+                ]
+            }),
+        )
+        .unwrap();
+    dispatcher
+        .call_tool(
+            "upsert_layered_sound",
+            json!({
+                "id": "heavy_hit",
+                "bus_id": "sfx",
+                "bank_id": "core",
+                "layers": [
+                    { "src": "step_a", "delay": 0.0, "volume": 1.0, "rate": 1.0 },
+                    { "src": "thud", "delay": 10.0, "volume": 1.0, "rate": 0.95 }
+                ]
+            }),
+        )
+        .unwrap();
+
+    // Rename referenced leaf sound and bus, then undo/redo.
+    let r_sound = dispatcher
+        .call_tool(
+            "rename_sound",
+            json!({ "old_id": "step_a", "new_id": "step_alpha" }),
+        )
+        .unwrap();
+    assert_eq!(r_sound["changed"], json!(true));
+    assert_eq!(r_sound["updated_references"], json!(3));
+
+    let r_bus = dispatcher
+        .call_tool(
+            "rename_bus",
+            json!({ "old_id": "sfx", "new_id": "combat_sfx" }),
+        )
+        .unwrap();
+    assert_eq!(r_bus["changed"], json!(true));
+    assert_eq!(r_bus["updated_references"], json!(5));
+
+    dispatcher.call_tool("undo", json!({})).unwrap();
+    dispatcher.call_tool("redo", json!({})).unwrap();
+
+    let diag = dispatcher
+        .call_tool("preflight_diagnostics", json!({}))
+        .unwrap();
+    assert_eq!(diag["is_valid"], json!(true));
+    assert_eq!(diag["error_count"], json!(0));
+    assert_eq!(diag["warning_count"], json!(0));
+
+    let mcp_out = ws.path.join("out-mcp");
+    dispatcher
+        .call_tool("export_wav_package", json!({ "output_dir": "out-mcp" }))
+        .unwrap();
+
+    // Mirror exact sequence via direct StudioCore calls.
+    let mut core = StudioCore::new();
+    core.create_project("comp-parity");
+    core.set_project_dir(&ws.path);
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "master".to_string(),
+        gain: 1.0,
+        send_target: None,
+        send_gain: None,
+        filter: None,
+        sidechain: None,
+    })
+    .unwrap();
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "sfx".to_string(),
+        gain: 0.9,
+        send_target: Some("master".to_string()),
+        send_gain: Some(1.0),
+        filter: None,
+        sidechain: None,
+    })
+    .unwrap();
+    for stem in ["step_a", "step_b", "step_c", "thud"] {
+        core.upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+            id: stem.to_string(),
+            bus_id: "sfx".to_string(),
+            asset_stem: None,
+            source_path: Some(format!("wavs/{stem}.wav")),
+            bank_id: Some("core".to_string()),
+            manifest_priority_high: false,
+            is_loop: false,
+            pitch_var: None,
+            volume_var: None,
+            random_offset: None,
+            voice_priority: None,
+            voice_virtualization: None,
+            chunk_is_looping: false,
+            ducking: None,
+            tail: None,
+            spatial: None,
+            has_panner: None,
+        })
+        .unwrap();
+    }
+    core.upsert_container_sound_from_input(ContainerSoundUpsertInput {
+        id: "footsteps".to_string(),
+        bus_id: None,
+        mode: ContainerMode::RandomNoRepeat,
+        sources: vec![
+            ContainerSourceItem::SoundId("step_a".to_string()),
+            ContainerSourceItem::Weighted {
+                id: "step_b".to_string(),
+                weight: 2.0,
+            },
+            ContainerSourceItem::SoundId("step_c".to_string()),
+        ],
+        volume_range: None,
+        pitch_range: None,
+        pitch_var: None,
+        volume_var: None,
+        random_offset: None,
+        ducking: None,
+        tail: None,
+    })
+    .unwrap();
+    core.upsert_layered_sound_from_input(LayeredSoundUpsertInput {
+        id: "heavy_hit".to_string(),
+        bus_id: "sfx".to_string(),
+        bank_id: Some("core".to_string()),
+        layers: vec![
+            LayerConfig::new("step_a", 0.0, 1.0, 1.0),
+            LayerConfig::new("thud", 10.0, 1.0, 0.95),
+        ],
+        ducking: None,
+    })
+    .unwrap();
+    core.rename_sound("step_a", "step_alpha").unwrap();
+    core.rename_bus("sfx", "combat_sfx").unwrap();
+    core.undo().unwrap();
+    core.redo().unwrap();
+
+    let direct_out = ws.path.join("out-direct");
+    core.export_wav_package(&direct_out).unwrap();
+
+    assert_eq!(
+        collect_relative_files(&mcp_out),
+        collect_relative_files(&direct_out)
+    );
+    assert_eq!(
+        dispatcher.core().save_project_to_string().unwrap(),
+        core.save_project_to_string().unwrap()
+    );
 }

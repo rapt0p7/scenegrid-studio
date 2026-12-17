@@ -29,6 +29,14 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Ok(Option::deserialize(deserializer)?.unwrap_or_default())
+}
+
 /// User-selectable export packaging mode generated from one normalized project model.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -338,7 +346,7 @@ impl BusConfig {
     }
 }
 
-/// Discriminator used by preflight to enforce Milestone 1 leaf-only sound scope.
+/// Discriminator for sound entry variants in `StudioProject.sounds`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SoundKind {
@@ -349,6 +357,108 @@ pub enum SoundKind {
     SmartLoop,
     Switch,
     Scatterer,
+}
+
+/// Playback selection policy for a `Container` composite sound (`ContainerMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerMode {
+    Random,
+    RandomNoRepeat,
+    Sequence,
+}
+
+impl ContainerMode {
+    /// Returns the exact SceneGrid Console wire string (`"random"`, `"random_no_repeat"`, `"sequence"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Random => "random",
+            Self::RandomNoRepeat => "random_no_repeat",
+            Self::Sequence => "sequence",
+        }
+    }
+
+    /// Parses a `ContainerMode` string token.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "random" => Some(Self::Random),
+            "random_no_repeat" => Some(Self::RandomNoRepeat),
+            "sequence" => Some(Self::Sequence),
+            _ => None,
+        }
+    }
+}
+
+/// Source entry inside `ContainerConfig.sources` (`ContainerSourceItem`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ContainerSourceItem {
+    SoundId(String),
+    Weighted { id: String, weight: f64 },
+}
+
+impl ContainerSourceItem {
+    /// Returns the referenced `SoundId`.
+    pub fn sound_id(&self) -> &str {
+        match self {
+            Self::SoundId(id) | Self::Weighted { id, .. } => id.as_str(),
+        }
+    }
+
+    /// Returns a mutable reference to the referenced `SoundId` for safe rename refactoring.
+    pub fn sound_id_mut(&mut self) -> &mut String {
+        match self {
+            Self::SoundId(id) | Self::Weighted { id, .. } => id,
+        }
+    }
+
+    /// Returns the explicit positive selection weight when weighted, or `None` for bare `SoundId`.
+    pub const fn weight(&self) -> Option<f64> {
+        match self {
+            Self::SoundId(_) => None,
+            Self::Weighted { weight, .. } => Some(*weight),
+        }
+    }
+}
+
+/// Composite container sound payload (`IContainerSoundConfig`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContainerConfig {
+    pub mode: ContainerMode,
+    #[serde(default)]
+    pub sources: Vec<ContainerSourceItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_range: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch_range: Option<[f64; 2]>,
+}
+
+/// Single layer entry inside `LayeredConfig.layers` (`ILayerConfig`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayerConfig {
+    pub src: String,
+    pub delay: f64,
+    pub volume: f64,
+    pub rate: f64,
+}
+
+impl LayerConfig {
+    /// Creates a `LayerConfig` with all 4 schema-required fields.
+    pub fn new(src: impl Into<String>, delay: f64, volume: f64, rate: f64) -> Self {
+        Self {
+            src: src.into(),
+            delay,
+            volume,
+            rate,
+        }
+    }
+}
+
+/// Composite layered sound payload (`ILayeredSoundConfig`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LayeredConfig {
+    #[serde(default)]
+    pub layers: Vec<LayerConfig>,
 }
 
 /// Asset manifest loading & RAM-quota priority (separate from `VoiceConfig.priority`).
@@ -515,13 +625,23 @@ impl SpatialSetting {
     }
 }
 
-/// Leaf sound definition targeting a single canonical `SoundId` and WAV stem.
+/// Sound definition targeting a leaf WAV stem or composite (`Container` / `Layered`) config.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SoundConfig {
     #[serde(default)]
     pub kind: SoundKind,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub bus_id: String,
-    /// Single-dot WAV filename stem (`<asset_stem>.wav`), key into `StudioProject.assets`.
+    /// Single-dot WAV filename stem (`<asset_stem>.wav`), key into `StudioProject.assets` (leaf only).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_null_default",
+        skip_serializing_if = "String::is_empty"
+    )]
     pub asset_stem: String,
     /// Explicitly authorizes `sound_id != asset_stem` without relying on CLI aliases.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -544,6 +664,10 @@ pub struct SoundConfig {
     pub spatial: Option<SpatialSetting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub has_panner: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub container: Option<ContainerConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layered: Option<LayeredConfig>,
 }
 
 impl SoundConfig {
@@ -563,7 +687,62 @@ impl SoundConfig {
             tail: None,
             spatial: None,
             has_panner: None,
+            container: None,
+            layered: None,
         }
+    }
+
+    /// Creates a `Container` composite sound with optional routing bus override.
+    pub fn container(bus_id: Option<String>, container: ContainerConfig) -> Self {
+        Self {
+            kind: SoundKind::Container,
+            bus_id: bus_id.unwrap_or_default(),
+            asset_stem: String::new(),
+            explicit_stem_mapping: false,
+            manifest_priority: ManifestPriority::Low,
+            is_loop: None,
+            variation: None,
+            voice: None,
+            cli_alias: None,
+            ducking: None,
+            tail: None,
+            spatial: None,
+            has_panner: None,
+            container: Some(container),
+            layered: None,
+        }
+    }
+
+    /// Creates a `Layered` composite sound with required `bus_id`.
+    pub fn layered(bus_id: impl Into<String>, layered: LayeredConfig) -> Self {
+        Self {
+            kind: SoundKind::Layered,
+            bus_id: bus_id.into(),
+            asset_stem: String::new(),
+            explicit_stem_mapping: false,
+            manifest_priority: ManifestPriority::Low,
+            is_loop: None,
+            variation: None,
+            voice: None,
+            cli_alias: None,
+            ducking: None,
+            tail: None,
+            spatial: None,
+            has_panner: None,
+            container: None,
+            layered: Some(layered),
+        }
+    }
+
+    /// Returns the non-empty `bus_id` when configured.
+    pub fn effective_bus_id(&self) -> Option<&str> {
+        (!self.bus_id.is_empty()).then_some(self.bus_id.as_str())
+    }
+
+    /// Returns the non-empty leaf WAV `asset_stem` when this sound is a `Leaf`.
+    pub fn effective_asset_stem(&self) -> Option<&str> {
+        (self.kind == SoundKind::Leaf && !self.asset_stem.is_empty())
+            .then_some(self.asset_stem.as_str())
     }
 }
 

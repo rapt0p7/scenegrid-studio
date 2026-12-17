@@ -22,9 +22,9 @@ use studio_core::operations::{
     EventActionInput, EventActionView, EventView, ExportConfigUpdate, HistoryStateView,
     LeafSoundUpsertInput, OperationError, PackagingModeOption, ProjectMetadataUpdate,
     ProjectSnapshotView, RenameEntityOutcome, SnapshotBusOverrideInput, SnapshotBusOverrideView,
-    SnapshotFilterOverride, SnapshotSendOverride, SnapshotView, SoundDuckingConfig, SoundView,
-    SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting, WavAssetUpsertInput,
-    diagnostics_to_views,
+    SnapshotFilterOverride, SnapshotSendOverride, SnapshotView, SoundDuckingConfig, SoundKind,
+    SoundView, SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting,
+    WavAssetUpsertInput, diagnostics_to_views,
 };
 
 pub const TAB_BUSES: i32 = 0;
@@ -360,10 +360,43 @@ fn event_action_display_target(action: &EventActionView) -> String {
     }
 }
 
-/// Formats active M3 leaf sound fields (`ducking`, `tail`, `spatial`, `hasPanner`) for the Sounds list.
-/// Returns an empty string for plain M1/M2 sounds so the list stays uncluttered.
+/// Formats active M3 leaf sound fields (`ducking`, `tail`, `spatial`, `hasPanner`) and M6
+/// composite sound kind summaries (`Container`, `Layered`) for the Sounds list.
+/// Returns an empty string for plain M1/M2 leaf sounds so the list stays uncluttered.
 pub fn format_sound_m3_summary(sound: &SoundView) -> String {
     let mut parts = Vec::new();
+
+    match sound.kind {
+        SoundKind::Leaf => {}
+        SoundKind::Container => {
+            let summary = sound.container.as_ref().map_or_else(
+                || "Container".to_string(),
+                |cfg| {
+                    format!(
+                        "Container ({}, {} source{})",
+                        cfg.mode.as_str(),
+                        cfg.sources.len(),
+                        if cfg.sources.len() == 1 { "" } else { "s" }
+                    )
+                },
+            );
+            parts.push(summary);
+        }
+        SoundKind::Layered => {
+            let summary = sound.layered.as_ref().map_or_else(
+                || "Layered".to_string(),
+                |cfg| {
+                    format!(
+                        "Layered ({} layer{})",
+                        cfg.layers.len(),
+                        if cfg.layers.len() == 1 { "" } else { "s" }
+                    )
+                },
+            );
+            parts.push(summary);
+        }
+        other => parts.push(format!("{other:?}")),
+    }
 
     if let Some(ref duck) = sound.ducking {
         let targets = duck
@@ -421,6 +454,56 @@ pub fn format_sound_m3_summary(sound: &SoundView) -> String {
     }
 
     parts.join("  |  ")
+}
+
+/// Formats the bus column display for any sound row (handling bus-less `Container` sounds safely).
+pub fn format_sound_bus_display(sound: &SoundView) -> String {
+    sound
+        .bus_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map_or_else(
+            || {
+                if sound.kind == SoundKind::Container {
+                    "(inherit child)".to_string()
+                } else {
+                    String::new()
+                }
+            },
+            ToString::to_string,
+        )
+}
+
+/// Formats the stem/kind column display for any sound row without assuming a leaf WAV stem.
+pub fn format_sound_stem_display(sound: &SoundView) -> String {
+    match sound.kind {
+        SoundKind::Leaf => sound.asset_stem.clone().unwrap_or_default(),
+        SoundKind::Container => sound.container.as_ref().map_or_else(
+            || "[Container]".to_string(),
+            |cfg| format!("[Container: {}]", cfg.mode.as_str()),
+        ),
+        SoundKind::Layered => sound.layered.as_ref().map_or_else(
+            || "[Layered]".to_string(),
+            |cfg| format!("[Layered: {}]", cfg.layers.len()),
+        ),
+        other => format!("[{other:?}]"),
+    }
+}
+
+/// Formats the Explorer subtitle for any sound row.
+pub fn format_sound_explorer_subtitle(sound: &SoundView) -> String {
+    match sound.kind {
+        SoundKind::Leaf => sound.bus_id.clone().unwrap_or_default(),
+        SoundKind::Container => match sound.bus_id.as_deref().filter(|id| !id.is_empty()) {
+            Some(bus_id) => format!("container · {bus_id}"),
+            None => "container".to_string(),
+        },
+        SoundKind::Layered => match sound.bus_id.as_deref().filter(|id| !id.is_empty()) {
+            Some(bus_id) => format!("layered · {bus_id}"),
+            None => "layered".to_string(),
+        },
+        other => format!("{other:?}"),
+    }
 }
 
 /// Formats a concrete `BusFilterConfig` for bus and snapshot summaries.
@@ -1790,6 +1873,17 @@ impl DesktopController {
     }
 
     pub fn save_sound(&mut self) {
+        let trimmed_id = self.sound_form.id.trim().to_string();
+        if let Some(existing) = self.snapshot.sounds.iter().find(|s| s.id == trimmed_id)
+            && existing.kind != SoundKind::Leaf
+        {
+            self.set_error_banner(format!(
+                "Sound '{trimmed_id}' is a {:?} composite sound; desktop composite editors arrive in M6.1b. Existing sound was preserved unchanged.",
+                existing.kind
+            ));
+            return;
+        }
+
         let pitch_var = match parse_optional_f64(&self.sound_form.pitch_var, "Variation pitchVar") {
             Ok(v) => v,
             Err(msg) => {
@@ -1845,8 +1939,7 @@ impl DesktopController {
         let tail = optional_trimmed(&self.sound_form.tail);
         let has_panner = self.sound_form.has_panner.then_some(true);
 
-        let trimmed_id = self.sound_form.id.trim().to_string();
-        let input = LeafSoundUpsertInput {
+        let sound = LeafSoundUpsertInput {
             id: self.sound_form.id.clone(),
             bus_id: self.sound_form.bus_id.clone(),
             asset_stem: optional_trimmed(&self.sound_form.stem),
@@ -1866,7 +1959,7 @@ impl DesktopController {
             has_panner,
         };
 
-        match self.core.upsert_leaf_sound_from_input(input) {
+        match self.core.upsert_leaf_sound_from_input(sound) {
             Ok(()) => {
                 self.sound_form.id = trimmed_id;
                 self.finish_mutation("Saved leaf sound configuration.");
@@ -1879,9 +1972,9 @@ impl DesktopController {
         if let Some(s) = self.snapshot.sounds.iter().find(|s| s.id == id).cloned() {
             self.sound_rename_input.clear();
             self.sound_form.id = s.id;
-            self.sound_form.bus_id = s.bus_id;
+            self.sound_form.bus_id = s.bus_id.unwrap_or_default();
             self.sound_form.source_path = s.source_path;
-            self.sound_form.stem = s.asset_stem;
+            self.sound_form.stem = s.asset_stem.unwrap_or_default();
             self.sound_form.bank_id = s.bank_id;
             self.sound_form.priority_index = i32::from(s.manifest_priority == "high");
             self.sound_form.is_loop = s.is_loop;
@@ -4934,7 +5027,11 @@ impl DesktopController {
 
         let mut sound_counts = BTreeMap::<&str, i32>::new();
         for sound in &self.snapshot.sounds {
-            *sound_counts.entry(sound.bus_id.as_str()).or_insert(0) += 1;
+            if let Some(bus_id) = sound.bus_id.as_deref()
+                && !bus_id.is_empty()
+            {
+                *sound_counts.entry(bus_id).or_insert(0) += 1;
+            }
         }
 
         let preview_snap = if self.mixer_preview_snapshot_id.is_empty() {
@@ -5372,9 +5469,15 @@ fn matches_bus_filter(bus: &BusView, needle_lower: &str) -> bool {
 fn matches_sound_filter(sound: &SoundView, needle_lower: &str) -> bool {
     let m3_summary = format_sound_m3_summary(sound);
     contains_case_insensitive(&sound.id, needle_lower)
-        || contains_case_insensitive(&sound.bus_id, needle_lower)
+        || sound
+            .bus_id
+            .as_deref()
+            .is_some_and(|bus_id| contains_case_insensitive(bus_id, needle_lower))
         || contains_case_insensitive(&sound.bank_id, needle_lower)
-        || contains_case_insensitive(&sound.asset_stem, needle_lower)
+        || sound
+            .asset_stem
+            .as_deref()
+            .is_some_and(|stem| contains_case_insensitive(stem, needle_lower))
         || contains_case_insensitive(&sound.source_path, needle_lower)
         || (!m3_summary.is_empty() && contains_case_insensitive(&m3_summary, needle_lower))
 }
@@ -12647,7 +12750,7 @@ mod tests {
             ctrl.snapshot
                 .sounds
                 .iter()
-                .all(|s| s.bus_id == "combat_sfx")
+                .all(|s| s.bus_id.as_deref() == Some("combat_sfx"))
         );
         assert!(
             ctrl.snapshot
@@ -12662,7 +12765,12 @@ mod tests {
         assert!(!ctrl.has_unsaved_changes);
         assert_eq!(ctrl.bus_form.id, "sfx");
         assert_eq!(ctrl.selected_explorer_entity_id().as_deref(), Some("sfx"));
-        assert!(ctrl.snapshot.sounds.iter().all(|s| s.bus_id == "sfx"));
+        assert!(
+            ctrl.snapshot
+                .sounds
+                .iter()
+                .all(|s| s.bus_id.as_deref() == Some("sfx"))
+        );
 
         ctrl.redo();
         assert!(!ctrl.status_is_error);
@@ -12676,7 +12784,7 @@ mod tests {
             ctrl.snapshot
                 .sounds
                 .iter()
-                .all(|s| s.bus_id == "combat_sfx")
+                .all(|s| s.bus_id.as_deref() == Some("combat_sfx"))
         );
 
         // 2. Sound rename: ping -> laser_ping (3 refs: bank.sounds[0], event play, event stop)
@@ -13980,8 +14088,8 @@ mod tests {
             .iter()
             .find(|s| s.id == "hihat")
             .expect("hihat leaf sound should be created");
-        assert_eq!(hihat_sound.bus_id, "sfx");
-        assert_eq!(hihat_sound.asset_stem, "hihat");
+        assert_eq!(hihat_sound.bus_id.as_deref(), Some("sfx"));
+        assert_eq!(hihat_sound.asset_stem.as_deref(), Some("hihat"));
         assert_eq!(hihat_sound.bank_id, "combat");
 
         let sfx_channel = ctrl
@@ -14263,5 +14371,154 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn loaded_container_and_layered_sounds_format_count_and_resist_leaf_overwrite() {
+        use studio_core::operations::{
+            ContainerMode, ContainerSoundUpsertInput, ContainerSourceItem, LayerConfig,
+            LayeredSoundUpsertInput,
+        };
+
+        let mut ctrl = DesktopController::new();
+        ctrl.core
+            .upsert_bus_from_input(BusUpsertInput {
+                id: "master".to_string(),
+                gain: 1.0,
+                send_target: None,
+                send_gain: None,
+                filter: None,
+                sidechain: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_bus_from_input(BusUpsertInput {
+                id: "sfx".to_string(),
+                gain: 0.9,
+                send_target: Some("master".to_string()),
+                send_gain: Some(0.5),
+                filter: None,
+                sidechain: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+                id: "step_a".to_string(),
+                bus_id: "sfx".to_string(),
+                asset_stem: None,
+                source_path: None,
+                bank_id: Some("core".to_string()),
+                manifest_priority_high: false,
+                is_loop: false,
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                voice_priority: None,
+                voice_virtualization: None,
+                chunk_is_looping: false,
+                ducking: None,
+                tail: None,
+                spatial: None,
+                has_panner: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_container_sound_from_input(ContainerSoundUpsertInput {
+                id: "footsteps".to_string(),
+                bus_id: None,
+                mode: ContainerMode::RandomNoRepeat,
+                sources: vec![ContainerSourceItem::SoundId("step_a".to_string())],
+                volume_range: None,
+                pitch_range: None,
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                ducking: None,
+                tail: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_container_sound_from_input(ContainerSoundUpsertInput {
+                id: "routed_container".to_string(),
+                bus_id: Some("sfx".to_string()),
+                mode: ContainerMode::Sequence,
+                sources: vec![ContainerSourceItem::Weighted {
+                    id: "step_a".to_string(),
+                    weight: 2.0,
+                }],
+                volume_range: None,
+                pitch_range: None,
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                ducking: None,
+                tail: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_layered_sound_from_input(LayeredSoundUpsertInput {
+                id: "impact_layer".to_string(),
+                bus_id: "sfx".to_string(),
+                bank_id: Some("core".to_string()),
+                layers: vec![LayerConfig::new("step_a", 0.0, 1.0, 1.0)],
+                ducking: None,
+            })
+            .unwrap();
+        ctrl.refresh_snapshot("Loaded composite sounds.", false);
+
+        let container_view = ctrl
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == "footsteps")
+            .unwrap();
+        assert_eq!(container_view.kind, SoundKind::Container);
+        assert_eq!(container_view.bus_id, None);
+        assert_eq!(format_sound_bus_display(container_view), "(inherit child)");
+        assert_eq!(
+            format_sound_stem_display(container_view),
+            "[Container: random_no_repeat]"
+        );
+        assert_eq!(format_sound_explorer_subtitle(container_view), "container");
+        assert!(
+            format_sound_m3_summary(container_view)
+                .contains("Container (random_no_repeat, 1 source)")
+        );
+
+        let layered_view = ctrl
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == "impact_layer")
+            .unwrap();
+        assert_eq!(layered_view.kind, SoundKind::Layered);
+        assert_eq!(format_sound_bus_display(layered_view), "sfx");
+        assert_eq!(format_sound_stem_display(layered_view), "[Layered: 1]");
+        assert_eq!(
+            format_sound_explorer_subtitle(layered_view),
+            "layered · sfx"
+        );
+        assert!(format_sound_m3_summary(layered_view).contains("Layered (1 layer)"));
+
+        // Mixer channel count includes leaf (step_a) + routed_container + impact_layer = 3 on sfx,
+        // and excludes bus-less footsteps container.
+        let channels = ctrl.mixer_channels();
+        let sfx = channels.iter().find(|c| c.bus_id == "sfx").unwrap();
+        let master = channels.iter().find(|c| c.bus_id == "master").unwrap();
+        assert_eq!(sfx.sound_count, 3);
+        assert_eq!(master.sound_count, 0);
+
+        // Selecting and invoking save_sound on a Container or Layered sound must fail safely without mutating.
+        for composite_id in ["footsteps", "impact_layer"] {
+            ctrl.select_sound(composite_id);
+            let before = ctrl.core.project().unwrap().sounds[composite_id].clone();
+            ctrl.sound_form.bus_id = "master".to_string();
+            ctrl.sound_form.stem = "corrupt".to_string();
+            ctrl.save_sound();
+            assert!(ctrl.status_is_error);
+            assert!(ctrl.status_banner.contains("M6.1b"));
+            let after = ctrl.core.project().unwrap().sounds[composite_id].clone();
+            assert_eq!(before, after);
+        }
     }
 }
