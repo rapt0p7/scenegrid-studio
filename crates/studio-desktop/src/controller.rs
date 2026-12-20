@@ -18,15 +18,16 @@ use studio_core::StudioCore;
 use studio_core::operations::SnapshotBusGainInput;
 use studio_core::operations::{
     ApplicationStatus, AssetPreviewView, BankUpsertInput, BankView, BiquadFilterType,
-    BusFilterConfig, BusSidechainConfig, BusUpsertInput, BusView, ContainerMode,
+    BusFilterConfig, BusSidechainConfig, BusUpsertInput, BusView, ConditionOperator, ContainerMode,
     ContainerSoundUpsertInput, ContainerSourceItem, DiagnosticView, DuckingTarget,
-    EventActionInput, EventActionView, EventView, ExportConfigUpdate, HistoryStateView,
-    LayerConfig, LayeredSoundUpsertInput, LeafSoundUpsertInput, OperationError,
+    EventActionCondition, EventActionInput, EventActionView, EventView, ExportConfigUpdate,
+    HistoryStateView, LayerConfig, LayeredSoundUpsertInput, LeafSoundUpsertInput, OperationError,
     PackagingModeOption, ProjectMetadataUpdate, ProjectSnapshotView, RenameEntityOutcome,
-    ScattererSoundUpsertInput, SnapshotBusOverrideInput, SnapshotBusOverrideView,
-    SnapshotFilterOverride, SnapshotSendOverride, SnapshotView, SoundDuckingConfig, SoundKind,
-    SoundView, SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting,
-    SwitchSoundUpsertInput, WavAssetUpsertInput, diagnostics_to_views,
+    RtpcParamUpsertInput, RtpcParamView, ScattererSoundUpsertInput, SnapshotBusOverrideInput,
+    SnapshotBusOverrideView, SnapshotFilterOverride, SnapshotSendOverride, SnapshotView,
+    SoundDuckingConfig, SoundKind, SoundView, SpatialConfig, SpatialDistanceModel,
+    SpatialPanningModel, SpatialSetting, SwitchSoundUpsertInput, WavAssetUpsertInput,
+    diagnostics_to_views,
 };
 
 pub const TAB_BUSES: i32 = 0;
@@ -36,6 +37,7 @@ pub const TAB_SNAPSHOTS: i32 = 3;
 pub const TAB_EVENTS: i32 = 4;
 pub const TAB_ASSETS: i32 = 5;
 pub const TAB_EXPORT: i32 = 6;
+pub const TAB_RTPC: i32 = 7;
 
 pub const MIXER_SUBVIEW_CONSOLE: i32 = 0;
 pub const MIXER_SUBVIEW_INSPECTOR: i32 = 1;
@@ -100,6 +102,14 @@ const EVENT_ACTION_TRIGGER_EVENT_INDEX: i32 = 7;
 const EVENT_ACTION_LOAD_BANK_INDEX: i32 = 8;
 const EVENT_ACTION_UNLOAD_BANK_INDEX: i32 = 9;
 const EVENT_ACTION_CANCEL_PENDING_INDEX: i32 = 10;
+const EVENT_ACTION_SET_RTPC_INDEX: i32 = 11;
+
+const CONDITION_OP_EQ_INDEX: i32 = 0;
+const CONDITION_OP_NE_INDEX: i32 = 1;
+const CONDITION_OP_GT_INDEX: i32 = 2;
+const CONDITION_OP_GTE_INDEX: i32 = 3;
+const CONDITION_OP_LT_INDEX: i32 = 4;
+const CONDITION_OP_LTE_INDEX: i32 = 5;
 
 const CANCEL_STOP_ACTIVE_UNSET_INDEX: i32 = 0;
 const CANCEL_STOP_ACTIVE_TRUE_INDEX: i32 = 1;
@@ -340,6 +350,7 @@ fn event_action_type_from_index(index: i32) -> Result<&'static str, String> {
         EVENT_ACTION_LOAD_BANK_INDEX => Ok("load_bank"),
         EVENT_ACTION_UNLOAD_BANK_INDEX => Ok("unload_bank"),
         EVENT_ACTION_CANCEL_PENDING_INDEX => Ok("cancel_pending"),
+        EVENT_ACTION_SET_RTPC_INDEX => Ok("set_rtpc"),
         other => Err(format!("Invalid event action type index {other}.")),
     }
 }
@@ -357,7 +368,31 @@ fn index_from_event_action_type(action_type: &str) -> Option<i32> {
         "load_bank" => Some(EVENT_ACTION_LOAD_BANK_INDEX),
         "unload_bank" => Some(EVENT_ACTION_UNLOAD_BANK_INDEX),
         "cancel_pending" => Some(EVENT_ACTION_CANCEL_PENDING_INDEX),
+        "set_rtpc" => Some(EVENT_ACTION_SET_RTPC_INDEX),
         _ => None,
+    }
+}
+
+fn condition_operator_from_index(index: i32) -> Result<ConditionOperator, String> {
+    match index {
+        CONDITION_OP_EQ_INDEX => Ok(ConditionOperator::Eq),
+        CONDITION_OP_NE_INDEX => Ok(ConditionOperator::Ne),
+        CONDITION_OP_GT_INDEX => Ok(ConditionOperator::Gt),
+        CONDITION_OP_GTE_INDEX => Ok(ConditionOperator::Gte),
+        CONDITION_OP_LT_INDEX => Ok(ConditionOperator::Lt),
+        CONDITION_OP_LTE_INDEX => Ok(ConditionOperator::Lte),
+        other => Err(format!("Invalid condition operator index {other}.")),
+    }
+}
+
+const fn index_from_condition_operator(op: ConditionOperator) -> i32 {
+    match op {
+        ConditionOperator::Eq => CONDITION_OP_EQ_INDEX,
+        ConditionOperator::Ne => CONDITION_OP_NE_INDEX,
+        ConditionOperator::Gt => CONDITION_OP_GT_INDEX,
+        ConditionOperator::Gte => CONDITION_OP_GTE_INDEX,
+        ConditionOperator::Lt => CONDITION_OP_LT_INDEX,
+        ConditionOperator::Lte => CONDITION_OP_LTE_INDEX,
     }
 }
 
@@ -971,6 +1006,21 @@ pub struct EventFormState {
     pub delay: String,
     pub probability: String,
     pub tags: String,
+    pub rtpc_param: String,
+    pub rtpc_value: String,
+    pub condition_enabled: bool,
+    pub condition_param: String,
+    pub condition_operator_index: i32,
+    pub condition_value: String,
+    pub condition_hysteresis: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RtpcParamFormState {
+    pub id: String,
+    pub default_value: String,
+    pub attack: String,
+    pub release: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1021,6 +1071,7 @@ pub struct DesktopController {
     pub bank_form: BankFormState,
     pub snapshot_form: SnapshotFormState,
     pub event_form: EventFormState,
+    pub rtpc_form: RtpcParamFormState,
     pub asset_form: AssetFormState,
     pub batch_import: BatchWavImportState,
     pub bus_rename_input: String,
@@ -1028,11 +1079,13 @@ pub struct DesktopController {
     pub bank_rename_input: String,
     pub snapshot_rename_input: String,
     pub event_rename_input: String,
+    pub rtpc_rename_input: String,
     pub bus_filter: String,
     pub sound_filter: String,
     pub bank_filter: String,
     pub snapshot_filter: String,
     pub event_filter: String,
+    pub rtpc_filter: String,
     pub asset_filter: String,
     pub explorer_filter: String,
     pub explorer_buses_expanded: bool,
@@ -1040,6 +1093,7 @@ pub struct DesktopController {
     pub explorer_banks_expanded: bool,
     pub explorer_snapshots_expanded: bool,
     pub explorer_events_expanded: bool,
+    pub explorer_rtpc_expanded: bool,
     pub explorer_assets_expanded: bool,
     pub diagnostics_dock_expanded: bool,
     pub status_banner: String,
@@ -1099,6 +1153,7 @@ impl DesktopController {
             },
             snapshot_form: default_snapshot_form(),
             event_form: EventFormState::default(),
+            rtpc_form: RtpcParamFormState::default(),
             asset_form: AssetFormState::default(),
             batch_import: BatchWavImportState::default(),
             bus_rename_input: String::new(),
@@ -1106,11 +1161,13 @@ impl DesktopController {
             bank_rename_input: String::new(),
             snapshot_rename_input: String::new(),
             event_rename_input: String::new(),
+            rtpc_rename_input: String::new(),
             bus_filter: String::new(),
             sound_filter: String::new(),
             bank_filter: String::new(),
             snapshot_filter: String::new(),
             event_filter: String::new(),
+            rtpc_filter: String::new(),
             asset_filter: String::new(),
             explorer_filter: String::new(),
             explorer_buses_expanded: true,
@@ -1118,6 +1175,7 @@ impl DesktopController {
             explorer_banks_expanded: true,
             explorer_snapshots_expanded: true,
             explorer_events_expanded: true,
+            explorer_rtpc_expanded: true,
             explorer_assets_expanded: true,
             diagnostics_dock_expanded,
             status_banner: "New Milestone 1 project initialized.".to_string(),
@@ -1652,6 +1710,7 @@ impl DesktopController {
         };
         self.reset_snapshot_form();
         self.reset_event_form();
+        self.reset_rtpc_form();
         self.asset_form = AssetFormState::default();
         self.batch_import = BatchWavImportState::default();
         self.clear_rename_inputs();
@@ -3722,11 +3781,18 @@ impl DesktopController {
         self.event_form.delay.clear();
         self.event_form.probability.clear();
         self.event_form.tags.clear();
+        self.event_form.rtpc_param.clear();
+        self.event_form.rtpc_value.clear();
+        self.event_form.condition_enabled = false;
+        self.event_form.condition_param.clear();
+        self.event_form.condition_operator_index = CONDITION_OP_EQ_INDEX;
+        self.event_form.condition_value.clear();
+        self.event_form.condition_hysteresis.clear();
     }
 
     pub fn set_event_action_type_index(&mut self, index: i32) {
         self.event_form.action_index =
-            if (EVENT_ACTION_PLAY_INDEX..=EVENT_ACTION_CANCEL_PENDING_INDEX).contains(&index) {
+            if (EVENT_ACTION_PLAY_INDEX..=EVENT_ACTION_SET_RTPC_INDEX).contains(&index) {
                 index
             } else {
                 EVENT_ACTION_PLAY_INDEX
@@ -3754,16 +3820,6 @@ impl DesktopController {
         };
         if is_supported_event_action_type(&action.action_type) {
             return String::new();
-        }
-        if action.action_type == "set_rtpc" {
-            let param_note = action
-                .param
-                .as_deref()
-                .filter(|p| !p.is_empty())
-                .map_or_default(|p| format!(" targeting '{p}'"));
-            return format!(
-                "Read-only M7.1a action 'set_rtpc'{param_note} — desktop editor lands in M7.1b; existing action is preserved unchanged unless removed or reordered."
-            );
         }
         let target_note = if action.target.is_empty() {
             String::new()
@@ -3794,12 +3850,33 @@ impl DesktopController {
         let probability = parse_optional_f64(&self.event_form.probability, "Action probability")?;
         let tags =
             parse_comma_separated_list(&self.event_form.tags, "Action tags", "'ui' or 'ui, sfx'")?;
+        let condition = if self.event_form.condition_enabled {
+            let param = self.event_form.condition_param.trim().to_string();
+            if param.is_empty() {
+                return Err(
+                    "Action condition Param ID is required when condition is enabled.".to_string(),
+                );
+            }
+            let operator = condition_operator_from_index(self.event_form.condition_operator_index)?;
+            let value =
+                parse_required_f64(&self.event_form.condition_value, "Action condition value")?;
+            let hysteresis = parse_optional_f64(
+                &self.event_form.condition_hysteresis,
+                "Action condition hysteresis",
+            )?;
+            Some(EventActionCondition::new(
+                param, operator, value, hysteresis,
+            ))
+        } else {
+            None
+        };
 
         let mut input = EventActionInput {
             event_id: self.event_form.id.clone(),
             action_type: action_type.to_string(),
             delay,
             probability,
+            condition,
             tags,
             ..EventActionInput::default()
         };
@@ -3834,7 +3911,16 @@ impl DesktopController {
                 input.stop_active_voices =
                     stop_active_voices_from_index(self.event_form.stop_active_voices_index)?;
             }
-            _ => unreachable!("event_action_type_from_index only returns the 11 supported types"),
+            "set_rtpc" => {
+                let param = self.event_form.rtpc_param.trim().to_string();
+                if param.is_empty() {
+                    return Err("set_rtpc Param ID is required.".to_string());
+                }
+                let value = parse_required_f64(&self.event_form.rtpc_value, "set_rtpc value")?;
+                input.param = Some(param);
+                input.value = Some(value);
+            }
+            _ => unreachable!("event_action_type_from_index only returns the 12 supported types"),
         }
 
         Ok(input)
@@ -3860,6 +3946,13 @@ impl DesktopController {
         self.event_form.delay = format_opt_f64(act.delay);
         self.event_form.probability = format_opt_f64(act.probability);
         self.event_form.tags = act.tags.join(", ");
+        if let Some(ref cond) = act.condition {
+            self.event_form.condition_enabled = true;
+            self.event_form.condition_param = cond.param.clone();
+            self.event_form.condition_operator_index = index_from_condition_operator(cond.operator);
+            self.event_form.condition_value = cond.value.to_string();
+            self.event_form.condition_hysteresis = format_opt_f64(cond.hysteresis);
+        }
 
         if let Some(action_idx) = index_from_event_action_type(&act.action_type) {
             self.event_form.action_index = action_idx;
@@ -3888,6 +3981,10 @@ impl DesktopController {
                     self.event_form.stop_active_voices_index =
                         index_from_stop_active_voices(act.stop_active_voices);
                 }
+                "set_rtpc" => {
+                    self.event_form.rtpc_param = act.param.unwrap_or(act.target);
+                    self.event_form.rtpc_value = format_opt_f64(act.value);
+                }
                 _ => {}
             }
         } else {
@@ -3913,30 +4010,21 @@ impl DesktopController {
             if let Some(ref existing) = existing_action
                 && !is_supported_event_action_type(&existing.action_type)
             {
-                let kind_label = if existing.action_type == "set_rtpc" {
-                    "M7.1a 'set_rtpc' (editor pending M7.1b)"
-                } else {
-                    "deferred"
-                };
                 self.set_error_banner(format!(
-                    "Action #{} in event '{trimmed_id}' is {kind_label} '{}', which is read-only; existing action was preserved unchanged.",
+                    "Action #{} in event '{trimmed_id}' is deferred '{}', which is read-only; existing action was preserved unchanged.",
                     idx + 1,
                     existing.action_type
                 ));
                 return;
             }
 
-            let mut input = match self.parse_event_action_input() {
+            let input = match self.parse_event_action_input() {
                 Ok(v) => v,
                 Err(msg) => {
                     self.set_error_banner(msg);
                     return;
                 }
             };
-            // Preserve any existing action-level RTPC condition until M7.1b adds UI controls.
-            if input.condition.is_none() {
-                input.condition = existing_action.and_then(|existing| existing.condition);
-            }
 
             match self.core.update_event_action_at(idx, input) {
                 Ok(()) => {
@@ -3961,29 +4049,20 @@ impl DesktopController {
         if let Some(ref existing) = single_existing_action
             && !is_supported_event_action_type(&existing.action_type)
         {
-            let kind_label = if existing.action_type == "set_rtpc" {
-                "M7.1a 'set_rtpc' (editor pending M7.1b)"
-            } else {
-                "deferred"
-            };
             self.set_error_banner(format!(
-                "Event '{trimmed_id}' contains {kind_label} '{}' action, which is read-only and cannot be overwritten; existing action was preserved unchanged.",
+                "Event '{trimmed_id}' contains deferred '{}' action, which is read-only and cannot be overwritten; existing action was preserved unchanged.",
                 existing.action_type
             ));
             return;
         }
 
-        let mut input = match self.parse_event_action_input() {
+        let input = match self.parse_event_action_input() {
             Ok(v) => v,
             Err(msg) => {
                 self.set_error_banner(msg);
                 return;
             }
         };
-        // Preserve any existing action-level RTPC condition until M7.1b adds UI controls.
-        if input.condition.is_none() {
-            input.condition = single_existing_action.and_then(|existing| existing.condition);
-        }
 
         match self.core.upsert_event_action(input) {
             Ok(()) => {
@@ -4164,6 +4243,80 @@ impl DesktopController {
                         self.select_event(&first_evt);
                     } else {
                         self.reset_event_form();
+                    }
+                }
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn reset_rtpc_form(&mut self) {
+        self.rtpc_form = RtpcParamFormState::default();
+        self.rtpc_rename_input.clear();
+    }
+
+    pub fn save_rtpc_param(&mut self) {
+        let default_value =
+            match parse_optional_f64(&self.rtpc_form.default_value, "RTPC default value") {
+                Ok(v) => v,
+                Err(msg) => {
+                    self.set_error_banner(msg);
+                    return;
+                }
+            };
+        let attack = match parse_optional_f64(&self.rtpc_form.attack, "RTPC attack (ms)") {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let release = match parse_optional_f64(&self.rtpc_form.release, "RTPC release (ms)") {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+
+        let trimmed_id = self.rtpc_form.id.trim().to_string();
+        let input = RtpcParamUpsertInput {
+            id: self.rtpc_form.id.clone(),
+            default_value,
+            attack,
+            release,
+        };
+        match self.core.upsert_rtpc_param_from_input(input) {
+            Ok(()) => {
+                self.finish_mutation(format!("Saved RTPC parameter '{trimmed_id}'."));
+                self.select_rtpc_param(&trimmed_id);
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn select_rtpc_param(&mut self, id: &str) {
+        if let Some(param) = self.snapshot.rtpc_params.iter().find(|p| p.id == id) {
+            self.rtpc_rename_input.clear();
+            self.rtpc_form.id = param.id.clone();
+            self.rtpc_form.default_value = format_opt_f64(param.default_value);
+            self.rtpc_form.attack = format_opt_f64(param.attack);
+            self.rtpc_form.release = format_opt_f64(param.release);
+        }
+    }
+
+    pub fn remove_rtpc_param(&mut self, id: &str) {
+        match self.core.remove_rtpc_param(id) {
+            Ok(_) => {
+                let removed_id = id.trim();
+                let should_reselect = self.rtpc_form.id.trim() == removed_id;
+                self.finish_mutation(format!("Removed RTPC parameter '{id}'."));
+                if should_reselect {
+                    if let Some(first_id) = self.snapshot.rtpc_params.first().map(|p| p.id.clone())
+                    {
+                        self.select_rtpc_param(&first_id);
+                    } else {
+                        self.reset_rtpc_form();
                     }
                 }
             }
@@ -4692,6 +4845,14 @@ impl DesktopController {
         self.event_filter.clear();
     }
 
+    pub fn set_rtpc_filter(&mut self, query: impl Into<String>) {
+        self.rtpc_filter = query.into();
+    }
+
+    pub fn clear_rtpc_filter(&mut self) {
+        self.rtpc_filter.clear();
+    }
+
     pub fn set_asset_filter(&mut self, query: impl Into<String>) {
         self.asset_filter = query.into();
     }
@@ -4706,6 +4867,7 @@ impl DesktopController {
         self.bank_filter.clear();
         self.snapshot_filter.clear();
         self.event_filter.clear();
+        self.rtpc_filter.clear();
         self.asset_filter.clear();
         self.explorer_filter.clear();
     }
@@ -4734,6 +4896,7 @@ impl DesktopController {
             TAB_BANKS => self.explorer_banks_expanded = !self.explorer_banks_expanded,
             TAB_SNAPSHOTS => self.explorer_snapshots_expanded = !self.explorer_snapshots_expanded,
             TAB_EVENTS => self.explorer_events_expanded = !self.explorer_events_expanded,
+            TAB_RTPC => self.explorer_rtpc_expanded = !self.explorer_rtpc_expanded,
             TAB_ASSETS => self.explorer_assets_expanded = !self.explorer_assets_expanded,
             _ => {}
         }
@@ -4747,6 +4910,7 @@ impl DesktopController {
             TAB_BANKS => self.explorer_banks_expanded = expanded,
             TAB_SNAPSHOTS => self.explorer_snapshots_expanded = expanded,
             TAB_EVENTS => self.explorer_events_expanded = expanded,
+            TAB_RTPC => self.explorer_rtpc_expanded = expanded,
             TAB_ASSETS => self.explorer_assets_expanded = expanded,
             _ => {}
         }
@@ -4803,6 +4967,13 @@ impl DesktopController {
         self.set_status_info("Ready to author a new event.");
     }
 
+    pub fn start_new_rtpc_param(&mut self) {
+        self.active_tab = TAB_RTPC;
+        self.explorer_rtpc_expanded = true;
+        self.reset_rtpc_form();
+        self.set_status_info("Ready to declare a new global RTPC parameter.");
+    }
+
     pub fn start_new_asset(&mut self) {
         self.active_tab = TAB_ASSETS;
         self.explorer_assets_expanded = true;
@@ -4817,6 +4988,7 @@ impl DesktopController {
             TAB_BANKS => self.start_new_bank(),
             TAB_SNAPSHOTS => self.start_new_snapshot(),
             TAB_EVENTS => self.start_new_event(),
+            TAB_RTPC => self.start_new_rtpc_param(),
             TAB_ASSETS => self.start_new_asset(),
             TAB_EXPORT => self.active_tab = TAB_EXPORT,
             _ => {}
@@ -4888,6 +5060,19 @@ impl DesktopController {
         }
     }
 
+    pub fn explorer_select_rtpc_param(&mut self, id: &str) {
+        self.active_tab = TAB_RTPC;
+        self.explorer_rtpc_expanded = true;
+        if let Some(param) = self.snapshot.rtpc_params.iter().find(|p| p.id == id) {
+            let needle = self.rtpc_filter.trim().to_lowercase();
+            if !needle.is_empty() && !matches_rtpc_filter(param, &needle) {
+                self.rtpc_filter.clear();
+            }
+            self.select_rtpc_param(id);
+            self.set_status_info(format!("Selected RTPC parameter '{id}'."));
+        }
+    }
+
     pub fn explorer_select_asset(&mut self, stem: &str) {
         self.active_tab = TAB_ASSETS;
         self.explorer_assets_expanded = true;
@@ -4929,6 +5114,7 @@ impl DesktopController {
             }
             TAB_SNAPSHOTS => self.active_snapshot_id().map(ToString::to_string),
             TAB_EVENTS => self.active_event_id().map(ToString::to_string),
+            TAB_RTPC => self.active_rtpc_id().map(ToString::to_string),
             TAB_ASSETS => {
                 let stem = self.asset_form.stem.trim();
                 self.snapshot
@@ -5001,6 +5187,18 @@ impl DesktopController {
             .collect()
     }
 
+    pub fn explorer_rtpc_params(&self) -> Vec<&RtpcParamView> {
+        let needle = self.explorer_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.snapshot.rtpc_params.iter().collect();
+        }
+        self.snapshot
+            .rtpc_params
+            .iter()
+            .filter(|param| matches_rtpc_filter(param, &needle))
+            .collect()
+    }
+
     pub fn explorer_assets(&self) -> Vec<&AssetPreviewView> {
         let needle = self.explorer_filter.trim().to_lowercase();
         if needle.is_empty() {
@@ -5070,6 +5268,18 @@ impl DesktopController {
             .events
             .iter()
             .filter(|evt| matches_event_filter(evt, &needle))
+            .collect()
+    }
+
+    pub fn filtered_rtpc_params(&self) -> Vec<&RtpcParamView> {
+        let needle = self.rtpc_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.snapshot.rtpc_params.iter().collect();
+        }
+        self.snapshot
+            .rtpc_params
+            .iter()
+            .filter(|param| matches_rtpc_filter(param, &needle))
             .collect()
     }
 
@@ -5288,15 +5498,30 @@ impl DesktopController {
                 }
             }
             "rtpc_param" => {
-                self.active_tab = TAB_EVENTS;
-                if entity_id.is_empty() {
+                self.active_tab = TAB_RTPC;
+                self.explorer_rtpc_expanded = true;
+                if let Some(param) = self.snapshot.rtpc_params.iter().find(|p| p.id == entity_id) {
+                    let needle = self.rtpc_filter.trim().to_lowercase();
+                    if !needle.is_empty() && !matches_rtpc_filter(param, &needle) {
+                        self.rtpc_filter.clear();
+                    }
+                    if !explorer_needle.is_empty() && !matches_rtpc_filter(param, &explorer_needle)
+                    {
+                        self.explorer_filter.clear();
+                    }
+                    self.select_rtpc_param(entity_id);
                     self.set_status_info(format!(
-                        "Switched to Events tab for RTPC parameter diagnostic '{}' ({field_path}); RTPC editor lands in M7.1b.",
+                        "Jumped to RTPC parameter '{entity_id}' ({}).",
+                        diag.code
+                    ));
+                } else if entity_id.is_empty() {
+                    self.set_status_info(format!(
+                        "Switched to RTPC Params tab for diagnostic '{}' ({field_path}).",
                         diag.code
                     ));
                 } else {
                     self.set_status_info(format!(
-                        "Switched to Events tab for RTPC parameter '{entity_id}' diagnostic '{}' ({field_path}); RTPC editor lands in M7.1b.",
+                        "Switched to RTPC Params tab; parameter '{entity_id}' is not in the current project ({}).",
                         diag.code
                     ));
                 }
@@ -5370,6 +5595,11 @@ impl DesktopController {
             self.select_event(&first_evt);
         } else {
             self.reset_event_form();
+        }
+        if let Some(first_rtpc) = self.snapshot.rtpc_params.first().map(|p| p.id.clone()) {
+            self.select_rtpc_param(&first_rtpc);
+        } else {
+            self.reset_rtpc_form();
         }
         if let Some(first_asset) = self.snapshot.assets.first().map(|a| a.stem.clone()) {
             self.select_asset(&first_asset);
@@ -5505,6 +5735,21 @@ impl DesktopController {
             self.reset_event_form();
         }
 
+        let prev_rtpc_id = self.rtpc_form.id.trim().to_string();
+        if !prev_rtpc_id.is_empty()
+            && self
+                .snapshot
+                .rtpc_params
+                .iter()
+                .any(|p| p.id == prev_rtpc_id)
+        {
+            self.select_rtpc_param(&prev_rtpc_id);
+        } else if let Some(first_rtpc) = self.snapshot.rtpc_params.first().map(|p| p.id.clone()) {
+            self.select_rtpc_param(&first_rtpc);
+        } else {
+            self.reset_rtpc_form();
+        }
+
         let prev_asset_stem = self.asset_form.stem.trim().to_string();
         if !prev_asset_stem.is_empty()
             && self
@@ -5528,6 +5773,7 @@ impl DesktopController {
         self.bank_rename_input.clear();
         self.snapshot_rename_input.clear();
         self.event_rename_input.clear();
+        self.rtpc_rename_input.clear();
     }
 
     pub fn active_bus_id(&self) -> Option<&str> {
@@ -5551,6 +5797,15 @@ impl DesktopController {
     pub fn active_bank_id(&self) -> Option<&str> {
         let trimmed = self.bank_form.id.trim();
         if !trimmed.is_empty() && self.snapshot.banks.iter().any(|b| b.id == trimmed) {
+            Some(trimmed)
+        } else {
+            None
+        }
+    }
+
+    pub fn active_rtpc_id(&self) -> Option<&str> {
+        let trimmed = self.rtpc_form.id.trim();
+        if !trimmed.is_empty() && self.snapshot.rtpc_params.iter().any(|p| p.id == trimmed) {
             Some(trimmed)
         } else {
             None
@@ -5609,6 +5864,17 @@ impl DesktopController {
 
     pub fn available_event_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self.snapshot.events.iter().map(|e| e.id.clone()).collect();
+        ids.sort();
+        ids
+    }
+
+    pub fn available_rtpc_param_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .snapshot
+            .rtpc_params
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
         ids.sort();
         ids
     }
@@ -5697,6 +5963,20 @@ impl DesktopController {
                 }
                 if self.event_form.selected_event_id.trim() == from {
                     self.event_form.selected_event_id = to.to_string();
+                }
+            }
+            "RTPC param" => {
+                if self.rtpc_form.id.trim() == from {
+                    self.rtpc_form.id = to.to_string();
+                }
+                if self.sound_form.switch_group.trim() == from {
+                    self.sound_form.switch_group = to.to_string();
+                }
+                if self.event_form.rtpc_param.trim() == from {
+                    self.event_form.rtpc_param = to.to_string();
+                }
+                if self.event_form.condition_param.trim() == from {
+                    self.event_form.condition_param = to.to_string();
                 }
             }
             _ => {}
@@ -5946,6 +6226,62 @@ impl DesktopController {
         }
     }
 
+    pub fn rename_selected_rtpc(&mut self, new_id: &str) {
+        let Some(old_id) = self.active_rtpc_id().map(ToString::to_string) else {
+            self.set_error_banner("Select an existing RTPC parameter before renaming.");
+            return;
+        };
+        match self.core.rename_rtpc(&old_id, new_id) {
+            Ok(outcome) if !outcome.changed => {
+                self.set_status_info(format!(
+                    "RTPC parameter ID is already '{}' (no changes made).",
+                    outcome.old_id
+                ));
+            }
+            Ok(outcome) => {
+                let prev_sound_id = self.active_sound_id().map(ToString::to_string);
+
+                self.finish_mutation(format_rename_banner("RTPC param", &outcome));
+
+                if let Some(param) = self
+                    .snapshot
+                    .rtpc_params
+                    .iter()
+                    .find(|p| p.id == outcome.new_id)
+                {
+                    let tab_needle = self.rtpc_filter.trim().to_lowercase();
+                    if !tab_needle.is_empty() && !matches_rtpc_filter(param, &tab_needle) {
+                        self.rtpc_filter.clear();
+                    }
+                    let explorer_needle = self.explorer_filter.trim().to_lowercase();
+                    if !explorer_needle.is_empty() && !matches_rtpc_filter(param, &explorer_needle)
+                    {
+                        self.explorer_filter.clear();
+                    }
+                }
+
+                self.select_rtpc_param(&outcome.new_id);
+                if let Some(sid) = prev_sound_id {
+                    self.select_sound(&sid);
+                } else if self.sound_form.switch_group.trim() == old_id {
+                    self.sound_form.switch_group = outcome.new_id.clone();
+                }
+
+                if self.selected_existing_event_id().is_some() {
+                    self.reload_selected_event_after_cross_rename();
+                } else {
+                    if self.event_form.rtpc_param.trim() == old_id {
+                        self.event_form.rtpc_param = outcome.new_id.clone();
+                    }
+                    if self.event_form.condition_param.trim() == old_id {
+                        self.event_form.condition_param = outcome.new_id;
+                    }
+                }
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
     pub fn bus_send_target_picker(&self) -> ReferencePickerOptions {
         build_reference_picker_options(&self.available_bus_ids(), &self.bus_form.send_target, true)
     }
@@ -6016,6 +6352,19 @@ impl DesktopController {
     pub fn pick_layered_layer_src(&mut self, selection: &str) {
         let leaf_ids = self.available_leaf_sound_ids();
         self.sound_form.layered_src_draft = decode_reference_picker_selection(selection, &leaf_ids);
+    }
+
+    pub fn switch_group_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_rtpc_param_ids(),
+            &self.sound_form.switch_group,
+            false,
+        )
+    }
+
+    pub fn pick_switch_group(&mut self, selection: &str) {
+        let rtpc_ids = self.available_rtpc_param_ids();
+        self.sound_form.switch_group = decode_reference_picker_selection(selection, &rtpc_ids);
     }
 
     pub fn switch_default_picker(&self) -> ReferencePickerOptions {
@@ -6134,6 +6483,32 @@ impl DesktopController {
     pub fn pick_event_snapshot_name(&mut self, selection: &str) {
         let snapshot_ids = self.available_snapshot_ids();
         self.event_form.snapshot_name = decode_reference_picker_selection(selection, &snapshot_ids);
+    }
+
+    pub fn event_rtpc_param_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_rtpc_param_ids(),
+            &self.event_form.rtpc_param,
+            false,
+        )
+    }
+
+    pub fn pick_event_rtpc_param(&mut self, selection: &str) {
+        let rtpc_ids = self.available_rtpc_param_ids();
+        self.event_form.rtpc_param = decode_reference_picker_selection(selection, &rtpc_ids);
+    }
+
+    pub fn event_condition_param_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_rtpc_param_ids(),
+            &self.event_form.condition_param,
+            false,
+        )
+    }
+
+    pub fn pick_event_condition_param(&mut self, selection: &str) {
+        let rtpc_ids = self.available_rtpc_param_ids();
+        self.event_form.condition_param = decode_reference_picker_selection(selection, &rtpc_ids);
     }
 
     pub fn ducking_bus_picker_options(&self) -> Vec<String> {
@@ -6265,7 +6640,7 @@ impl DesktopController {
     }
 
     pub fn select_tab(&mut self, tab: i32) {
-        if (TAB_BUSES..=TAB_EXPORT).contains(&tab) {
+        if (TAB_BUSES..=TAB_RTPC).contains(&tab) {
             self.active_tab = tab;
         }
     }
@@ -6881,6 +7256,33 @@ fn matches_event_filter(evt: &EventView, needle_lower: &str) -> bool {
             let summary = format_event_action_summary(act);
             contains_case_insensitive(&summary, needle_lower)
         })
+}
+
+/// Formats a compact summary of a global RTPC parameter for workspace rows.
+pub fn format_rtpc_param_summary(param: &RtpcParamView) -> String {
+    let default_val = param
+        .default_value
+        .map_or_else(|| "0 (def)".to_string(), |v| v.to_string());
+    let attack = param
+        .attack
+        .map_or_else(|| "0ms (def)".to_string(), |v| format!("{v}ms"));
+    let release = param
+        .release
+        .map_or_else(|| "0ms (def)".to_string(), |v| format!("{v}ms"));
+    format!("default: {default_val}   |   attack: {attack}   |   release: {release}")
+}
+
+/// Formats a compact subtitle for an RTPC parameter in `ProjectExplorer`.
+pub fn format_rtpc_explorer_subtitle(param: &RtpcParamView) -> String {
+    param
+        .default_value
+        .map_or_else(|| "def 0".to_string(), |v| format!("def {v}"))
+}
+
+fn matches_rtpc_filter(param: &RtpcParamView, needle_lower: &str) -> bool {
+    let summary = format_rtpc_param_summary(param);
+    contains_case_insensitive(&param.id, needle_lower)
+        || contains_case_insensitive(&summary, needle_lower)
 }
 
 fn matches_asset_filter(asset: &AssetPreviewView, needle_lower: &str) -> bool {
@@ -12099,10 +12501,17 @@ mod tests {
             "start_loop(bgm_loop) (deferred)"
         );
 
-        // Selecting deferred M5/M6 actions shows a read-only notice without panicking or dirtying.
+        // Selecting set_rtpc now loads into the M7.1b editor; only the 4 M8 music actions remain guarded read-only.
         ctrl.select_event("mixed_evt");
+        ctrl.select_event_action(1);
+        assert!(!ctrl.status_is_error);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.event_form.action_index, EVENT_ACTION_SET_RTPC_INDEX);
+        assert_eq!(ctrl.event_form.rtpc_param, "health");
+        assert_eq!(ctrl.event_form.rtpc_value, "80");
+        assert!(ctrl.selected_deferred_event_action_notice().is_empty());
+
         for (idx, expected_target, expected_type) in [
-            (1, "health", "set_rtpc"),
             (2, "bgm_loop", "start_loop"),
             (3, "bgm_loop", "stop_loop"),
             (4, "bgm_loop", "music_transition"),
@@ -17550,7 +17959,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_controller_m7_1a_rtpc_guards_condition_preservation_and_summary() {
+    fn desktop_controller_m7_1b_rtpc_editing_condition_loading_and_navigation() {
         use studio_core::operations::{
             ConditionOperator, EventActionCondition, EventActionInput, RtpcParamUpsertInput,
         };
@@ -17594,7 +18003,6 @@ mod tests {
             })
             .unwrap();
 
-        // Single-action event with an M1/M3 play action carrying an action-level condition.
         ctrl.core
             .append_event_action(EventActionInput {
                 event_id: "cond_single".to_string(),
@@ -17610,7 +18018,6 @@ mod tests {
             })
             .unwrap();
 
-        // Multi-action event with conditioned play + set_rtpc.
         ctrl.core
             .append_event_action(EventActionInput {
                 event_id: "cond_multi".to_string(),
@@ -17669,9 +18076,17 @@ mod tests {
             "set_rtpc(intensity = 0.9) [if intensity < 0.5]"
         );
 
-        // 2. Indexed edit of M1/M3 action preserves existing condition.
+        // 2. Indexed edit loads condition into form and preserves it when left enabled.
         ctrl.select_event("cond_multi");
         ctrl.select_event_action(0);
+        assert!(ctrl.event_form.condition_enabled);
+        assert_eq!(ctrl.event_form.condition_param, "intensity");
+        assert_eq!(
+            ctrl.event_form.condition_operator_index,
+            CONDITION_OP_GT_INDEX
+        );
+        assert_eq!(ctrl.event_form.condition_value, "0.2");
+        assert_eq!(ctrl.event_form.condition_hysteresis, "");
         ctrl.event_form.action_index = EVENT_ACTION_STOP_INDEX;
         ctrl.event_form.allow_tail = true;
         ctrl.save_event_action();
@@ -17693,45 +18108,31 @@ mod tests {
             ))
         );
 
-        // 3. Unindexed single-action edit preserves existing condition.
-        ctrl.event_form.id = "cond_single".to_string();
-        ctrl.event_form.selected_event_id = "cond_single".to_string();
-        ctrl.event_form.selected_action_index = None;
-        ctrl.event_form.action_index = EVENT_ACTION_PAUSE_INDEX;
-        ctrl.event_form.target = "hit".to_string();
+        // 3. set_rtpc is now editable at index 11 with no deferred read-only notice.
+        ctrl.select_event("cond_multi");
+        ctrl.select_event_action(1);
+        assert_eq!(ctrl.event_form.action_index, EVENT_ACTION_SET_RTPC_INDEX);
+        assert_eq!(ctrl.event_form.rtpc_param, "intensity");
+        assert_eq!(ctrl.event_form.rtpc_value, "0.9");
+        assert!(ctrl.selected_deferred_event_action_notice().is_empty());
+        ctrl.event_form.rtpc_value = "0.65".to_string();
+        ctrl.event_form.condition_enabled = false;
         ctrl.save_event_action();
         assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
-        let single_after = ctrl
+        let multi_updated = ctrl
             .snapshot
             .events
             .iter()
-            .find(|e| e.id == "cond_single")
+            .find(|e| e.id == "cond_multi")
             .unwrap();
-        assert_eq!(single_after.actions[0].action_type, "pause");
-        assert_eq!(
-            single_after.actions[0].condition,
-            Some(EventActionCondition::new(
-                "intensity",
-                ConditionOperator::Gte,
-                0.75,
-                Some(0.05)
-            ))
-        );
+        assert_eq!(multi_updated.actions[1].action_type, "set_rtpc");
+        assert_eq!(multi_updated.actions[1].value, Some(0.65));
+        assert_eq!(multi_updated.actions[1].condition, None);
 
-        // 4. set_rtpc is safely guarded read-only before M7.1b.
-        ctrl.select_event("cond_multi");
-        ctrl.select_event_action(1);
-        assert!(
-            ctrl.selected_deferred_event_action_notice()
-                .contains("M7.1b")
-        );
-        let before_events = ctrl.snapshot.events.clone();
-        ctrl.save_event_action();
-        assert!(ctrl.status_is_error);
-        assert!(ctrl.status_banner.contains("M7.1b"));
-        assert_eq!(ctrl.snapshot.events, before_events);
-
-        // 5. navigate_to_diagnostic handles EntityType::RtpcParam ("rtpc_param") gracefully.
+        // 4. navigate_to_diagnostic jumps to TAB_RTPC, clears hiding filters, expands Explorer, and selects bad_param.
+        ctrl.set_rtpc_filter("no-match");
+        ctrl.set_explorer_filter("no-match");
+        ctrl.set_explorer_section_expanded(TAB_RTPC, false);
         let rtpc_diag_idx = ctrl
             .diagnostics
             .iter()
@@ -17739,8 +18140,488 @@ mod tests {
             .unwrap();
         ctrl.select_tab(TAB_BUSES);
         ctrl.navigate_to_diagnostic(rtpc_diag_idx);
-        assert_eq!(ctrl.active_tab, TAB_EVENTS);
-        assert!(ctrl.status_banner.contains("bad_param"));
-        assert!(ctrl.status_banner.contains("M7.1b"));
+        assert_eq!(ctrl.active_tab, TAB_RTPC);
+        assert!(ctrl.explorer_rtpc_expanded);
+        assert_eq!(ctrl.active_rtpc_id(), Some("bad_param"));
+        assert_eq!(ctrl.rtpc_form.attack, "-5");
+        assert!(ctrl.rtpc_filter.is_empty());
+        assert!(ctrl.explorer_filter.is_empty());
+    }
+
+    #[test]
+    fn desktop_controller_rtpc_param_lifecycle_rename_undo_redo_filter_and_navigation() {
+        let mut ctrl = DesktopController::new();
+        ctrl.core
+            .add_bus("master", studio_core::scenegrid::model::BusConfig::new(1.0))
+            .unwrap();
+        ctrl.core
+            .add_wav_asset(studio_core::scenegrid::model::WavAssetSpec::new(
+                "step_wood",
+                0.25,
+                1,
+                48_000,
+            ))
+            .unwrap();
+        ctrl.core
+            .add_sound(
+                "step_wood",
+                studio_core::scenegrid::model::SoundConfig::leaf("master", "step_wood"),
+            )
+            .unwrap();
+        ctrl.core
+            .add_bank(
+                "core",
+                studio_core::scenegrid::model::BankConfig::new(vec!["step_wood".to_string()]),
+            )
+            .unwrap();
+        ctrl.refresh_snapshot("Seeded.", false);
+
+        // 1. Start new RTPC param -> tab 7, unlocked (active_rtpc_id == None).
+        ctrl.select_tab(TAB_BUSES);
+        ctrl.start_new_entity(TAB_RTPC);
+        assert_eq!(ctrl.active_tab, TAB_RTPC);
+        assert_eq!(ctrl.active_rtpc_id(), None);
+        assert!(ctrl.explorer_rtpc_expanded);
+
+        // 2. Save new param -> locked, appears in available IDs, edit values.
+        ctrl.rtpc_form = RtpcParamFormState {
+            id: "surface_type".to_string(),
+            default_value: "0.2".to_string(),
+            attack: "15".to_string(),
+            release: "40".to_string(),
+        };
+        ctrl.save_rtpc_param();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.active_rtpc_id(), Some("surface_type"));
+        assert_eq!(
+            ctrl.available_rtpc_param_ids(),
+            vec!["surface_type".to_string()]
+        );
+        assert!(ctrl.has_unsaved_changes);
+
+        ctrl.rtpc_form.attack = "25".to_string();
+        ctrl.save_rtpc_param();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.snapshot.rtpc_params[0].attack, Some(25.0));
+
+        // 3. Create references across Switch.switchGroup, set_rtpc, and action.condition.
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_SWITCH_INDEX);
+        ctrl.sound_form.id = "footstep_sw".to_string();
+        ctrl.sound_form.switch_group = "surface_type".to_string();
+        ctrl.sound_form
+            .switch_entries
+            .insert("wood".to_string(), "step_wood".to_string());
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.active_sound_id(), Some("footstep_sw"));
+
+        ctrl.start_new_event();
+        ctrl.event_form.id = "evt_rtpc".to_string();
+        ctrl.set_event_action_type_index(EVENT_ACTION_SET_RTPC_INDEX);
+        ctrl.event_form.rtpc_param = "surface_type".to_string();
+        ctrl.event_form.rtpc_value = "1.0".to_string();
+        ctrl.event_form.condition_enabled = true;
+        ctrl.event_form.condition_param = "surface_type".to_string();
+        ctrl.event_form.condition_operator_index = CONDITION_OP_NE_INDEX;
+        ctrl.event_form.condition_value = "1.0".to_string();
+        ctrl.save_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // 4. Filter hides surface_type, rename clears hiding filter & refactors all 3 refs.
+        ctrl.select_tab(TAB_RTPC);
+        ctrl.select_rtpc_param("surface_type");
+        ctrl.set_rtpc_filter("zzz_hidden");
+        ctrl.set_explorer_filter("zzz_hidden");
+        assert!(ctrl.filtered_rtpc_params().is_empty());
+        assert!(ctrl.explorer_rtpc_params().is_empty());
+
+        ctrl.rename_selected_rtpc("ground_surface");
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert!(ctrl.status_banner.contains("updated 3 references"));
+        assert_eq!(ctrl.active_rtpc_id(), Some("ground_surface"));
+        assert!(ctrl.rtpc_filter.is_empty());
+        assert!(ctrl.explorer_filter.is_empty());
+        assert_eq!(
+            ctrl.available_rtpc_param_ids(),
+            vec!["ground_surface".to_string()]
+        );
+        assert_eq!(ctrl.sound_form.switch_group, "ground_surface");
+        assert_eq!(ctrl.event_form.rtpc_param, "ground_surface");
+        assert_eq!(ctrl.event_form.condition_param, "ground_surface");
+
+        // 5. 1-step Undo / Redo follows renamed ID in RTPC, Switch, and Event forms.
+        ctrl.undo();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.active_rtpc_id(), Some("surface_type"));
+        assert_eq!(ctrl.sound_form.switch_group, "surface_type");
+        assert_eq!(ctrl.event_form.rtpc_param, "surface_type");
+        assert_eq!(ctrl.event_form.condition_param, "surface_type");
+
+        ctrl.redo();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.active_rtpc_id(), Some("ground_surface"));
+        assert_eq!(ctrl.sound_form.switch_group, "ground_surface");
+        assert_eq!(ctrl.event_form.rtpc_param, "ground_surface");
+        assert_eq!(ctrl.event_form.condition_param, "ground_surface");
+
+        // 6. Filtering matches by ID and summary; remove clears active selection cleanly.
+        ctrl.set_rtpc_filter("ground");
+        assert_eq!(ctrl.filtered_rtpc_params().len(), 1);
+        ctrl.set_rtpc_filter("25ms");
+        assert_eq!(ctrl.filtered_rtpc_params().len(), 1);
+        ctrl.clear_rtpc_filter();
+
+        ctrl.remove_rtpc_param("ground_surface");
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.active_rtpc_id(), None);
+        assert!(ctrl.available_rtpc_param_ids().is_empty());
+        assert!(ctrl.rtpc_form.id.is_empty());
+
+        // Adding another RTPC param activates unknown_rtpc_parameter checks for dangling refs.
+        ctrl.rtpc_form = RtpcParamFormState {
+            id: "other_param".to_string(),
+            ..RtpcParamFormState::default()
+        };
+        ctrl.save_rtpc_param();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.code == "unknown_rtpc_parameter")
+        );
+    }
+
+    #[test]
+    fn desktop_controller_switch_group_picker_empty_populated_and_missing() {
+        let mut ctrl = DesktopController::new();
+        assert!(ctrl.available_rtpc_param_ids().is_empty());
+        let empty_picker = ctrl.switch_group_picker();
+        assert_eq!(empty_picker.options, vec![PICKER_NONE_LABEL.to_string()]);
+        assert!(!empty_picker.is_missing);
+
+        // Populate RTPC params.
+        ctrl.rtpc_form = RtpcParamFormState {
+            id: "weather".to_string(),
+            ..RtpcParamFormState::default()
+        };
+        ctrl.save_rtpc_param();
+        ctrl.rtpc_form = RtpcParamFormState {
+            id: "surface".to_string(),
+            ..RtpcParamFormState::default()
+        };
+        ctrl.save_rtpc_param();
+
+        // Unregistered switch group is preserved as "(missing) <id>".
+        ctrl.sound_form.kind_index = SOUND_KIND_SWITCH_INDEX;
+        ctrl.sound_form.switch_group = "legacy_mat".to_string();
+        let missing_picker = ctrl.switch_group_picker();
+        assert!(missing_picker.is_missing);
+        assert_eq!(
+            missing_picker.options,
+            vec![
+                format!("{PICKER_MISSING_PREFIX}legacy_mat"),
+                "surface".to_string(),
+                "weather".to_string(),
+            ]
+        );
+        assert_eq!(missing_picker.selected_index, 0);
+
+        // 1-click fix picks registered parameter.
+        ctrl.pick_switch_group("surface");
+        let fixed_picker = ctrl.switch_group_picker();
+        assert!(!fixed_picker.is_missing);
+        assert_eq!(ctrl.sound_form.switch_group, "surface");
+        assert_eq!(fixed_picker.selected_index, 0);
+    }
+
+    #[test]
+    fn desktop_controller_events_set_rtpc_conditions_round_trip_and_three_mode_export() {
+        use studio_core::operations::ConditionOperator;
+
+        let root = temp_dir("m7-1b-rtpc-export");
+        let wav_path = root.join("raw/ping.wav");
+        fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 24_000)).unwrap();
+
+        let proj_path = root.join("rtpc_demo.studio.json");
+        let out_combined = root.join("out_combined");
+        let out_split = root.join("out_split");
+        let out_ts = root.join("out_ts");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.save_project_as();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.sound_form = SoundFormState {
+            id: "ping".to_string(),
+            bus_id: "master".to_string(),
+            source_path: "raw/ping.wav".to_string(),
+            bank_id: "core".to_string(),
+            ..SoundFormState::default()
+        };
+        ctrl.save_sound();
+
+        ctrl.rtpc_form = RtpcParamFormState {
+            id: "intensity".to_string(),
+            default_value: "0.25".to_string(),
+            attack: "10".to_string(),
+            release: "50".to_string(),
+        };
+        ctrl.save_rtpc_param();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Exercise all 6 condition operators + optional hysteresis + set_rtpc (index 11).
+        let ops = [
+            (CONDITION_OP_EQ_INDEX, ConditionOperator::Eq, Some(0.05)),
+            (CONDITION_OP_NE_INDEX, ConditionOperator::Ne, None),
+            (CONDITION_OP_GT_INDEX, ConditionOperator::Gt, Some(0.01)),
+            (CONDITION_OP_GTE_INDEX, ConditionOperator::Gte, None),
+            (CONDITION_OP_LT_INDEX, ConditionOperator::Lt, Some(0.0)),
+            (CONDITION_OP_LTE_INDEX, ConditionOperator::Lte, None),
+        ];
+
+        ctrl.start_new_event();
+        ctrl.event_form.id = "all_ops".to_string();
+        for (op_idx, _expected_op, hyst) in ops {
+            ctrl.set_event_action_type_index(EVENT_ACTION_SET_RTPC_INDEX);
+            ctrl.event_form.rtpc_param = "intensity".to_string();
+            ctrl.event_form.rtpc_value = "0.75".to_string();
+            ctrl.event_form.condition_enabled = true;
+            ctrl.event_form.condition_param = "intensity".to_string();
+            ctrl.event_form.condition_operator_index = op_idx;
+            ctrl.event_form.condition_value = "0.5".to_string();
+            ctrl.event_form.condition_hysteresis = hyst.map_or_default(|v| v.to_string());
+            ctrl.add_event_action();
+            assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        }
+
+        // Toggle condition off on action #0 -> persists condition: None.
+        ctrl.select_event_action(0);
+        assert!(ctrl.event_form.condition_enabled);
+        ctrl.event_form.condition_enabled = false;
+        ctrl.save_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        let evt = ctrl
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == "all_ops")
+            .unwrap();
+        assert_eq!(evt.actions.len(), 6);
+        assert_eq!(evt.actions[0].condition, None);
+        for (idx, (_op_idx, expected_op, hyst)) in ops.iter().enumerate().skip(1) {
+            let cond = evt.actions[idx].condition.as_ref().unwrap();
+            assert_eq!(cond.operator, *expected_op);
+            assert_eq!(cond.hysteresis, *hyst);
+        }
+
+        // Save & reopen round-trip.
+        ctrl.save_project();
+        assert!(!ctrl.has_unsaved_changes);
+
+        let mut reopened = DesktopController::new();
+        reopened.project_path_input = proj_path.to_string_lossy().into_owned();
+        reopened.open_project();
+        assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+        assert_eq!(reopened.snapshot.rtpc_params.len(), 1);
+        assert_eq!(reopened.snapshot.rtpc_params[0].id, "intensity");
+        let reopened_evt = reopened
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == "all_ops")
+            .unwrap();
+        assert_eq!(reopened_evt.actions.len(), 6);
+        assert_eq!(reopened_evt.actions[0].condition, None);
+        assert_eq!(reopened_evt.actions[1].action_type, "set_rtpc");
+        assert_eq!(
+            reopened_evt.actions[1].condition.as_ref().unwrap().operator,
+            ConditionOperator::Ne
+        );
+
+        // 3-mode export (including TS Barrel with SceneGridRegistry augmentation).
+        reopened.packaging_mode_index = 0;
+        reopened.export_output_dir_input = out_combined.to_string_lossy().into_owned();
+        reopened.export_package();
+        assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+        let combined_json = fs::read_to_string(out_combined.join("scenegrid.config.json")).unwrap();
+        assert!(combined_json.contains("\"rtpcManifest\""));
+        assert!(combined_json.contains("\"set_rtpc\""));
+
+        reopened.packaging_mode_index = 1;
+        reopened.export_output_dir_input = out_split.to_string_lossy().into_owned();
+        reopened.export_package();
+        assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+        assert!(out_split.join("rtpc-manifest.json").is_file());
+
+        reopened.packaging_mode_index = 2;
+        reopened.emit_registry_augmentation = true;
+        reopened.export_output_dir_input = out_ts.to_string_lossy().into_owned();
+        reopened.export_package();
+        assert!(!reopened.status_is_error, "{}", reopened.status_banner);
+        assert!(out_ts.join("RTPCManifest.ts").is_file());
+        let ts_index = fs::read_to_string(out_ts.join("index.ts")).unwrap();
+        assert!(ts_index.contains("GameParamIds"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_rtpc_and_condition_malformed_inputs_and_m8_guards() {
+        let mut ctrl = DesktopController::new();
+        ctrl.core
+            .add_bus("master", studio_core::scenegrid::model::BusConfig::new(1.0))
+            .unwrap();
+        ctrl.core
+            .add_wav_asset(studio_core::scenegrid::model::WavAssetSpec::new(
+                "ping", 0.25, 1, 48_000,
+            ))
+            .unwrap();
+        ctrl.core
+            .add_sound(
+                "ping",
+                studio_core::scenegrid::model::SoundConfig::leaf("master", "ping"),
+            )
+            .unwrap();
+        ctrl.core
+            .add_bank(
+                "core",
+                studio_core::scenegrid::model::BankConfig::new(vec!["ping".to_string()]),
+            )
+            .unwrap();
+        ctrl.refresh_snapshot("Ready.", false);
+
+        // 1. Malformed/non-finite RTPC param numeric inputs rejected with zero mutation.
+        for (def, atk, rel) in [
+            ("abc", "", ""),
+            ("NaN", "", ""),
+            ("", "inf", ""),
+            ("", "", "not_num"),
+        ] {
+            ctrl.rtpc_form = RtpcParamFormState {
+                id: "bad_num".to_string(),
+                default_value: def.to_string(),
+                attack: atk.to_string(),
+                release: rel.to_string(),
+            };
+            ctrl.save_rtpc_param();
+            assert!(ctrl.status_is_error);
+            assert!(ctrl.snapshot.rtpc_params.is_empty());
+        }
+
+        // 2. Valid negative attack/release surfaces live invalid_rtpc_param_config diagnostic.
+        ctrl.rtpc_form = RtpcParamFormState {
+            id: "neg_slew".to_string(),
+            default_value: "0".to_string(),
+            attack: "-1".to_string(),
+            release: "0".to_string(),
+        };
+        ctrl.save_rtpc_param();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert!(
+            ctrl.diagnostics
+                .iter()
+                .any(|d| d.code == "invalid_rtpc_param_config" && d.entity_id == "neg_slew")
+        );
+
+        // 3. Malformed/non-finite set_rtpc.value, condition.value, condition.hysteresis rejected with zero mutation.
+        let before_events = ctrl.snapshot.events.clone();
+        ctrl.start_new_event();
+        ctrl.event_form.id = "bad_evt".to_string();
+        ctrl.set_event_action_type_index(EVENT_ACTION_SET_RTPC_INDEX);
+        ctrl.event_form.rtpc_param = "neg_slew".to_string();
+        for bad_val in ["", "xyz", "NaN", "inf"] {
+            ctrl.event_form.rtpc_value = bad_val.to_string();
+            ctrl.save_event_action();
+            assert!(ctrl.status_is_error);
+            assert_eq!(ctrl.snapshot.events, before_events);
+        }
+
+        ctrl.event_form.rtpc_value = "0.5".to_string();
+        ctrl.event_form.condition_enabled = true;
+        ctrl.event_form.condition_param = "neg_slew".to_string();
+        for (bad_val, bad_hyst) in [("abc", ""), ("inf", ""), ("0.5", "nan"), ("0.5", "oops")] {
+            ctrl.event_form.condition_value = bad_val.to_string();
+            ctrl.event_form.condition_hysteresis = bad_hyst.to_string();
+            ctrl.save_event_action();
+            assert!(ctrl.status_is_error);
+            assert_eq!(ctrl.snapshot.events, before_events);
+        }
+
+        // 4. All 4 deferred M8 music actions stay guarded read-only without mutating.
+        let root = temp_dir("m8-music-guards");
+        let p = root.join("m8.studio.json");
+        let raw_events = [
+            "start_loop",
+            "stop_loop",
+            "music_transition",
+            "play_stinger",
+        ]
+        .iter()
+        .map(|music_action| {
+            format!(
+                "\"m8_{music_action}\": {{ \"actions\": [{{ \"type\": \"{music_action}\", \"target\": \"theme_a\" }}] }}"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",\n    ");
+        let doc = format!(
+            r#"{{
+  "metadata": {{
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "project_name": "m8-music-guards"
+  }},
+  "buses": {{ "master": {{ "gain": 1.0 }} }},
+  "sounds": {{}},
+  "banks": {{}},
+  "snapshots": {{}},
+  "events": {{
+    {raw_events}
+  }},
+  "assets": {{}},
+  "export_settings": {{
+    "packaging_mode": "combined_json",
+    "asset_base_url": "assets",
+    "emit_bank_id": false,
+    "emit_cli_handoff": false
+  }}
+}}"#
+        );
+        fs::write(&p, doc).unwrap();
+
+        let mut m8_ctrl = DesktopController::new();
+        m8_ctrl.project_path_input = p.to_string_lossy().into_owned();
+        m8_ctrl.open_project();
+        assert!(!m8_ctrl.status_is_error, "{}", m8_ctrl.status_banner);
+        let snap_before = m8_ctrl.snapshot.events.clone();
+        for music_action in [
+            "start_loop",
+            "stop_loop",
+            "music_transition",
+            "play_stinger",
+        ] {
+            let evt_id = format!("m8_{music_action}");
+            m8_ctrl.select_event(&evt_id);
+            m8_ctrl.select_event_action(0);
+            let notice = m8_ctrl.selected_deferred_event_action_notice();
+            assert!(
+                notice.contains("M8 (Music)") && notice.contains(music_action),
+                "unexpected notice for {music_action}: {notice}"
+            );
+            m8_ctrl.save_event_action();
+            assert!(m8_ctrl.status_is_error);
+            assert!(m8_ctrl.status_banner.contains("read-only"));
+            assert_eq!(m8_ctrl.snapshot.events, snap_before);
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }

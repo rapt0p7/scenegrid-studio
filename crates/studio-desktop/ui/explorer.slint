@@ -372,6 +372,28 @@ export component ProjectExplorer inherits Rectangle {
                     }
                 }
 
+                // 7: RTPC Params
+                TreeGroupHeader {
+                    title: "RTPC Params";
+                    section-icon: IconSet.Gauge;
+                    shown-count: AppState.explorer-rtpc-params.length;
+                    total-count: AppState.rtpc-count;
+                    filtered: AppState.explorer-filter != "";
+                    active: AppState.active-tab == 7;
+                    expanded: AppState.explorer-rtpc-expanded;
+                    toggle-clicked => { AppActions.explorer-toggle-section(7); }
+                    section-clicked => { AppActions.select-tab(7); }
+                    add-clicked => { AppActions.explorer-new-entity(7); }
+                }
+
+                if AppState.explorer-rtpc-expanded : VerticalLayout {
+                    spacing: Theme.space-2xs;
+                    for param in AppState.explorer-rtpc-params : TreeEntityItem {
+                        item: param;
+                        clicked => { AppActions.explorer-select-rtpc-param(param.id); }
+                    }
+                }
+
                 // 5: Assets (WAV)
                 TreeGroupHeader {
                     title: "Assets (WAV)";

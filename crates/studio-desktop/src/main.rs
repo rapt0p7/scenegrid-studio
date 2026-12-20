@@ -72,6 +72,7 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_explorer_banks_expanded(ctrl.explorer_banks_expanded);
     state.set_explorer_snapshots_expanded(ctrl.explorer_snapshots_expanded);
     state.set_explorer_events_expanded(ctrl.explorer_events_expanded);
+    state.set_explorer_rtpc_expanded(ctrl.explorer_rtpc_expanded);
     state.set_explorer_assets_expanded(ctrl.explorer_assets_expanded);
     state.set_diagnostics_dock_expanded(ctrl.diagnostics_dock_expanded);
 
@@ -214,10 +215,12 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_available_bank_ids(string_model(ctrl.available_bank_ids()));
     state.set_available_snapshot_ids(string_model(ctrl.available_snapshot_ids()));
     state.set_available_event_ids(string_model(ctrl.available_event_ids()));
+    state.set_available_rtpc_param_ids(string_model(ctrl.available_rtpc_param_ids()));
 
     state.set_active_bus_id(ctrl.active_bus_id().unwrap_or_default().into());
     state.set_active_sound_id(ctrl.active_sound_id().unwrap_or_default().into());
     state.set_active_bank_id(ctrl.active_bank_id().unwrap_or_default().into());
+    state.set_active_rtpc_id(ctrl.active_rtpc_id().unwrap_or_default().into());
 
     // Sync active form fields
     state.set_bus_form_id(ctrl.bus_form.id.clone().into());
@@ -415,6 +418,19 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_event_form_delay(ctrl.event_form.delay.clone().into());
     state.set_event_form_probability(ctrl.event_form.probability.clone().into());
     state.set_event_form_tags(ctrl.event_form.tags.clone().into());
+    state.set_event_form_rtpc_param(ctrl.event_form.rtpc_param.clone().into());
+    state.set_event_form_rtpc_value(ctrl.event_form.rtpc_value.clone().into());
+    state.set_event_form_condition_enabled(ctrl.event_form.condition_enabled);
+    state.set_event_form_condition_param(ctrl.event_form.condition_param.clone().into());
+    state.set_event_form_condition_operator_index(ctrl.event_form.condition_operator_index);
+    state.set_event_form_condition_value(ctrl.event_form.condition_value.clone().into());
+    state.set_event_form_condition_hysteresis(ctrl.event_form.condition_hysteresis.clone().into());
+
+    state.set_rtpc_form_id(ctrl.rtpc_form.id.clone().into());
+    state.set_rtpc_rename_input(ctrl.rtpc_rename_input.clone().into());
+    state.set_rtpc_form_default_value(ctrl.rtpc_form.default_value.clone().into());
+    state.set_rtpc_form_attack(ctrl.rtpc_form.attack.clone().into());
+    state.set_rtpc_form_release(ctrl.rtpc_form.release.clone().into());
 
     state.set_asset_form_stem(ctrl.asset_form.stem.clone().into());
     state.set_asset_form_source_path(ctrl.asset_form.source_path.clone().into());
@@ -451,6 +467,11 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_layered_src_index(layered_src_picker.selected_index);
     state.set_layered_src_missing(layered_src_picker.is_missing);
 
+    let switch_group_picker = ctrl.switch_group_picker();
+    state.set_switch_group_options(string_model(switch_group_picker.options));
+    state.set_switch_group_index(switch_group_picker.selected_index);
+    state.set_switch_group_missing(switch_group_picker.is_missing);
+
     let switch_default_picker = ctrl.switch_default_picker();
     state.set_switch_default_options(string_model(switch_default_picker.options));
     state.set_switch_default_index(switch_default_picker.selected_index);
@@ -485,6 +506,16 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_event_snapshot_options(string_model(event_snapshot_picker.options));
     state.set_event_snapshot_index(event_snapshot_picker.selected_index);
     state.set_event_snapshot_missing(event_snapshot_picker.is_missing);
+
+    let event_rtpc_picker = ctrl.event_rtpc_param_picker();
+    state.set_event_rtpc_param_options(string_model(event_rtpc_picker.options));
+    state.set_event_rtpc_param_index(event_rtpc_picker.selected_index);
+    state.set_event_rtpc_param_missing(event_rtpc_picker.is_missing);
+
+    let event_condition_picker = ctrl.event_condition_param_picker();
+    state.set_event_condition_param_options(string_model(event_condition_picker.options));
+    state.set_event_condition_param_index(event_condition_picker.selected_index);
+    state.set_event_condition_param_missing(event_condition_picker.is_missing);
 
     let batch_bus_picker = ctrl.batch_import_bus_id_picker();
     state.set_batch_import_bus_id_options(string_model(batch_bus_picker.options));
@@ -633,6 +664,19 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.event_form.delay = state.get_event_form_delay().into();
     ctrl.event_form.probability = state.get_event_form_probability().into();
     ctrl.event_form.tags = state.get_event_form_tags().into();
+    ctrl.event_form.rtpc_param = state.get_event_form_rtpc_param().into();
+    ctrl.event_form.rtpc_value = state.get_event_form_rtpc_value().into();
+    ctrl.event_form.condition_enabled = state.get_event_form_condition_enabled();
+    ctrl.event_form.condition_param = state.get_event_form_condition_param().into();
+    ctrl.event_form.condition_operator_index = state.get_event_form_condition_operator_index();
+    ctrl.event_form.condition_value = state.get_event_form_condition_value().into();
+    ctrl.event_form.condition_hysteresis = state.get_event_form_condition_hysteresis().into();
+
+    ctrl.rtpc_form.id = state.get_rtpc_form_id().into();
+    ctrl.rtpc_rename_input = state.get_rtpc_rename_input().into();
+    ctrl.rtpc_form.default_value = state.get_rtpc_form_default_value().into();
+    ctrl.rtpc_form.attack = state.get_rtpc_form_attack().into();
+    ctrl.rtpc_form.release = state.get_rtpc_form_release().into();
 
     ctrl.asset_form.stem = state.get_asset_form_stem().into();
     ctrl.asset_form.source_path = state.get_asset_form_source_path().into();
@@ -653,6 +697,7 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.bank_filter = state.get_bank_filter().into();
     ctrl.snapshot_filter = state.get_snapshot_filter().into();
     ctrl.event_filter = state.get_event_filter().into();
+    ctrl.rtpc_filter = state.get_rtpc_filter().into();
     ctrl.asset_filter = state.get_asset_filter().into();
     ctrl.explorer_filter = state.get_explorer_filter().into();
 }
@@ -674,6 +719,9 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     }
     if state.get_event_filter().as_str() != ctrl.event_filter {
         state.set_event_filter(ctrl.event_filter.clone().into());
+    }
+    if state.get_rtpc_filter().as_str() != ctrl.rtpc_filter {
+        state.set_rtpc_filter(ctrl.rtpc_filter.clone().into());
     }
     if state.get_asset_filter().as_str() != ctrl.asset_filter {
         state.set_asset_filter(ctrl.asset_filter.clone().into());
@@ -778,6 +826,29 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_event_count(ctrl.snapshot.events.len() as i32);
     state.set_events(ModelRc::new(VecModel::from(event_rows)));
 
+    let rtpc_rows: Vec<RtpcParamRow> = ctrl
+        .filtered_rtpc_params()
+        .into_iter()
+        .map(|p| RtpcParamRow {
+            id: p.id.clone().into(),
+            default_value: p
+                .default_value
+                .map_or_else(|| "0 (def)".to_string(), |v| v.to_string())
+                .into(),
+            attack: p
+                .attack
+                .map_or_else(|| "0ms (def)".to_string(), |v| format!("{v}ms"))
+                .into(),
+            release: p
+                .release
+                .map_or_else(|| "0ms (def)".to_string(), |v| format!("{v}ms"))
+                .into(),
+            summary: controller::format_rtpc_param_summary(p).into(),
+        })
+        .collect();
+    state.set_rtpc_count(ctrl.snapshot.rtpc_params.len() as i32);
+    state.set_rtpc_rows(ModelRc::new(VecModel::from(rtpc_rows)));
+
     let asset_rows: Vec<AssetPreviewRow> = ctrl
         .filtered_assets()
         .into_iter()
@@ -880,6 +951,23 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         })
         .collect();
     state.set_explorer_events(ModelRc::new(VecModel::from(explorer_events)));
+
+    let explorer_rtpc_params: Vec<ExplorerEntityRow> = ctrl
+        .explorer_rtpc_params()
+        .into_iter()
+        .map(|p| ExplorerEntityRow {
+            id: p.id.clone().into(),
+            subtitle: controller::format_rtpc_explorer_subtitle(p).into(),
+            kind_badge: "".into(),
+            selected: ctrl.active_tab == controller::TAB_RTPC
+                && selected_explorer_id.as_deref() == Some(p.id.as_str()),
+            has_filter: false,
+            has_sidechain: false,
+            has_spatial: false,
+            has_override: false,
+        })
+        .collect();
+    state.set_explorer_rtpc_params(ModelRc::new(VecModel::from(explorer_rtpc_params)));
 
     let explorer_assets: Vec<ExplorerEntityRow> = ctrl
         .explorer_assets()
@@ -1522,6 +1610,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         actions,
         ui,
         ctrl,
+        on_explorer_select_rtpc_param,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.explorer_select_rtpc_param(id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
         on_explorer_select_asset,
         SharedString,
         |c: &mut DesktopController, stem: SharedString| {
@@ -1573,6 +1671,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         on_clear_event_filter,
         set_event_filter,
         clear_event_filter
+    );
+    bind_filter_actions!(
+        actions,
+        ui,
+        ctrl,
+        on_set_rtpc_filter,
+        on_clear_rtpc_filter,
+        set_rtpc_filter,
+        clear_rtpc_filter
     );
     bind_filter_actions!(
         actions,
@@ -1962,6 +2069,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         actions,
         ui,
         ctrl,
+        on_pick_switch_group,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_switch_group(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
         on_pick_switch_default,
         SharedString,
         |c: &mut DesktopController, selection: SharedString| {
@@ -2292,6 +2409,26 @@ fn main() -> Result<(), Box<dyn Error>> {
             c.pick_event_snapshot_name(selection.as_str());
         }
     );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_event_rtpc_param,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_event_rtpc_param(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_event_condition_param,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_event_condition_param(selection.as_str());
+        }
+    );
     bind_action!(
         actions,
         ui,
@@ -2367,6 +2504,51 @@ fn main() -> Result<(), Box<dyn Error>> {
         SharedString,
         |c: &mut DesktopController, id: SharedString| {
             c.remove_event(id.as_str());
+        }
+    );
+
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_save_rtpc_param,
+        |c: &mut DesktopController| c.save_rtpc_param()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_rename_rtpc_param,
+        SharedString,
+        |c: &mut DesktopController, new_id: SharedString| {
+            c.rename_selected_rtpc(new_id.as_str());
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_reset_rtpc_form,
+        |c: &mut DesktopController| c.reset_rtpc_form()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_rtpc_param,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.select_rtpc_param(id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_remove_rtpc_param,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.remove_rtpc_param(id.as_str());
         }
     );
 

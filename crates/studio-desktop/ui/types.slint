@@ -119,6 +119,14 @@ export struct EventActionRow {
     can-move-down: bool,
 }
 
+export struct RtpcParamRow {
+    id: string,
+    default-value: string,
+    attack: string,
+    release: string,
+    summary: string,
+}
+
 export struct AssetPreviewRow {
     sound-id: string,
     stem: string,
@@ -173,6 +181,7 @@ export global AppState {
     in property <bool> explorer-banks-expanded: true;
     in property <bool> explorer-snapshots-expanded: true;
     in property <bool> explorer-events-expanded: true;
+    in property <bool> explorer-rtpc-expanded: true;
     in property <bool> explorer-assets-expanded: true;
     in property <bool> diagnostics-dock-expanded: false;
 
@@ -181,6 +190,7 @@ export global AppState {
     in property <[ExplorerEntityRow]> explorer-banks: [];
     in property <[ExplorerEntityRow]> explorer-snapshots: [];
     in property <[ExplorerEntityRow]> explorer-events: [];
+    in property <[ExplorerEntityRow]> explorer-rtpc-params: [];
     in property <[ExplorerEntityRow]> explorer-assets: [];
 
     in property <[BusRow]> buses: [];
@@ -188,6 +198,7 @@ export global AppState {
     in property <[BankRow]> banks: [];
     in property <[SnapshotRow]> snapshots: [];
     in property <[EventRow]> events: [];
+    in property <[RtpcParamRow]> rtpc-rows: [];
     in property <[AssetPreviewRow]> assets: [];
     in property <[DiagnosticRow]> diagnostics: [];
 
@@ -196,6 +207,7 @@ export global AppState {
     in property <int> bank-count: 0;
     in property <int> snapshot-count: 0;
     in property <int> event-count: 0;
+    in property <int> rtpc-count: 0;
     in property <int> asset-count: 0;
 
     // Sorted entity ID lists for Reference Pickers
@@ -204,11 +216,13 @@ export global AppState {
     in property <[string]> available-bank-ids: [];
     in property <[string]> available-snapshot-ids: [];
     in property <[string]> available-event-ids: [];
+    in property <[string]> available-rtpc-param-ids: [];
 
     // Active existing entity IDs and safe-rename drafts
     in property <string> active-bus-id: "";
     in property <string> active-sound-id: "";
     in property <string> active-bank-id: "";
+    in property <string> active-rtpc-id: "";
 
     // Visual Mixer Console state (M5.4)
     in property <int> mixer-subview-mode: 0;
@@ -221,6 +235,7 @@ export global AppState {
     in-out property <string> bank-rename-input: "";
     in-out property <string> snap-rename-input: "";
     in-out property <string> event-rename-input: "";
+    in-out property <string> rtpc-rename-input: "";
 
     // Reference Picker models, indices, and missing-reference flags
     in property <[string]> bus-send-target-options: [];
@@ -255,6 +270,18 @@ export global AppState {
     in-out property <int> event-snapshot-index: 0;
     in property <bool> event-snapshot-missing: false;
 
+    in property <[string]> switch-group-options: [];
+    in-out property <int> switch-group-index: 0;
+    in property <bool> switch-group-missing: false;
+
+    in property <[string]> event-rtpc-param-options: [];
+    in-out property <int> event-rtpc-param-index: 0;
+    in property <bool> event-rtpc-param-missing: false;
+
+    in property <[string]> event-condition-param-options: [];
+    in-out property <int> event-condition-param-index: 0;
+    in property <bool> event-condition-param-missing: false;
+
     // Multi-reference inline picker drafts
     in property <[string]> sound-ducking-bus-picker-options: [];
     in-out property <int> sound-ducking-bus-picker-index: 0;
@@ -266,6 +293,7 @@ export global AppState {
     in-out property <string> bank-filter: "";
     in-out property <string> snapshot-filter: "";
     in-out property <string> event-filter: "";
+    in-out property <string> rtpc-filter: "";
     in-out property <string> asset-filter: "";
 
     // Bus editor form
@@ -397,6 +425,19 @@ export global AppState {
     in-out property <string> event-form-delay: "";
     in-out property <string> event-form-probability: "";
     in-out property <string> event-form-tags: "";
+    in-out property <string> event-form-rtpc-param: "";
+    in-out property <string> event-form-rtpc-value: "";
+    in-out property <bool> event-form-condition-enabled: false;
+    in-out property <string> event-form-condition-param: "";
+    in-out property <int> event-form-condition-operator-index: 0;
+    in-out property <string> event-form-condition-value: "";
+    in-out property <string> event-form-condition-hysteresis: "";
+
+    // RTPC parameter editor form
+    in-out property <string> rtpc-form-id: "";
+    in-out property <string> rtpc-form-default-value: "";
+    in-out property <string> rtpc-form-attack: "";
+    in-out property <string> rtpc-form-release: "";
 
     // Asset reference form & batch import
     in-out property <string> asset-form-stem: "";
@@ -450,6 +491,7 @@ export global AppActions {
     callback explorer-select-bank(string);
     callback explorer-select-snapshot(string);
     callback explorer-select-event(string);
+    callback explorer-select-rtpc-param(string);
     callback explorer-select-asset(string);
 
     callback set-bus-filter(string);
@@ -462,6 +504,8 @@ export global AppActions {
     callback clear-snapshot-filter();
     callback set-event-filter(string);
     callback clear-event-filter();
+    callback set-rtpc-filter(string);
+    callback clear-rtpc-filter();
     callback set-asset-filter(string);
     callback clear-asset-filter();
 
@@ -506,6 +550,7 @@ export global AppActions {
     callback remove-layered-layer(int);
     callback move-layered-layer-up(int);
     callback move-layered-layer-down(int);
+    callback pick-switch-group(string);
     callback pick-switch-default(string);
     callback pick-switch-entry-target(string);
     callback commit-switch-entry();
@@ -544,6 +589,8 @@ export global AppActions {
     callback rename-event(string);
     callback pick-event-target(string);
     callback pick-event-snapshot-name(string);
+    callback pick-event-rtpc-param(string);
+    callback pick-event-condition-param(string);
     callback reset-event-form();
     callback event-action-type-changed(int);
     callback select-event-action(int);
@@ -552,6 +599,12 @@ export global AppActions {
     callback move-event-action-down(int);
     callback remove-event(string);
     callback select-event(string);
+
+    callback save-rtpc-param();
+    callback rename-rtpc-param(string);
+    callback reset-rtpc-form();
+    callback select-rtpc-param(string);
+    callback remove-rtpc-param(string);
 
     callback save-asset();
     callback browse-wav-for-asset();
