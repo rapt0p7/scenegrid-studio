@@ -1,0 +1,55 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "invalid-scatterer"
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    }
+  },
+  "sounds": {
+    "bad_scatterer": {
+      "kind": "scatterer",
+      "bus_id": "master",
+      "scatterer": {
+        "sources": [
+          "ping"
+        ],
+        "spawn_rate": [
+          500.0,
+          100.0
+        ],
+        "scatter_distance": [
+          10.0,
+          2.0
+        ],
+        "max_polyphony": 0
+      }
+    },
+    "ping": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "ping"
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": [
+        "ping"
+      ]
+    }
+  },
+  "snapshots": {},
+  "events": {},
+  "assets": {
+    "ping": {
+      "stem": "ping",
+      "duration_sec": 1.0,
+      "channels": 1,
+      "sample_rate": 48000
+    }
+  }
+}

@@ -1,6 +1,6 @@
 # External SceneGrid Compatibility Verification Harness
 
-Standalone Node verification script and temporary export helper that validate SceneGrid Studio exported JSON fixtures (`minimal-valid`, `multi-bus-basic`, `m3-mixing-and-events`) and real exported WAV packages (`--package-dir`) directly against upstream `rapt0p7/scenegrid-console` (pinned to commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5`).
+Standalone Node verification script and temporary export helper that validate SceneGrid Studio exported JSON fixtures (`minimal-valid`, `multi-bus-basic`, `m3-mixing-and-events`, `m6-composite-sounds`) and real exported WAV packages (`--package-dir`) directly against upstream `rapt0p7/scenegrid-console` (pinned to commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5`).
 
 Keeping this harness outside the root `Cargo.toml` workspace ensures pure-Rust builds and `cargo test` require no Node.js runtime or network access.
 
@@ -18,9 +18,11 @@ cargo run --manifest-path tools/compat-verify/export-helper/Cargo.toml --locked 
 
 # 3. Validate a real exported Combined JSON or Split JSON package
 node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on-warnings --package-dir /tmp/compat-exports/m3-mixing-and-events/combined
+node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on-warnings --package-dir /tmp/compat-exports/m6-composite-sounds/combined
 
-# 4. Type-check opt-in SceneGridRegistry augmentation (`ts-barrel-registry`) via a temporary tsconfig mapping `@scene-grid/engine` and `@scene-grid/shared`
-../scenegrid-console/node_modules/.bin/tsc -p /tmp/compat-exports/tsconfig.registry.json
+# 4. Type-check opt-in SceneGridRegistry augmentation (`ts-barrel-registry`) via separate per-fixture tsconfigs mapping `@scene-grid/engine` and `@scene-grid/shared`
+../scenegrid-console/node_modules/.bin/tsc -p /tmp/compat-exports/tsconfig.registry.m3-mixing-and-events.json
+../scenegrid-console/node_modules/.bin/tsc -p /tmp/compat-exports/tsconfig.registry.m6-composite-sounds.json
 ```
 
 Use `--allow-unpinned` only when intentionally testing against a different SceneGrid Console revision.

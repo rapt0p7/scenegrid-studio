@@ -1,0 +1,34 @@
+{
+  "ambient_chirp_a": {
+    "url": "assets/ambient_chirp_a.wav",
+    "priority": "low"
+  },
+  "ambient_chirp_b": {
+    "url": "assets/ambient_chirp_b.wav",
+    "priority": "low"
+  },
+  "ambient_tail": {
+    "url": "assets/ambient_tail.wav",
+    "priority": "low"
+  },
+  "impact_body": {
+    "url": "assets/impact_body.wav",
+    "priority": "low"
+  },
+  "impact_punch": {
+    "url": "assets/impact_punch.wav",
+    "priority": "low"
+  },
+  "step_gravel": {
+    "url": "assets/step_gravel.wav",
+    "priority": "low"
+  },
+  "step_stone": {
+    "url": "assets/step_stone.wav",
+    "priority": "low"
+  },
+  "step_wood": {
+    "url": "assets/step_wood.wav",
+    "priority": "low"
+  }
+}

@@ -193,7 +193,7 @@ jobs:
         shell: bash
         run: |
           export_root="${RUNNER_TEMP}/compat-exports"
-          for fixture in minimal-valid multi-bus-basic m3-mixing-and-events; do
+          for fixture in minimal-valid multi-bus-basic m3-mixing-and-events m6-composite-sounds; do
             for variant in combined split; do
               node tools/compat-verify/verify.mjs \
                 --console-dir .compat-upstream \
@@ -219,17 +219,21 @@ jobs:
             crates/studio-core/tests/fixtures/minimal-valid/expected/ts-barrel/index.ts \
             crates/studio-core/tests/fixtures/multi-bus-basic/expected/ts-barrel/index.ts \
             crates/studio-core/tests/fixtures/m3-mixing-and-events/expected/ts-barrel/index.ts \
+            crates/studio-core/tests/fixtures/m6-composite-sounds/expected/ts-barrel/index.ts \
             "${export_root}/minimal-valid/ts-barrel/index.ts" \
             "${export_root}/multi-bus-basic/ts-barrel/index.ts" \
-            "${export_root}/m3-mixing-and-events/ts-barrel/index.ts"
+            "${export_root}/m3-mixing-and-events/ts-barrel/index.ts" \
+            "${export_root}/m6-composite-sounds/ts-barrel/index.ts"
 
-      - name: Type-check opt-in SceneGridRegistry TS barrel against pinned Console
+      - name: Type-check opt-in SceneGridRegistry TS barrels against pinned Console
         shell: bash
         run: |
           export_root="${RUNNER_TEMP}/compat-exports"
           console_root="$(pwd)/.compat-upstream"
           tsc_bin="${console_root}/node_modules/.bin/tsc"
-          cat > "${export_root}/tsconfig.registry.json" <<EOF
+          for fixture in m3-mixing-and-events m6-composite-sounds; do
+            tsconfig="${export_root}/tsconfig.registry.${fixture}.json"
+            cat > "${tsconfig}" <<EOF
           {
             "compilerOptions": {
               "noEmit": true,
@@ -245,22 +249,25 @@ jobs:
               }
             },
             "files": [
-              "${export_root}/m3-mixing-and-events/ts-barrel-registry/index.ts"
+              "${export_root}/${fixture}/ts-barrel-registry/index.ts"
             ]
           }
           EOF
-          "${tsc_bin}" -p "${export_root}/tsconfig.registry.json"
+            "${tsc_bin}" -p "${tsconfig}"
+          done
 
-      - name: Build studio-mcp and export M3 project over stdio JSON-RPC
+      - name: Build studio-mcp and export M3 and M6 projects over stdio JSON-RPC
         shell: bash
         run: |
           cargo build -p studio-mcp --bin studio-mcp --locked
-          mcp_ws="${RUNNER_TEMP}/compat-mcp-ws"
-          rm -rf "${mcp_ws}"
-          mkdir -p "${mcp_ws}"
-          cp -R "${RUNNER_TEMP}/compat-exports/_work/m3-mixing-and-events/." "${mcp_ws}/"
+          mcp_root="${RUNNER_TEMP}/compat-mcp-ws"
+          rm -rf "${mcp_root}"
+          for fixture in m3-mixing-and-events m6-composite-sounds; do
+            mcp_ws="${mcp_root}/${fixture}"
+            mkdir -p "${mcp_ws}"
+            cp -R "${RUNNER_TEMP}/compat-exports/_work/${fixture}/." "${mcp_ws}/"
 
-          cat <<'EOF' | target/debug/studio-mcp --workspace "${mcp_ws}" > "${mcp_ws}/responses.jsonl" 2> "${mcp_ws}/stderr.log"
+            cat <<'EOF' | target/debug/studio-mcp --workspace "${mcp_ws}" > "${mcp_ws}/responses.jsonl" 2> "${mcp_ws}/stderr.log"
           {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci-compat-verify","version":"1.0.0"}}}
           {"jsonrpc":"2.0","method":"notifications/initialized"}
           {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"open_project_file","arguments":{"path":"project.studio.json"}}}
@@ -275,54 +282,57 @@ jobs:
           {"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"export_wav_package","arguments":{}}}
           EOF
 
-          test ! -s "${mcp_ws}/stderr.log"
-          node -e '
-            const fs = require("node:fs");
-            const lines = fs.readFileSync(process.argv[1], "utf8").trim().split(/\r?\n/);
-            if (lines.length !== 11) throw new Error(`Expected 11 responses, got ${lines.length}`);
-            for (const line of lines) {
-              const msg = JSON.parse(line);
-              if (msg.jsonrpc !== "2.0") throw new Error(`Invalid jsonrpc: ${line}`);
-              if (msg.error) throw new Error(`JSON-RPC error: ${line}`);
-              if (msg.id >= 2) {
-                if (msg.result?.isError !== false) throw new Error(`Tool call failed: ${line}`);
-                if (msg.id === 3) {
-                  const diag = JSON.parse(msg.result.content[0].text);
-                  if (!diag.is_valid || diag.error_count !== 0 || diag.warning_count !== 0) {
-                    throw new Error(`Unexpected preflight diagnostics: ${msg.result.content[0].text}`);
+            test ! -s "${mcp_ws}/stderr.log"
+            node -e '
+              const fs = require("node:fs");
+              const lines = fs.readFileSync(process.argv[1], "utf8").trim().split(/\r?\n/);
+              if (lines.length !== 11) throw new Error(`Expected 11 responses, got ${lines.length}`);
+              for (const line of lines) {
+                const msg = JSON.parse(line);
+                if (msg.jsonrpc !== "2.0") throw new Error(`Invalid jsonrpc: ${line}`);
+                if (msg.error) throw new Error(`JSON-RPC error: ${line}`);
+                if (msg.id >= 2) {
+                  if (msg.result?.isError !== false) throw new Error(`Tool call failed: ${line}`);
+                  if (msg.id === 3) {
+                    const diag = JSON.parse(msg.result.content[0].text);
+                    if (!diag.is_valid || diag.error_count !== 0 || diag.warning_count !== 0) {
+                      throw new Error(`Unexpected preflight diagnostics: ${msg.result.content[0].text}`);
+                    }
                   }
                 }
               }
-            }
-          ' "${mcp_ws}/responses.jsonl"
+            ' "${mcp_ws}/responses.jsonl"
+          done
 
       - name: Verify live studio-mcp exports against pinned Console
         shell: bash
         run: |
-          mcp_ws="${RUNNER_TEMP}/compat-mcp-ws"
+          mcp_root="${RUNNER_TEMP}/compat-mcp-ws"
           console_root="$(pwd)/.compat-upstream"
           tsc_bin="${console_root}/node_modules/.bin/tsc"
 
-          node tools/compat-verify/verify.mjs \
-            --console-dir .compat-upstream \
-            --fail-on-warnings \
-            --package-dir "${mcp_ws}/out/combined"
-          node tools/compat-verify/verify.mjs \
-            --console-dir .compat-upstream \
-            --fail-on-warnings \
-            --package-dir "${mcp_ws}/out/split"
+          for fixture in m3-mixing-and-events m6-composite-sounds; do
+            mcp_ws="${mcp_root}/${fixture}"
+            node tools/compat-verify/verify.mjs \
+              --console-dir .compat-upstream \
+              --fail-on-warnings \
+              --package-dir "${mcp_ws}/out/combined"
+            node tools/compat-verify/verify.mjs \
+              --console-dir .compat-upstream \
+              --fail-on-warnings \
+              --package-dir "${mcp_ws}/out/split"
 
-          "${tsc_bin}" \
-            --noEmit \
-            --strict \
-            --target ES2022 \
-            --module ESNext \
-            --moduleResolution bundler \
-            --resolveJsonModule \
-            --skipLibCheck \
-            "${mcp_ws}/out/ts-barrel/index.ts"
+            "${tsc_bin}" \
+              --noEmit \
+              --strict \
+              --target ES2022 \
+              --module ESNext \
+              --moduleResolution bundler \
+              --resolveJsonModule \
+              --skipLibCheck \
+              "${mcp_ws}/out/ts-barrel/index.ts"
 
-          cat > "${mcp_ws}/tsconfig.registry.json" <<EOF
+            cat > "${mcp_ws}/tsconfig.registry.json" <<EOF
           {
             "compilerOptions": {
               "noEmit": true,
@@ -342,7 +352,8 @@ jobs:
             ]
           }
           EOF
-          "${tsc_bin}" -p "${mcp_ws}/tsconfig.registry.json"
+            "${tsc_bin}" -p "${mcp_ws}/tsconfig.registry.json"
+          done
 
   ci:
     name: CI

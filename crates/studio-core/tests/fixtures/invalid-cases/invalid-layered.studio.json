@@ -1,0 +1,60 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "invalid-layered"
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    }
+  },
+  "sounds": {
+    "bad_layered": {
+      "kind": "layered",
+      "bus_id": "master",
+      "layered": {
+        "layers": [
+          {
+            "src": "child_container",
+            "delay": -10.0,
+            "volume": 1.0,
+            "rate": 0.0
+          }
+        ]
+      }
+    },
+    "child_container": {
+      "kind": "container",
+      "container": {
+        "mode": "random",
+        "sources": [
+          "ping"
+        ]
+      }
+    },
+    "ping": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "ping"
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": [
+        "ping"
+      ]
+    }
+  },
+  "snapshots": {},
+  "events": {},
+  "assets": {
+    "ping": {
+      "stem": "ping",
+      "duration_sec": 1.0,
+      "channels": 1,
+      "sample_rate": 48000
+    }
+  }
+}

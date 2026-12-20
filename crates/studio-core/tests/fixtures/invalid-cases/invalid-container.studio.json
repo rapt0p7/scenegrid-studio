@@ -1,0 +1,64 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "invalid-container"
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    }
+  },
+  "sounds": {
+    "bad_container": {
+      "kind": "container",
+      "container": {
+        "mode": "random",
+        "sources": [
+          {
+            "id": "ping",
+            "weight": 0.0
+          }
+        ],
+        "volume_range": [
+          1.0,
+          0.5
+        ],
+        "pitch_range": [
+          2.0,
+          1.0
+        ]
+      }
+    },
+    "empty_container": {
+      "kind": "container",
+      "container": {
+        "mode": "random",
+        "sources": []
+      }
+    },
+    "ping": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "ping"
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": [
+        "ping"
+      ]
+    }
+  },
+  "snapshots": {},
+  "events": {},
+  "assets": {
+    "ping": {
+      "stem": "ping",
+      "duration_sec": 1.0,
+      "channels": 1,
+      "sample_rate": 48000
+    }
+  }
+}

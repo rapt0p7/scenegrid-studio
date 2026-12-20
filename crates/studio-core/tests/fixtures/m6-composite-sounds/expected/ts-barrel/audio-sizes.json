@@ -1,0 +1,10 @@
+{
+  "ambient_chirp_a": 0.091552734375,
+  "ambient_chirp_b": 0.091552734375,
+  "ambient_tail": 0.091552734375,
+  "impact_body": 0.091552734375,
+  "impact_punch": 0.0457763671875,
+  "step_gravel": 0.0457763671875,
+  "step_stone": 0.0457763671875,
+  "step_wood": 0.0457763671875
+}

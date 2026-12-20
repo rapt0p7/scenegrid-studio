@@ -1,5 +1,5 @@
 //! Generates temporary Combined JSON, Split JSON, and ES/TypeScript Barrel packages
-//! from checked-in Milestone 1 and Milestone 3 fixtures using `studio_core::StudioCore`.
+//! from checked-in Milestone 1, Milestone 3, and Milestone 6 fixtures using `studio_core::StudioCore`.
 
 use std::env;
 use std::fs;
@@ -10,8 +10,13 @@ use studio_core::StudioCore;
 use studio_core::operations::WavAssetUpsertInput;
 use studio_core::scenegrid::model::ExportPackagingMode;
 
-const FIXTURES: [&str; 3] = ["minimal-valid", "multi-bus-basic", "m3-mixing-and-events"];
-const REGISTRY_AUGMENTED_FIXTURES: [&str; 1] = ["m3-mixing-and-events"];
+const FIXTURES: [&str; 4] = [
+    "minimal-valid",
+    "multi-bus-basic",
+    "m3-mixing-and-events",
+    "m6-composite-sounds",
+];
+const REGISTRY_AUGMENTED_FIXTURES: [&str; 2] = ["m3-mixing-and-events", "m6-composite-sounds"];
 
 fn synthesize_pcm16_wav(
     channels: u16,

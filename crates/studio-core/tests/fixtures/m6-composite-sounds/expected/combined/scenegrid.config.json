@@ -1,0 +1,227 @@
+{
+  "manifest": {
+    "ambient_chirp_a": {
+      "url": "assets/ambient_chirp_a.wav",
+      "priority": "low"
+    },
+    "ambient_chirp_b": {
+      "url": "assets/ambient_chirp_b.wav",
+      "priority": "low"
+    },
+    "ambient_tail": {
+      "url": "assets/ambient_tail.wav",
+      "priority": "low"
+    },
+    "impact_body": {
+      "url": "assets/impact_body.wav",
+      "priority": "low"
+    },
+    "impact_punch": {
+      "url": "assets/impact_punch.wav",
+      "priority": "low"
+    },
+    "step_gravel": {
+      "url": "assets/step_gravel.wav",
+      "priority": "low"
+    },
+    "step_stone": {
+      "url": "assets/step_stone.wav",
+      "priority": "low"
+    },
+    "step_wood": {
+      "url": "assets/step_wood.wav",
+      "priority": "low"
+    }
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    },
+    "music": {
+      "gain": 0.8,
+      "sends": {
+        "master": 1.0
+      },
+      "sidechain": {
+        "enabled": true
+      }
+    },
+    "sfx": {
+      "gain": 0.9,
+      "sends": {
+        "master": 1.0
+      }
+    }
+  },
+  "snapshots": {
+    "default_mix": {
+      "buses": {
+        "master": {
+          "gain": 1.0
+        },
+        "music": {
+          "gain": 0.8
+        },
+        "sfx": {
+          "gain": 0.9
+        }
+      }
+    }
+  },
+  "soundMap": {
+    "ambient_chirp_a": {
+      "busId": "sfx"
+    },
+    "ambient_chirp_b": {
+      "busId": "sfx"
+    },
+    "ambient_tail": {
+      "busId": "sfx"
+    },
+    "footstep_container": {
+      "isContainer": true,
+      "busId": "sfx",
+      "mode": "random_no_repeat",
+      "sources": [
+        "step_wood",
+        {
+          "id": "step_stone",
+          "weight": 2.0
+        },
+        "step_gravel"
+      ]
+    },
+    "forest_scatterer": {
+      "isScatterer": true,
+      "sources": [
+        "ambient_chirp_a",
+        {
+          "id": "ambient_chirp_b",
+          "weight": 1.5
+        }
+      ],
+      "spawnRate": [
+        400.0,
+        1600.0
+      ],
+      "scatterDistance": [
+        2.0,
+        15.0
+      ],
+      "maxPolyphony": 4,
+      "tail": "ambient_tail"
+    },
+    "heavy_impact_layered": {
+      "isLayered": true,
+      "busId": "sfx",
+      "layers": [
+        {
+          "src": "impact_punch",
+          "delay": 0.0,
+          "volume": 1.0,
+          "rate": 1.0
+        },
+        {
+          "src": "impact_body",
+          "delay": 25.0,
+          "volume": 1.0,
+          "rate": 0.95
+        }
+      ],
+      "ducking": {
+        "target": "music",
+        "intensity": 0.6
+      }
+    },
+    "impact_body": {
+      "busId": "sfx"
+    },
+    "impact_punch": {
+      "busId": "sfx"
+    },
+    "step_gravel": {
+      "busId": "sfx"
+    },
+    "step_stone": {
+      "busId": "sfx"
+    },
+    "step_wood": {
+      "busId": "sfx"
+    },
+    "surface_switch": {
+      "isSwitch": true,
+      "busId": "sfx",
+      "switchGroup": "surface",
+      "switches": {
+        "0": "step_wood",
+        "1": "step_stone",
+        "2": "footstep_container"
+      },
+      "defaultSwitch": "step_gravel",
+      "hysteresis": 0.25
+    }
+  },
+  "events": {
+    "play_composites": {
+      "actions": [
+        {
+          "type": "play",
+          "target": "footstep_container"
+        },
+        {
+          "type": "play",
+          "target": "heavy_impact_layered",
+          "delay": 50.0
+        },
+        {
+          "type": "play",
+          "target": "surface_switch",
+          "delay": 100.0
+        },
+        {
+          "type": "play",
+          "target": "forest_scatterer",
+          "delay": 150.0
+        }
+      ]
+    },
+    "stop_scatterer": {
+      "actions": [
+        {
+          "type": "stop",
+          "target": "forest_scatterer",
+          "options": {
+            "allowTail": true
+          }
+        }
+      ]
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": [
+        "ambient_chirp_a",
+        "ambient_chirp_b",
+        "ambient_tail",
+        "heavy_impact_layered",
+        "impact_body",
+        "impact_punch",
+        "step_gravel",
+        "step_stone",
+        "step_wood"
+      ]
+    }
+  },
+  "precalculatedSizes": {
+    "ambient_chirp_a": 0.091552734375,
+    "ambient_chirp_b": 0.091552734375,
+    "ambient_tail": 0.091552734375,
+    "impact_body": 0.091552734375,
+    "impact_punch": 0.0457763671875,
+    "step_gravel": 0.0457763671875,
+    "step_stone": 0.0457763671875,
+    "step_wood": 0.0457763671875
+  },
+  "ramQuotaMb": 32.0,
+  "globalVoiceLimit": 24
+}

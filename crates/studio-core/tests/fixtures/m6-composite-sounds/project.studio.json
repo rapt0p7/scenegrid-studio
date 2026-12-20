@@ -1,0 +1,281 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "m6-composite-sounds",
+    "project_paths": {
+      "source_wav_dir": "raw-assets",
+      "export_output_dir": "dist/audio"
+    }
+  },
+  "export_settings": {
+    "packaging_mode": "combined_json",
+    "asset_base_url": "assets",
+    "emit_bank_id": false,
+    "emit_cli_handoff": false,
+    "ram_quota_mb": 32.0,
+    "global_voice_limit": 24
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    },
+    "music": {
+      "gain": 0.8,
+      "sends": {
+        "master": 1.0
+      },
+      "sidechain": {
+        "enabled": true
+      }
+    },
+    "sfx": {
+      "gain": 0.9,
+      "sends": {
+        "master": 1.0
+      }
+    }
+  },
+  "sounds": {
+    "ambient_chirp_a": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "ambient_chirp_a"
+    },
+    "ambient_chirp_b": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "ambient_chirp_b"
+    },
+    "ambient_tail": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "ambient_tail"
+    },
+    "footstep_container": {
+      "kind": "container",
+      "bus_id": "sfx",
+      "container": {
+        "mode": "random_no_repeat",
+        "sources": [
+          "step_wood",
+          {
+            "id": "step_stone",
+            "weight": 2.0
+          },
+          "step_gravel"
+        ]
+      }
+    },
+    "forest_scatterer": {
+      "kind": "scatterer",
+      "tail": "ambient_tail",
+      "scatterer": {
+        "sources": [
+          "ambient_chirp_a",
+          {
+            "id": "ambient_chirp_b",
+            "weight": 1.5
+          }
+        ],
+        "spawn_rate": [
+          400.0,
+          1600.0
+        ],
+        "scatter_distance": [
+          2.0,
+          15.0
+        ],
+        "max_polyphony": 4
+      }
+    },
+    "heavy_impact_layered": {
+      "kind": "layered",
+      "bus_id": "sfx",
+      "ducking": {
+        "target": "music",
+        "intensity": 0.6
+      },
+      "layered": {
+        "layers": [
+          {
+            "src": "impact_punch",
+            "delay": 0.0,
+            "volume": 1.0,
+            "rate": 1.0
+          },
+          {
+            "src": "impact_body",
+            "delay": 25.0,
+            "volume": 1.0,
+            "rate": 0.95
+          }
+        ]
+      }
+    },
+    "impact_body": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "impact_body"
+    },
+    "impact_punch": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "impact_punch"
+    },
+    "step_gravel": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "step_gravel"
+    },
+    "step_stone": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "step_stone"
+    },
+    "step_wood": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "step_wood"
+    },
+    "surface_switch": {
+      "kind": "switch",
+      "bus_id": "sfx",
+      "switch": {
+        "switch_group": "surface",
+        "switches": {
+          "0": "step_wood",
+          "1": "step_stone",
+          "2": "footstep_container"
+        },
+        "default_switch": "step_gravel",
+        "hysteresis": 0.25
+      }
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": [
+        "ambient_chirp_a",
+        "ambient_chirp_b",
+        "ambient_tail",
+        "heavy_impact_layered",
+        "impact_body",
+        "impact_punch",
+        "step_gravel",
+        "step_stone",
+        "step_wood"
+      ]
+    }
+  },
+  "snapshots": {
+    "default_mix": {
+      "buses": {
+        "master": {
+          "gain": 1.0
+        },
+        "music": {
+          "gain": 0.8
+        },
+        "sfx": {
+          "gain": 0.9
+        }
+      }
+    }
+  },
+  "events": {
+    "play_composites": {
+      "actions": [
+        {
+          "type": "play",
+          "target": "footstep_container"
+        },
+        {
+          "type": "play",
+          "target": "heavy_impact_layered",
+          "delay": 50.0
+        },
+        {
+          "type": "play",
+          "target": "surface_switch",
+          "delay": 100.0
+        },
+        {
+          "type": "play",
+          "target": "forest_scatterer",
+          "delay": 150.0
+        }
+      ]
+    },
+    "stop_scatterer": {
+      "actions": [
+        {
+          "type": "stop",
+          "target": "forest_scatterer",
+          "options": {
+            "allow_tail": true
+          }
+        }
+      ]
+    }
+  },
+  "assets": {
+    "ambient_chirp_a": {
+      "stem": "ambient_chirp_a",
+      "duration_sec": 0.5,
+      "channels": 1,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/ambient_chirp_a.wav"
+    },
+    "ambient_chirp_b": {
+      "stem": "ambient_chirp_b",
+      "duration_sec": 0.5,
+      "channels": 1,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/ambient_chirp_b.wav"
+    },
+    "ambient_tail": {
+      "stem": "ambient_tail",
+      "duration_sec": 0.5,
+      "channels": 1,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/ambient_tail.wav"
+    },
+    "impact_body": {
+      "stem": "impact_body",
+      "duration_sec": 0.5,
+      "channels": 1,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/impact_body.wav"
+    },
+    "impact_punch": {
+      "stem": "impact_punch",
+      "duration_sec": 0.25,
+      "channels": 1,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/impact_punch.wav"
+    },
+    "step_gravel": {
+      "stem": "step_gravel",
+      "duration_sec": 0.25,
+      "channels": 1,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/step_gravel.wav"
+    },
+    "step_stone": {
+      "stem": "step_stone",
+      "duration_sec": 0.25,
+      "channels": 1,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/step_stone.wav"
+    },
+    "step_wood": {
+      "stem": "step_wood",
+      "duration_sec": 0.25,
+      "channels": 1,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/step_wood.wav"
+    }
+  }
+}
