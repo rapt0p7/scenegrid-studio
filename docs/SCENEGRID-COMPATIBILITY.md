@@ -754,3 +754,275 @@ Target a strict, verified subset across all three user-selectable packaging mode
 - **M6-vs-M7/M8 boundary summary:**
   - **M6 vs. M7 (`rtpcManifest`):** `Switch.switchGroup` requires no `rtpcManifest` in M6 (`SwitchSoundRule.ts` L13 skips lookup when `rtpcManifest` is empty `{}`). Inline `rtpc` on composite sounds remains deferred to M7.
   - **M6 vs. M8 (`SmartLoop`):** `Scatterer.sync` requires `referenceTrackId` to target a `SmartLoop` sound (`ScattererSoundRule.ts` L49–60), so `sync` cannot pass `ConsistencyChecker` until M8 lands; M6 exports scatterers with `sync` omitted and rejects/defers `sync` in preflight until M8 introduces `SmartLoop`.
+
+---
+
+## 12. M7 Audited Contract — RTPC Parameters, Curves & Dynamic Modulation (Pinned at `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5`)
+
+> **Audit scope:** Read-only inspection of `rapt0p7/scenegrid-console` at pinned commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (`@scene-grid/engine@0.3.0`) via `git show` / `git grep` covering `packages/mcp-server/generated/schema.json` (Draft-07), `@scene-grid/engine` and `@scene-grid/shared` TypeScript ports/math, `ConsistencyChecker` validation rules and tests (`RTPCManifestRule`, `RTPCRule`, `MultiplicativeVetoesRule`, `BusesRule`, `SnapshotsRule`, `SoundMapRule`, `SwitchSoundRule`, `EventsRule`, `SmartLoopRule`, `MusicFSMRule`), runtime consumers (`RTPCManager`, `InstanceRTPCBinder`, `ConditionEvaluator`, `AudioEventOrchestrator`, `MixerStateResolver`, `MixerTransitionEngine`, `AudioBusSystem`, `AudioBus`, `AudioRouter`, `SoundController`, `SoundInstance`, `NodeChain`, `AutomationEngine`, `AudioEngine`), and `examples/` prior to M7 Rust, MCP, or Slint implementation.
+
+### 12.1 Global `rtpcManifest` & `RTPCManifestRule`
+
+**Audited Console sources (`7dfbcb35`):**
+- `packages/engine/src/Application/Ports/IAudioEngineConfig.ts` (L17)
+- `packages/engine/src/Kernel/RTPC/Ports/IRTPCManifest.ts` (`IGlobalRTPCParameterConfig` L3–7, `IRTPCManifest` L9)
+- `packages/engine/src/Kernel/RTPC/Ports/IRTPCManager.ts` (L3–10)
+- `packages/shared/src/Types/Branded.ts` (`GameParamId` L14, `Milliseconds` L28)
+- `packages/mcp-server/generated/schema.json` (`IAudioEngineConfig.rtpcManifest` L21–23, `GameParamId` L219–221, `IRTPCManifest` L988–993, `IGlobalRTPCParameterConfig` L994–1007)
+- `packages/engine/src/Domain/Validation/Core/ValidationContext.ts` (L31)
+- `packages/engine/src/Domain/Validation/Rules/RTPCManifestRule.ts` (L5–29) & `__tests__/RTPCManifestRule.test.ts` (L6–60)
+- `packages/engine/src/Kernel/RTPC/RTPCManager.ts` (L6–146)
+- `packages/engine/src/Application/AudioEngine.ts` (L142–147, L272, L411–413, L426–438, L808)
+
+**Draft-07 `schema.json` & TypeScript Port Constraints:**
+- Top-level `IAudioEngineConfig.rtpcManifest?: IRTPCManifest` is **optional** (`schema.json` L21–23; omitted from top-level `required`).
+- `IRTPCManifest` (`schema.json` L988–993): dictionary `Record<GameParamId, IGlobalRTPCParameterConfig>` (`additionalProperties: $ref #/definitions/IGlobalRTPCParameterConfig`; no key length or pattern constraint in `schema.json`).
+- `IGlobalRTPCParameterConfig` (`IRTPCManifest.ts` L3–7; `schema.json` L994–1007) has **only 3 optional fields** (no `required` array, no numeric bounds, and **no `min`/`max` range fields**):
+  - `attack?: Milliseconds` (`number`, **milliseconds**, not seconds).
+  - `release?: Milliseconds` (`number`, **milliseconds**, not seconds).
+  - `defaultValue?: number`.
+- An empty entry `{}` is schema-valid and rule-valid (`RTPCManifestRule.test.ts` L26–28).
+
+**`ConsistencyChecker` (`RTPCManifestRule.ts`) — Errors vs. Warnings:**
+- **Errors only** (zero warnings emitted by `RTPCManifestRule`):
+  - `ValidationContext` defaults omitted `rtpcManifest` to `{}` (`ValidationContext.ts` L31).
+  - If `rtpcManifest` is defined, asserts it is a plain `object` (`RTPCManifestRule.ts` L9).
+  - For each `[gameParamId, config]`: asserts `config` is a required plain `object` (L14); when defined, asserts `attack`, `release`, and `defaultValue` are each `number` (L16–26).
+- **Schema vs. `RTPCManifestRule` gaps:**
+  - Neither `schema.json` nor `RTPCManifestRule` rejects negative `attack` or `release`, empty parameter ID keys `""`, non-finite numbers (invalid in JSON anyway), or exceeding `RTPCManager`'s `MAX_PARAMS = 1024` capacity (`RTPCManager.ts` L6).
+  - Studio preflight should enforce non-empty parameter IDs, finite `defaultValue`, finite `attack >= 0` and `release >= 0` (ms), and guard against `> 1024` parameters.
+
+**Runtime Evaluation & Smoothing (`AudioEngine.ts` & `RTPCManager.ts`):**
+- **Initialization order (`AudioEngine.ts` L272, L426–438):** When `config.rtpcManifest` is defined, `initRTPC()` iterates entries and calls `setValue(param, config.defaultValue)` (if defined) **before** `configureParam(param, config.attack ?? 0, config.release ?? 0)`. Because `attack`/`release` start at `0` in `Float32Array`, initial `defaultValue` snaps immediately without slewing on startup; omitted `defaultValue` leaves `current = 0`, `target = 0`. *(During `_hotReloadConfig()`, previously configured `attack`/`release` are already active, so updating `defaultValue` slews.)*
+- **Omitted/unregistered parameters (`RTPCManager.ts` L35–46, L80–85, L137–145):** `getValue(name, defaultValue = 0)` returns `defaultValue` (`0` for all engine callers) when `name` has never been registered. Calling `setValue()` on an undeclared parameter dynamically allocates a slot up to `MAX_PARAMS = 1024` (hard typed-array cap; exceeding 1024 silently writes out-of-bounds). Values and slew times are stored in `Float32Array` (32-bit float precision).
+- **Exponential 1-pole slew smoothing (`RTPCManager.ts` L10, L102–135; `AudioEngine.ts` L808):**
+  - Ticks at `RTPCManager.TICK_DIVIDER = 3`.
+  - Uses `attack` (ms) when `target > current` and `release` (ms) when `target < current`.
+  - `slewTimeMs <= 0` snaps immediately (`current = target`).
+  - `slewTimeMs > 0` computes `timeConstant = slewTimeMs / 1000 / 5` (~5τ ≈ 99.3% settling time over `slewTimeMs`), `alpha = 1 - Math.exp(-deltaTimeSec / Math.max(0.001, timeConstant))`, and `current = c + (t - c) * alpha`, snapping when `Math.abs(c - t) < 1e-4`.
+  - `setValue()` skips work when `target === value` (L37) and immediately assigns `current = value` only when `attack <= 0 && release <= 0` (L41–45).
+
+---
+
+### 12.2 Inline `rtpc` Bindings, Curves (`Point2D[]` & Presets), `RTPCRule`, and `MultiplicativeVetoesRule`
+
+**Audited Console sources (`7dfbcb35`):**
+- `packages/engine/src/Domain/Configuration/Ports/IRTPCConfig.ts` (L9–23)
+- `packages/shared/src/Math/MathCurve.ts` (`Point2D` L1–4, `MathCurveType` L6, `MathCurvePresetDefinition` L8–14, `MathCurveDefinition` L16)
+- `packages/shared/src/Math/rtpcMath.ts` (`evaluateRTPCCurve` L15–67) & `__tests__/rtpcMath.test.ts`
+- `packages/engine/src/Domain/BusSystem/Ports/IBuses.ts` (L9)
+- `packages/engine/src/Domain/Mixer/Ports/IMixerTransitionEngine.ts` (`MixerState.buses[BusId].rtpc` L12)
+- `packages/engine/src/Domain/Configuration/Ports/ISoundConfig.ts` (`IBaseSoundConfig.rtpc` L21; `ISoundConfig` L54; `ISmartLoopSoundConfig` L73; `IContainerSoundConfig` L87; `ISwitchSoundConfig` L100; `ILayeredSoundConfig` L115; `IScattererSoundConfig` L140)
+- `packages/mcp-server/generated/schema.json` (`IBus.rtpc` L118–137, `IRTPCConfig` L194–218, `MathCurveDefinition`/`Point2D`/`MathCurvePresetDefinition`/`MathCurveType` L222–277, `MixerState.buses.*.rtpc` L317–336, `ISoundConfig.rtpc` L404–423, `IContainerSoundConfig.rtpc` L704–723, `ILayeredSoundConfig` L796–817, `ISwitchSoundConfig.rtpc` L848–867, `IScattererSoundConfig.rtpc` L903–922)
+- `packages/engine/src/Domain/Validation/Rules/RTPCRule.ts` (L13–80) & `__tests__/RTPCRule.test.ts`
+- `packages/engine/src/Domain/Validation/Rules/MultiplicativeVetoesRule.ts` (L8–37) & `__tests__/MultiplicativeVetoesRule.test.ts`
+- `packages/engine/src/Domain/Validation/Rules/BusesRule.ts` (L55), `SnapshotsRule.ts` (L60), `SoundMapRule.ts` (L53)
+- `packages/engine/src/Infrastructure/busSystem/AudioBusSystem.ts` (L84–89, L306, L418–420) & `AudioBus.ts` (L50, L70–75, L185–204, L230–245, L255–403)
+- `packages/engine/src/Domain/Mixer/MixerStateResolver.ts` (L59, L103–128) & `MixerTransitionEngine.ts` (L64–66, L150–181)
+- `packages/engine/src/Domain/Router/AudioRouter.ts` (L95–97, L165, L257–273, L313–320, L355, L398–404)
+- `packages/engine/src/Domain/Managers/InstanceRTPCBinder.ts` (L17–82)
+- `packages/engine/src/Infrastructure/loader/SoundController.ts` (L446–456), `Infrastructure/instance/SoundInstance.ts` (L149–189), `Infrastructure/nodes/NodeChain.ts` (L38–66), `Infrastructure/automation/AutomationEngine.ts` (L127–144)
+
+#### Entity Support Matrix (`schema.json` vs. `ConsistencyChecker` vs. Runtime)
+
+| Entity | Declared in TS & `schema.json`? | Validated by `RTPCRule`? | Runtime Support & Confirmed Quirks (`7dfbcb35`) |
+|---|---|---|---|
+| **Bus (`IBus.rtpc`)** | **Yes** (`IBuses.ts` L9; `schema.json` L118–137) | **Yes** (`BusesRule.ts` L55) | **Supported** (`AudioBusSystem.ts` L418–420; `AudioBus.ts` L189–345). Effective targets: `gain`, `filterFrequency` *(additive quirk below)*, `sendLevel` *(existing-send-only quirk below)*. **`pan` and `pitch` are no-ops** on buses. |
+| **Snapshot (`snapshots.<id>.buses.<busId>.rtpc`)** | **Yes** (`IMixerTransitionEngine.ts` L12; `schema.json` L317–336; example in `examples/verticalLayeringSnapshot.json` L8–38) | **Yes** (`SnapshotsRule.ts` L60) | **Supported** (`MixerStateResolver.ts` L103–128; `MixerTransitionEngine.ts` L176–179), **with 2 critical discrepancies:** (1) `schema.json` does **not** allow `null` for snapshot `rtpc` or target entries even though `MixerStateResolver.resolveRtpc()` accepts `null` — Studio must never emit `null` in snapshot `rtpc`; (2) `MixerTransitionEngine.forceInstantTransition()` (L150–161) **never calls `bus.bindRTPC()`**, so the initial snapshot activation (`isInitialized === false`) or any `duration <= 0` transition skips snapshot RTPC binding until a `duration > 0` transition runs! |
+| **Sound — `Leaf` (`ISoundConfig.rtpc`)** | **Yes** (`ISoundConfig.ts` L21, L54; `schema.json` L404–423) | **Yes** (`SoundMapRule.ts` L53) | **Supported** (`AudioRouter.ts` L95–97, L165 -> `InstanceRTPCBinder.ts`). Effective targets: `gain`, `pitch`, `pan` *(only with `hasPanner: true` and no truthy `spatial`)*. **`filterFrequency` is effectively dead** (no voice filter created from config) and **`sendLevel` is ignored** (`InstanceRTPCBinder.ts` L35). |
+| **Sound — `Container` (`IContainerSoundConfig.rtpc`)** | **Yes** (`ISoundConfig.ts` L87; `schema.json` L704–723) | **Yes** (`SoundMapRule.ts` L53) | **Supported** (`AudioRouter.ts` L313–320): bound additively to resolved child playback after child's own `rtpc`. Same instance target behavior as `Leaf`. |
+| **Sound — `Switch` (`ISwitchSoundConfig.rtpc`)** | **Yes** (`ISoundConfig.ts` L100; `schema.json` L848–867) | **Yes** (`SoundMapRule.ts` L53) | **Supported** (`AudioRouter.ts` L398–404): bound additively to resolved child playback after child's own `rtpc`. Same instance target behavior as `Leaf`. |
+| **Sound — `Scatterer` (`IScattererSoundConfig.rtpc`)** | **Yes** (`ISoundConfig.ts` L140; `schema.json` L903–922) | **Yes** (`SoundMapRule.ts` L53) | **Ignored at runtime** (`AudioRouter.ts` L257–273): `handleScatterer()` never calls `applyConfigToPlayback()`. Spawned children use only their own child sound `rtpc`. Studio should omit/avoid exposing scatterer-level `rtpc` (or emit a quirk warning if present). |
+| **Sound — `Layered` (`ILayeredSoundConfig`)** | **No** (`ISoundConfig.ts` L115–120; `schema.json` L796–817; does not extend `IBaseSoundConfig`) | *(Accidental via `(cfg as ISoundConfig).rtpc` cast in `SoundMapRule.ts` L53)* | Not part of the declared schema/TS contract (`additionalProperties` is simply not `false` in `schema.json`). **Studio must NOT emit `rtpc` on `Layered` sounds.** |
+| **Sound — `SmartLoop` (`ISmartLoopSoundConfig`, M8)** | **No** (`ISoundConfig.ts` L73–85; `schema.json` L522–587) | *(Accidental via cast in `SoundMapRule.ts` L53)* | Not part of the declared schema/TS contract. Deferred to M8 (`SmartLoop` uses `magnets[].condition` instead of inline `rtpc`). |
+
+#### Exact `IRTPCConfig` & Curve Shape (`schema.json` & TypeScript Ports)
+
+- **Map keyed by target property (not an array):** Inline `rtpc` is `Partial<Record<RTPCTargetProperty, IRTPCConfig>>`. Consequently, an entity can bind at most **one** `IRTPCConfig` per target property (e.g., at most one `sendLevel` binding targeting one `sendTargetBus` per bus/snapshot).
+- **Exact allowed `RTPCTargetProperty` keys (5):** `"gain" | "filterFrequency" | "pan" | "pitch" | "sendLevel"`.
+- **Exact `IRTPCConfig` properties (`IRTPCConfig.ts` L18–23; `schema.json` L194–218):**
+  - `gameParam` (**required**, `string` / `GameParamId`) — exact key is **`gameParam`** (not `param` or `paramId`).
+  - `curve` (**required**, `anyOf: [Point2D[], MathCurvePresetDefinition]`).
+  - `sendTargetBus` (optional in `schema.json`, `string` / `BusId`) — required by `RTPCRule` for `sendLevel`, **forbidden** by `RTPCRule` for all other targets.
+  - `smoothing` (optional, `number` / `Milliseconds`) — no `minimum` in `schema.json`; runtime defaults to `50` ms (`AudioBus.ts` L196; `InstanceRTPCBinder.ts` L69).
+- **Curve union (`MathCurve.ts` L1–16; `schema.json` L222–277) — presets and piecewise points are mutually exclusive forms of `curve`:**
+  1. **Piecewise array (`Point2D[]`):** JSON array of `{ "x": number, "y": number }` objects (`Point2D`, `"required": ["x", "y"]` — **objects, not `[x, y]` tuples**).
+     - `schema.json` has **no `minItems`**; `RTPCRule` requires `length >= 2`.
+     - Neither `schema.json` nor `RTPCRule` enforces sorted `x`, unique `x`, or a maximum point count.
+  2. **Preset object (`MathCurvePresetDefinition`):** `{ "type": MathCurveType, "minX": number, "maxX": number, "minY": number, "maxY": number }` with **all 5 fields required** (`schema.json` L269).
+     - Exact `MathCurveType` enum (4): `"linear" | "logarithmic" | "exponential" | "s-curve"`.
+     - Neither `schema.json` nor `RTPCRule` enforces `minX < maxX` (and `minY > maxY` is valid for descending/inverted curves).
+
+#### `ConsistencyChecker` (`RTPCRule.ts` L13–80) — Errors vs. Warnings
+
+- **Errors only** (zero warnings emitted by `RTPCRule`):
+  - Non-object `rtpc` map -> type error (L16).
+  - Unknown target property key (not in the 5 `RTPCTargetProperty` strings) -> error + skips entry (L27–30).
+  - Missing/non-string `gameParam` -> error + skips entry (L34).
+  - Defined non-number `smoothing` -> type error (L36–38; negative values not rejected by Console).
+  - Missing `curve` -> error (L41–42).
+  - Array `curve`: `length < 2` -> error (`'... has invalid curve (needs >= 2 points).'`, L44–45); otherwise asserts each `curve[i].x` and `curve[i].y` is required `number` (L47–50).
+  - Object `curve` with `'type' in curve`: `type` must be `string` in `['linear', 'logarithmic', 'exponential', 's-curve']` (L55–60), and `minX`, `maxX`, `minY`, `maxY` must each be required `number` (L61–64). Any other value -> type error (L65–67).
+  - `sendTargetBus`:
+    - When target is `'sendLevel'`: absent -> error (`"... is missing 'sendTargetBus'."`, L70–71); not in `config.buses` -> error (`'... references unknown bus "<bus>".'`, L72–73).
+    - When target is NOT `'sendLevel'` and `sendTargetBus` is defined -> error (`"... specifies 'sendTargetBus', but target property is not 'sendLevel'."`, L75–77).
+- **Critical `RTPCRule` gaps (vs. naive assumptions and runtime):**
+  1. **`RTPCRule` NEVER checks `gameParam` against `config.rtpcManifest`!** Even when `rtpcManifest` is non-empty, `RTPCRule` only asserts `typeof gameParam === 'string'` (`RTPCRule.ts` L34). Studio preflight should validate that every inline `gameParam` exists in `project.rtpc_manifest` (or report a clear error/diagnostic so authored projects stay self-consistent).
+  2. **`RTPCRule` is entity-agnostic:** It does not reject bus no-op targets (`pitch`, `pan`) on buses/snapshots, sound-ignored targets (`sendLevel`, `filterFrequency`) on sounds, or scatterer-ignored `rtpc`.
+  3. **`sendLevel` static-send / self-send gap:** `RTPCRule` does not check whether `sendTargetBus === busId` (self-send) or whether the bus/snapshot actually defines a static send to `sendTargetBus` (required at runtime!).
+  4. **Curve geometry gap:** `RTPCRule` does not check `minX < maxX` on presets, duplicate `x` coordinates in piecewise arrays, or `smoothing >= 0`. Studio preflight should enforce finite numbers, `smoothing >= 0`, `minX < maxX` on presets, and strictly ascending/unique `x` on `Point2D[]`.
+
+#### `MultiplicativeVetoesRule` (`MultiplicativeVetoesRule.ts` L8–37) — Exact Semantics & Severity
+
+- **Severity: WARNINGS ONLY** (never emits errors — **however**, warnings fail `verify.mjs --fail-on-warnings`!).
+- **Pass 1 — Base Buses (L12–22):**
+  - Collects every `busId` where `Boolean(busCfg.rtpc?.gain)` is truthy into `rtpcGainBuses`.
+  - **Trigger 1 (`[Orchestration Rule]` warning):** If `busCfg.gain !== undefined && busCfg.gain < 1` (strictly `< 1`; `gain === 1`, `gain > 1`, and `undefined` do **not** warn):
+    `'[Orchestration Rule] Bus "<busId>" is RTPC-driven for gain, but its base gain is <gain>. RTPC values will be scaled down. Consider setting base gain to 1.0.'`
+- **Pass 2 — Snapshots (L24–35):**
+  - For every `[snapshotId, snapshot]` with `snapshot.buses` defined and every `[busId, busState]` in `snapshot.buses`:
+  - **Trigger 2 (`[Multiplicative Veto]` warning):** If `rtpcGainBuses.has(busId) && busState.gain !== undefined && busState.gain !== 1` (fires for **any** `gain !== 1`, both `< 1` and `> 1`; only `gain === 1` or `undefined` is silent):
+    - `action = busState.gain === 0 ? 'MUTES' : 'SCALES'`.
+    - `'[Multiplicative Veto] Snapshot "<snapshotId>" explicitly <MUTES|SCALES> gain (<gain>) for bus "<busId>", which is RTPC-driven. This overrides the RTPC curve (Final = <gain> * RTPC).'`
+- **Exact boundary conditions (for 100% Studio parity):**
+  - Only considers **base bus** `buses.<busId>.rtpc.gain` (does **not** trigger when `rtpc.gain` is declared only on a snapshot bus, as in `examples/verticalLayeringSnapshot.json`).
+  - Only considers the `gain` target (never `sendLevel`, `filterFrequency`, `pan`, `pitch`, or sound-level `rtpc`).
+  - **Schema interaction:** Because Draft-07 `schema.json` L338 requires numeric `gain` on every `snapshots.<id>.buses.<busId>` entry, any snapshot overriding `filter`, `sends`, or `rtpc` on a bus that has base `rtpc.gain` must set snapshot `gain: 1.0` to pass `verify.mjs --fail-on-warnings`.
+
+#### Runtime Curve Evaluation & Target Application Quirks (`7dfbcb35`)
+
+1. **`evaluateRTPCCurve()` (`packages/shared/src/Math/rtpcMath.ts` L15–67):**
+   - **Strict clamping (no extrapolation):** Piecewise clamps `input <= first.x -> first.y` and `input >= last.x -> last.y` (L29–30); presets clamp `input <= minX -> minY` and `input >= maxX -> maxY` (L45–46).
+   - **Per-call sort on piecewise arrays:** Allocates and sorts `[...curve].sort((a, b) => a.x - b.x)` on every evaluation (L23).
+   - **Duplicate `x` zero-division (`NaN`) hazard:** If two adjacent interior points share `p1.x === p2.x === inputValue` (with `first.x < inputValue < last.x`), `(inputValue - p1.x) / (p2.x - p1.x)` evaluates `0 / 0 = NaN` (L36–37). Studio preflight must reject duplicate `x` values and normalize points sorted ascending by `x`.
+   - **Degenerate preset `minX >= maxX`:** Never interpolates; collapses to a step function (`<= minX -> minY`, `> minX -> maxY`, L45–46). Studio preflight should enforce `minX < maxX` (while allowing `minY > maxY` for inverted curves).
+   - **Exact preset easing formulas (`t = (x - minX) / (maxX - minX)`, L48–66):**
+     - `'linear'`: `t`
+     - `'logarithmic'`: `Math.log10(1 + 9 * t)`
+     - `'exponential'`: `t * t`
+     - `'s-curve'`: `t * t * (3 - 2 * t)` (cubic Hermite smoothstep)
+     - Output: `minY + eased * (maxY - minY)`.
+2. **Bus target quirks (`AudioBus.ts` L50, L70–75, L189–403):**
+   - `gain`: Multiplicative `clamp(logical * rtpc, 0, 4)`, linear ramp (L315–320).
+   - `filterFrequency`: **Additive offset**, NOT absolute Hz (`clamp(filterFrequency.logical + filterFrequency.rtpc, 20, 20_000)`, exponential ramp, L322–337). **Critical quirk:** `targetParams.filterFrequency.logical` is initialized to `20_000` (L72) and is **not** seeded from `config.filter.frequency` in `coldStart()` (L453–479) or `applyNewFilter()` (L418–445) — only `updateFilterParams()` writes it (L237). Thus positive RTPC outputs clamp at `20_000` Hz on a cold-started bus unless negative offsets are authored, and buses without a biquad filter silently no-op (L323).
+   - `sendLevel`: Multiplicative `clamp((state.logical ?? 0) * state.rtpc, 0, 4)`, linear ramp (L281–291, L387–403). **Critical quirk:** If `sendTargetBus` is not already present in static `buses.<id>.sends` (or active snapshot `sends`) with non-zero gain, `state.logical` defaults to `0` and `state.targetNode` is `undefined`, so no send node is ever created (`sendLevel` RTPC can only modulate an existing non-zero send!).
+   - `pan`: **Dead / no-op on buses** — `AudioBus.ts` L50 declares `private readonly pannerNode: StereoPannerNodeLike | null = null;` and never assigns it, so `applyPanTarget()` (L340) always returns early.
+   - `pitch`: **Explicit no-op on buses** (`AudioBus.ts` L293–295: `case 'pitch': break;`).
+   - All bus/sound RTPC ticks run at `RTPCManager.TICK_DIVIDER = 3` (`AudioEngine.ts` L808–820).
+3. **Sound instance target quirks (`InstanceRTPCBinder.ts` L35–72; `SoundInstance.ts` L149–189; `NodeChain.ts` L38–66; `AutomationEngine.ts` L127–144):**
+   - `gain`: Sets voice `#chain.gainParam` directly via `AutomationEngine.safeExponentialRamp()` (which safely clamps `<= 0` via `DIGITAL_SILENCE = 0.000_01` + 5 ms linear ramp to `0`).
+   - `pitch`: Sets `playbackRate` directly via linear ramp (`SoundInstance.ts` L160–166).
+   - `pan`: Works **only** when the voice has a 2D `StereoPannerNode` (`hasPanner: true` AND no truthy `spatial`); if `hasPanner` is omitted/false or shadowed by 3D `spatial`, `SoundInstance.ts` L170 (`'pan' in panner`) silently no-ops.
+   - `filterFrequency`: **Effectively dead on config-driven sounds in `7dfbcb35`** — `NodeChain.mainFilterNode` returns `null` unless `NodeChain.setFilters()` is called (`NodeChain.ts` L64–66), and no config field or `AudioEngine`/`SoundInstance` path ever passes `initialFilters` or calls `setFilters()`.
+   - `sendLevel`: **Explicitly ignored on sounds** (`InstanceRTPCBinder.ts` L35–37).
+
+---
+
+### 12.3 `set_rtpc` Event Action & Action-Level `condition` Predicates (`EventsRule`, `AudioEventOrchestrator`, `ConditionEvaluator`)
+
+**Audited Console sources (`7dfbcb35`):**
+- `packages/engine/src/Domain/Configuration/Ports/IEventConfig.ts` (`IBaseEventAction` L20–25, `ISetRtpcAction` L48–52, `IEventConfig` L136–138)
+- `packages/shared/src/Types/Condition.ts` (`ConditionOperator` L3, `IConditionConfig` L5–10)
+- `packages/mcp-server/generated/schema.json` (`IConditionConfig` L621–638, `ConditionOperator` L639–642, `IEventConfig` L1014–1025, `ISetRtpcAction` L1204–1234)
+- `packages/engine/src/Domain/Validation/Rules/EventsRule.ts` (L63–99, L135–150) & `__tests__/EventsRule.test.ts`
+- `packages/engine/src/Domain/Orchestration/AudioEventOrchestrator.ts` (L42, L87–104, L132–162, L229–231, L282–307)
+- `packages/engine/src/Domain/Shared/Evaluators/ConditionEvaluator.ts` (L4–67)
+
+**1. `set_rtpc` Action (`ISetRtpcAction`):**
+- **Draft-07 `schema.json` & TS (`IEventConfig.ts` L48–52; `schema.json` L1204–1234):**
+  - Required fields: `type: "set_rtpc"`, `param: GameParamId` (`string`), `value: number`.
+  - Optional fields: **only** inherited `IBaseEventAction` fields (`delay`, `probability`, `condition`, `tags`).
+  - **No ramp/duration/transition field exists on `set_rtpc`:** smoothing is controlled solely by `rtpcManifest[param].attack` / `release` at runtime (`AudioEventOrchestrator.ts` L229–231 calls `this.rtpcAdapter.setValue(action.param, action.value)`).
+- **`EventsRule` (`EventsRule.ts` L135–150) — Errors only** (zero warnings):
+  - `param`: required `string`. If `context.config.rtpcManifest && Object.keys(context.config.rtpcManifest).length > 0 && !(param in context.config.rtpcManifest)` -> error: `'Event "<eventId>" uses unknown RTPC param "<param>" at <actionPath>.'`. (Skips manifest lookup when `rtpcManifest` is omitted or empty `{}`.)
+  - `value`: required `number`.
+
+**2. `condition` Predicate (`IConditionConfig`):**
+- **Attachment level — Action-level ONLY (NOT event-level):**
+  - `IEventConfig` (`IEventConfig.ts` L136–138; `schema.json` L1014–1025) has **only** `{ actions: EventAction[] }`.
+  - `condition?: IConditionConfig` lives strictly on **`IBaseEventAction`** (`events.<eventId>.actions[i].condition`) and is available on all 16 `EventAction` variants (including `set_rtpc` itself).
+- **Exact `IConditionConfig` shape (`Condition.ts` L3–10; `schema.json` L621–642) — flat single predicate (no compound `AND`/`OR`/`NOT` combinators):**
+  - `param` (**required**, `string` / `GameParamId`).
+  - `operator` (**required**, `string` / `ConditionOperator`) — exact field name is **`operator`** (not `op`), exact 6 enum strings: `"==" | "!=" | ">" | ">=" | "<" | "<="`.
+  - `value` (**required**, `number`).
+  - `hysteresis` (optional, `number`; no `minimum` in `schema.json`).
+- **`EventsRule` (`EventsRule.ts` L63–99) — Errors only** (zero warnings):
+  - Asserts `condition` is a plain `object`.
+  - `param`: required `string`; when `Object.keys(context.config.rtpcManifest).length > 0` and `!(param in context.config.rtpcManifest)` -> error: `'Event "<eventId>" uses unknown RTPC param "<param>" in condition at <conditionPath>.'`.
+  - `operator`: required `string`; must be one of `['==', '!=', '>', '>=', '<', '<=']` -> error `'Invalid operator "<op>" at <conditionPath>.operator.'`.
+  - `value`: required `number`.
+  - `hysteresis` (when defined): optional `number`; `< 0` -> error `'Action at "<conditionPath>.hysteresis" cannot be negative.'` (`0` is valid).
+- **Runtime Evaluation Nuances (`AudioEventOrchestrator.ts` L87–104, L132–162, L282–307; `ConditionEvaluator.ts` L5–66):**
+  - **Evaluation timing:** `shouldExecuteAction()` evaluates `condition` **immediately on `postEvent()`**, *before* `probability` and *before* scheduling `delay > 0` (conditions are **not** re-evaluated when a delayed action later fires).
+  - **Stateful hysteresis (`AudioEventOrchestrator.ts` L42, L282–301; `ConditionEvaluator.ts` L12–41):** Tracks `previouslyMet` per `IConditionConfig` object identity in a `WeakMap` (default `false`). With `hysteresis > 0` (`lower = value - hysteresis`, `upper = value + hysteresis`):
+    - `>` and `>=`: `previouslyMet ? actual >= lower : actual >= upper` (both use `>=`).
+    - `<` and `<=`: `previouslyMet ? actual <= upper : actual <= lower` (both use `<=`).
+    - `==`: dead-band `actual >= lower && actual <= upper` (stateless).
+    - `!=`: outside-band `actual < lower || actual > upper` (stateless).
+
+---
+
+### 12.4 Interaction with M6 (`Switch.switchGroup`) & Atomic Safe Rename (`rename_rtpc`, `rename_bus`)
+
+**1. `Switch.switchGroup` Enforcement Transition (`SwitchSoundRule.ts` L11–17; `ValidationContext.ts` L31):**
+- Exact upstream rule:
+  `if (typeof cfg.switchGroup === 'string' && Object.keys(context.config.rtpcManifest).length > 0) { if (!(cfg.switchGroup in context.config.rtpcManifest)) context.addError(...); }`
+- **Severity: ERROR** (not warning) as soon as `rtpcManifest` contains at least 1 parameter.
+- In M6 (`rtpcManifest` omitted/`{}`), `SwitchSoundRule` skips the check (0 errors, 0 warnings). Once M7 populates `rtpcManifest`, **every** `Switch.switchGroup`, `set_rtpc.param`, and `action.condition.param` must exist in `rtpcManifest` or `ConsistencyChecker` fails with errors.
+- *(Note M8 contrast: `SmartLoopRule.ts` L99–106 uses the same non-empty `rtpcManifest` guard for `magnets[].condition.param`, whereas `MusicFSMRule.ts` L158 checks `isAbsent(context.config.rtpcManifest[cond.param])` unconditionally even when `rtpcManifest` is empty.)*
+
+**2. Complete `GameParamId` Reference Inventory for Atomic `StudioCore::rename_rtpc(old_id, new_id)`:**
+- **M1–M7 (must all be refactored atomically in 1 Undo/Redo step by `rename_rtpc` in M7):**
+  1. `project.rtpc_manifest` map key (`old_id` -> `new_id`).
+  2. `buses.<busId>.rtpc.<target>.game_param` (all 5 `RTPCTargetProperty` entries on every bus).
+  3. `snapshots.<snapshotId>.buses.<busId>.rtpc.<target>.game_param` (all 5 `RTPCTargetProperty` entries on every snapshot bus).
+  4. `sounds.<soundId>.rtpc.<target>.game_param` (across `Leaf`, `Container`, `Switch`, and `Scatterer` if present).
+  5. `sounds.<soundId>.switch_group` (on every `Switch` sound).
+  6. `events.<eventId>.actions[i].param` (on every `set_rtpc` action).
+  7. `events.<eventId>.actions[i].condition.param` (on every action with `condition`, across all action types).
+- **M8 future references (keep in lockstep when M8 lands):**
+  8. `sounds.<soundId>.smartLoop.magnets[i].condition.param` (`ISmartLoopSoundConfig` / `IMagnetConfig`).
+  9. `musicFSM.globalEdges[i].conditions[j].param` and `musicFSM.states.<stateId>.edges[i].conditions[j].param` (`IMusicFSMConfig`).
+- **Companion `rename_bus(old_id, new_id)` update required in M7.2:** Must also update `send_target_bus` inside `rtpc.sendLevel` bindings on buses, snapshots, and sounds whenever `send_target_bus == old_id`.
+
+---
+
+### 12.5 Cross-Format Exports, `SceneGridRegistry['GameParamIds']`, Backward Compatibility & `verify.mjs` Harness
+
+**Audited Console sources (`7dfbcb35`):**
+- `examples/audio-config/RTPCManifest.ts` (L1–16)
+- `examples/audio-config/index.ts` (L1–9)
+- `examples/main.ts` (L9, L21, L29, L40, L141)
+- `packages/engine/README.md` (L29, L44, L54)
+- `packages/engine/src/Application/Ports/SceneGridRegistry.ts` (L1–9)
+- `packages/engine/src/Application/Ports/IAudioEngine.ts` (`params.set`/`params.get` L44–47) & `AudioEngine.ts` (L142–147)
+- Studio harness: `tools/compat-verify/verify.mjs` (`assembleSplitPayload` L52–74)
+
+**1. Exact Cross-Format Emission & Empty-Manifest Omission Rules (Preserving M1–M6 Byte-Identity):**
+- **Combined JSON (`scenegrid.config.json`):**
+  - Top-level key: **`"rtpcManifest"`** (`IAudioEngineConfig.ts` L17; `schema.json` L21–23).
+  - **When `project.rtpc_manifest.is_empty()`:** **Omit** `"rtpcManifest"` completely so all M1/M2/M3/M6 golden fixtures (`minimal-valid`, `multi-bus-basic`, `m3-mixing-and-events`, `m6-composite-sounds`) remain **byte-identical**.
+  - Omit inline `"rtpc"` on buses/snapshots/sounds when empty, and omit `"condition"` on event actions when unset.
+- **Split JSON:**
+  - Filename: **`rtpc-manifest.json`** (Studio's established Split JSON kebab-case convention per Section 6 Decision #3.2; `@scene-grid/cli` emits only `sound-manifest.json` and `audio-sizes.json`, not domain split configs).
+  - **When `project.rtpc_manifest.is_empty()`:** **Omit** `rtpc-manifest.json` (7 Split files, byte-identical to M1–M6).
+  - **When non-empty:** Emit `rtpc-manifest.json` (8 Split files).
+- **ES / TypeScript Barrel (`RTPCManifest.ts` & `index.ts`):**
+  - Module filename: **`RTPCManifest.ts`** (`export default <json> as const;`), matching `examples/audio-config/RTPCManifest.ts`.
+  - Barrel re-export line in `index.ts`: **`export { default as RTPCManifest } from './RTPCManifest.js';`** (matching `examples/audio-config/index.ts` L2).
+  - Opt-in `SceneGridRegistry` augmentation (`emit_registry_augmentation: true`, matching `examples/main.ts` L21–31 & `packages/engine/README.md` L38–46):
+    - Add `import type RTPCManifest from './RTPCManifest.js';`
+    - Add `GameParamIds: keyof typeof RTPCManifest;` inside `declare module '@scene-grid/engine' { export interface SceneGridRegistry { ... } }`.
+    - *(Correction note vs. Section 10.5 prose: at `7dfbcb35`, `AutocompleteGameParam` powers `AudioEngine.params.set` / `AudioEngine.params.get` — `AudioEngine.ts` L142–147, `IAudioEngine.ts` L44–47 — not `rtpc.set`/`rtpc.get`.)*
+  - **When `project.rtpc_manifest.is_empty()`:** **Omit** `RTPCManifest.ts`, omit `export { default as RTPCManifest } ...`, and omit `import type RTPCManifest ...` + `GameParamIds` from `SceneGridRegistry` (per `SceneGridRegistry.ts` L3, omitted `GameParamIds` falls back cleanly to `string`). This guarantees M1–M6 golden TS barrels and existing `SceneGridRegistry` tests remain **byte-identical**.
+
+**2. Required `tools/compat-verify/verify.mjs` Harness Update in M7:**
+- Currently `assembleSplitPayload(splitDir, combinedRef)` (`tools/compat-verify/verify.mjs` L52–74) loads **only** the 7 M1–M6 Split JSON files (`sound-manifest.json`, `buses.json`, `snapshots.json`, `sound-map.json`, `events.json`, `banks.json`, `audio-sizes.json`) and **ignores `rtpc-manifest.json`**.
+- **Action required in M7 (`M7.1` / `M7.4`):** Update `assembleSplitPayload()` to conditionally load `rtpc-manifest.json` when present on disk:
+  ```js
+  const rtpcManifestPath = path.join(splitDir, 'rtpc-manifest.json');
+  if (fs.existsSync(rtpcManifestPath)) {
+      payload.rtpcManifest = readJson(rtpcManifestPath);
+  }
+  ```
+  Without this update, Split JSON golden fixtures and Split `--package-dir` exports with `rtpc-manifest.json` would silently skip `RTPCManifestRule` and would fail to trigger `SwitchSoundRule` / `EventsRule` `rtpcManifest` checks during Split verification.
