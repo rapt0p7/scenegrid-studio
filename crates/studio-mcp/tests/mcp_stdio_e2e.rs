@@ -284,7 +284,7 @@ fn stdio_e2e_full_m1_to_m3_authoring_undo_redo_and_byte_parity_with_studio_core(
     let tools_list = session.send_request(json!(3), "tools/list", None);
     assert!(tools_list.get("error").is_none());
     let tools = tools_list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 47);
+    assert_eq!(tools.len(), 53);
     for tool in tools {
         let obj = tool.as_object().unwrap();
         assert!(
@@ -1704,4 +1704,163 @@ fn stdio_e2e_m7_1a_rtpc_manifest_set_rtpc_condition_and_game_param_ids() {
     assert!(rtpc_ts.contains("\"tension\""));
     let index_ts = fs::read_to_string(out_ts.join("index.ts")).unwrap();
     assert!(index_ts.contains("GameParamIds: keyof typeof RTPCManifest;"));
+}
+
+#[test]
+fn stdio_e2e_m7_2_inline_rtpc_bindings_rename_and_export() {
+    let ws = TempDirGuard::new("stdio-m7-2");
+    write_pcm_wav(&ws.path.join("hit.wav"), 4800, 1, 48_000);
+
+    let mut session = McpChildSession::spawn(&ws.path);
+    let init = session.send_request(
+        json!(1),
+        "initialize",
+        Some(json!({
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "stdio-m7-2-e2e", "version": "1.0.0" }
+        })),
+    );
+    assert!(init.get("error").is_none());
+    session.send_notification("notifications/initialized", None);
+
+    session.call_tool_ok(2, "create_project", json!({ "project_name": "stdio-m7-2" }));
+    session.call_tool_ok(
+        3,
+        "upsert_rtpc_param",
+        json!({ "id": "mood", "default_value": 0.5 }),
+    );
+    session.call_tool_ok(4, "upsert_bus", json!({ "id": "master", "gain": 1.0 }));
+    session.call_tool_ok(
+        5,
+        "upsert_bus",
+        json!({ "id": "sfx", "gain": 1.0, "send_target": "aux", "send_gain": 0.4 }),
+    );
+    session.call_tool_ok(6, "upsert_bus", json!({ "id": "aux", "gain": 1.0 }));
+    session.call_tool_ok(
+        7,
+        "upsert_leaf_sound",
+        json!({
+            "id": "hit",
+            "bus_id": "sfx",
+            "source_path": "hit.wav",
+            "bank_id": "core",
+            "has_panner": true
+        }),
+    );
+    session.call_tool_ok(
+        8,
+        "upsert_snapshot_bus_gain",
+        json!({ "snapshot_id": "calm", "bus_id": "sfx", "gain": 1.0 }),
+    );
+    session.call_tool_ok(
+        9,
+        "upsert_bus_rtpc_binding",
+        json!({
+            "bus_id": "sfx",
+            "target": "gain",
+            "binding": {
+                "gameParam": "mood",
+                "curve": { "type": "linear", "minX": 0.0, "maxX": 1.0, "minY": 0.25, "maxY": 1.0 }
+            }
+        }),
+    );
+    session.call_tool_ok(
+        10,
+        "upsert_bus_rtpc_binding",
+        json!({
+            "bus_id": "sfx",
+            "target": "sendLevel",
+            "binding": {
+                "gameParam": "mood",
+                "curve": { "type": "exponential", "minX": 0.0, "maxX": 1.0, "minY": 0.0, "maxY": 1.0 },
+                "sendTargetBus": "aux"
+            }
+        }),
+    );
+    session.call_tool_ok(
+        11,
+        "upsert_snapshot_bus_rtpc_binding",
+        json!({
+            "snapshot_id": "calm",
+            "bus_id": "sfx",
+            "target": "filterFrequency",
+            "binding": {
+                "gameParam": "mood",
+                "curve": [{ "x": 0.0, "y": 500.0 }, { "x": 1.0, "y": 4000.0 }]
+            }
+        }),
+    );
+    session.call_tool_ok(
+        12,
+        "upsert_sound_rtpc_binding",
+        json!({
+            "sound_id": "hit",
+            "target": "pan",
+            "binding": {
+                "gameParam": "mood",
+                "curve": { "type": "s-curve", "minX": 0.0, "maxX": 1.0, "minY": -0.5, "maxY": 0.5 }
+            }
+        }),
+    );
+    let renamed = session.call_tool_ok(
+        13,
+        "rename_rtpc",
+        json!({ "old_id": "mood", "new_id": "tension" }),
+    );
+    assert_eq!(renamed["updated_references"], json!(4));
+    let bus_renamed = session.call_tool_ok(
+        14,
+        "rename_bus",
+        json!({ "old_id": "aux", "new_id": "verb" }),
+    );
+    assert!(bus_renamed["updated_references"].as_u64().unwrap() >= 2);
+    session.call_tool_ok(
+        15,
+        "remove_snapshot_bus_rtpc_binding",
+        json!({ "snapshot_id": "calm", "bus_id": "sfx", "target": "filterFrequency" }),
+    );
+    session.call_tool_ok(16, "undo", json!({}));
+    session.call_tool_ok(
+        17,
+        "remove_bus_rtpc_binding",
+        json!({ "bus_id": "sfx", "target": "sendLevel" }),
+    );
+    session.call_tool_ok(18, "undo", json!({}));
+    session.call_tool_ok(
+        19,
+        "remove_sound_rtpc_binding",
+        json!({ "sound_id": "hit", "target": "pan" }),
+    );
+    session.call_tool_ok(20, "undo", json!({}));
+    session.call_tool_ok(
+        21,
+        "export_wav_package",
+        json!({ "output_dir": "out-combined" }),
+    );
+
+    let (status, stderr) = session.finish();
+    assert_eq!(status.code(), Some(0), "stderr: {stderr}");
+    assert!(stderr.is_empty(), "expected clean stderr, got: {stderr}");
+
+    let cfg: Value = serde_json::from_str(
+        &fs::read_to_string(ws.path.join("out-combined/scenegrid.config.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        cfg["buses"]["sfx"]["rtpc"]["gain"]["gameParam"],
+        json!("tension")
+    );
+    assert_eq!(
+        cfg["buses"]["sfx"]["rtpc"]["sendLevel"]["sendTargetBus"],
+        json!("verb")
+    );
+    assert_eq!(
+        cfg["snapshots"]["calm"]["buses"]["sfx"]["rtpc"]["filterFrequency"]["gameParam"],
+        json!("tension")
+    );
+    assert_eq!(
+        cfg["soundMap"]["hit"]["rtpc"]["pan"]["gameParam"],
+        json!("tension")
+    );
 }

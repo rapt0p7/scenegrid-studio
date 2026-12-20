@@ -11030,6 +11030,7 @@ mod tests {
             gain: Some(0.8),
             filter: SnapshotFilterOverride::Clear,
             sends: Vec::new(),
+            rtpc: BTreeMap::new(),
         };
         let expected_sfx_before = SnapshotBusOverrideView {
             bus_id: "sfx".to_string(),
@@ -11043,6 +11044,7 @@ mod tests {
                 ("master".to_string(), SnapshotSendOverride::Remove),
                 ("reverb_aux".to_string(), SnapshotSendOverride::Set(1.25)),
             ],
+            rtpc: BTreeMap::new(),
         };
         assert_eq!(
             ctrl.snapshot.snapshots[0].bus_overrides,
@@ -11092,6 +11094,7 @@ mod tests {
                 ("master".to_string(), SnapshotSendOverride::Remove),
                 ("reverb_aux".to_string(), SnapshotSendOverride::Set(1.25)),
             ],
+            rtpc: BTreeMap::new(),
         };
         assert_eq!(
             ctrl.snapshot.snapshots[0].bus_overrides,
@@ -18623,5 +18626,174 @@ mod tests {
             assert_eq!(m8_ctrl.snapshot.events, snap_before);
         }
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_preserves_inline_rtpc_bindings_on_bus_snapshot_and_sound_edits() {
+        use studio_core::operations::{
+            RtpcBinding, RtpcCurve, RtpcCurvePresetType, RtpcPoint2D, RtpcTargetProperty,
+        };
+
+        let mut ctrl = DesktopController::new();
+        ctrl.core
+            .upsert_rtpc_param_from_input(RtpcParamUpsertInput {
+                id: "energy".to_string(),
+                default_value: Some(0.5),
+                attack: Some(10.0),
+                release: Some(20.0),
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_bus_from_input(BusUpsertInput {
+                id: "sfx".to_string(),
+                gain: 1.0,
+                send_target: None,
+                send_gain: None,
+                filter: None,
+                sidechain: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+                id: "kick".to_string(),
+                bus_id: "sfx".to_string(),
+                asset_stem: Some("kick".to_string()),
+                source_path: None,
+                bank_id: Some("core".to_string()),
+                manifest_priority_high: false,
+                is_loop: false,
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                voice_priority: None,
+                voice_virtualization: None,
+                chunk_is_looping: false,
+                ducking: None,
+                tail: None,
+                spatial: None,
+                has_panner: Some(true),
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_container_sound_from_input(ContainerSoundUpsertInput {
+                id: "kick_cnt".to_string(),
+                bus_id: Some("sfx".to_string()),
+                mode: ContainerMode::Random,
+                sources: vec![ContainerSourceItem::SoundId("kick".to_string())],
+                volume_range: None,
+                pitch_range: None,
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                ducking: None,
+                tail: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_switch_sound_from_input(SwitchSoundUpsertInput {
+                id: "kick_sw".to_string(),
+                bus_id: Some("sfx".to_string()),
+                switch_group: "energy".to_string(),
+                switches: BTreeMap::from([("0".to_string(), "kick".to_string())]),
+                default_switch: None,
+                hysteresis: None,
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                ducking: None,
+                tail: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_snapshot_bus_gain(SnapshotBusGainInput {
+                snapshot_id: "combat".to_string(),
+                bus_id: "sfx".to_string(),
+                gain: 1.0,
+            })
+            .unwrap();
+
+        let bus_binding = RtpcBinding::new(
+            "energy",
+            RtpcCurve::preset(RtpcCurvePresetType::Linear, 0.0, 1.0, 0.25, 1.0),
+        );
+        let snap_binding = RtpcBinding::new(
+            "energy",
+            RtpcCurve::points(vec![
+                RtpcPoint2D::new(0.0, 400.0),
+                RtpcPoint2D::new(1.0, 2400.0),
+            ]),
+        );
+        let sound_binding = RtpcBinding::new(
+            "energy",
+            RtpcCurve::preset(RtpcCurvePresetType::SCurve, 0.0, 1.0, -0.5, 0.5),
+        );
+
+        ctrl.core
+            .upsert_bus_rtpc_binding("sfx", RtpcTargetProperty::Gain, bus_binding.clone())
+            .unwrap();
+        ctrl.core
+            .upsert_snapshot_bus_rtpc_binding(
+                "combat",
+                "sfx",
+                RtpcTargetProperty::FilterFrequency,
+                snap_binding.clone(),
+            )
+            .unwrap();
+        for sid in ["kick", "kick_cnt", "kick_sw"] {
+            ctrl.core
+                .upsert_sound_rtpc_binding(sid, RtpcTargetProperty::Pan, sound_binding.clone())
+                .unwrap();
+        }
+        ctrl.refresh_snapshot("seeded", false);
+
+        // Edit bus via DesktopController.
+        ctrl.select_bus("sfx");
+        ctrl.bus_form.gain = "0.9".to_string();
+        ctrl.save_bus();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Edit snapshot gain and full override via DesktopController.
+        ctrl.select_snapshot_bus_override("combat", "sfx");
+        ctrl.snapshot_form.gain = "0.8".to_string();
+        ctrl.save_snapshot_gain();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        ctrl.snapshot_form.gain = "1.0".to_string();
+        ctrl.save_snapshot_bus_override();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Edit Leaf, Container, and Switch sounds via DesktopController.
+        ctrl.select_sound("kick");
+        ctrl.sound_form.pitch_var = "0.05".to_string();
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.select_sound("kick_cnt");
+        ctrl.sound_form.volume_var = "0.1".to_string();
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.select_sound("kick_sw");
+        ctrl.sound_form.switch_hysteresis = "0.05".to_string();
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        let proj = ctrl.core.project().unwrap();
+        assert_eq!(
+            proj.buses["sfx"].rtpc.get(&RtpcTargetProperty::Gain),
+            Some(&bus_binding)
+        );
+        assert_eq!(
+            proj.snapshots["combat"].buses["sfx"]
+                .rtpc
+                .get(&RtpcTargetProperty::FilterFrequency),
+            Some(&snap_binding)
+        );
+        for sid in ["kick", "kick_cnt", "kick_sw"] {
+            assert_eq!(
+                proj.sounds[sid].rtpc.get(&RtpcTargetProperty::Pan),
+                Some(&sound_binding),
+                "sound '{sid}' lost inline rtpc binding"
+            );
+        }
     }
 }

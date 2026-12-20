@@ -13,9 +13,10 @@ use studio_core::operations::{
     ContainerMode, ContainerSoundUpsertInput, ContainerSourceItem, EventActionCondition,
     EventActionInput, ExportConfigUpdate, HistoryStateView, LayerConfig, LayeredSoundUpsertInput,
     LeafSoundUpsertInput, OperationError, PackagingModeOption, ProjectMetadataUpdate,
-    RenameEntityOutcome, RtpcParamUpsertInput, ScattererSoundUpsertInput, SnapshotBusGainInput,
-    SnapshotBusOverrideInput, SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig,
-    SpatialSetting, SwitchSoundUpsertInput, WavAssetUpsertInput,
+    RenameEntityOutcome, RtpcBinding, RtpcParamUpsertInput, RtpcTargetProperty,
+    ScattererSoundUpsertInput, SnapshotBusGainInput, SnapshotBusOverrideInput,
+    SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig, SpatialSetting,
+    SwitchSoundUpsertInput, WavAssetUpsertInput,
 };
 use studio_core::scenegrid::CompatibilityStatus;
 
@@ -588,6 +589,84 @@ impl McpToolDispatcher {
                     "history": self.core.history_state(),
                 }))
             }
+            "upsert_bus_rtpc_binding" => {
+                let args: UpsertBusRtpcBindingArgs = parse_args(name, arguments)?;
+                let bus_id = args.bus_id.trim().to_string();
+                self.core
+                    .upsert_bus_rtpc_binding(&args.bus_id, args.target, args.binding)?;
+                Ok(json!({
+                    "bus_id": bus_id,
+                    "target": args.target.as_str(),
+                    "history": self.core.history_state(),
+                }))
+            }
+            "remove_bus_rtpc_binding" => {
+                let args: RemoveBusRtpcBindingArgs = parse_args(name, arguments)?;
+                let removed = self
+                    .core
+                    .remove_bus_rtpc_binding(&args.bus_id, args.target)?;
+                Ok(json!({
+                    "bus_id": args.bus_id.trim(),
+                    "target": args.target.as_str(),
+                    "removed": removed,
+                    "history": self.core.history_state(),
+                }))
+            }
+            "upsert_snapshot_bus_rtpc_binding" => {
+                let args: UpsertSnapshotBusRtpcBindingArgs = parse_args(name, arguments)?;
+                let snapshot_id = args.snapshot_id.trim().to_string();
+                let bus_id = args.bus_id.trim().to_string();
+                self.core.upsert_snapshot_bus_rtpc_binding(
+                    &args.snapshot_id,
+                    &args.bus_id,
+                    args.target,
+                    args.binding,
+                )?;
+                Ok(json!({
+                    "snapshot_id": snapshot_id,
+                    "bus_id": bus_id,
+                    "target": args.target.as_str(),
+                    "history": self.core.history_state(),
+                }))
+            }
+            "remove_snapshot_bus_rtpc_binding" => {
+                let args: RemoveSnapshotBusRtpcBindingArgs = parse_args(name, arguments)?;
+                let removed = self.core.remove_snapshot_bus_rtpc_binding(
+                    &args.snapshot_id,
+                    &args.bus_id,
+                    args.target,
+                )?;
+                Ok(json!({
+                    "snapshot_id": args.snapshot_id.trim(),
+                    "bus_id": args.bus_id.trim(),
+                    "target": args.target.as_str(),
+                    "removed": removed,
+                    "history": self.core.history_state(),
+                }))
+            }
+            "upsert_sound_rtpc_binding" => {
+                let args: UpsertSoundRtpcBindingArgs = parse_args(name, arguments)?;
+                let sound_id = args.sound_id.trim().to_string();
+                self.core
+                    .upsert_sound_rtpc_binding(&args.sound_id, args.target, args.binding)?;
+                Ok(json!({
+                    "sound_id": sound_id,
+                    "target": args.target.as_str(),
+                    "history": self.core.history_state(),
+                }))
+            }
+            "remove_sound_rtpc_binding" => {
+                let args: RemoveSoundRtpcBindingArgs = parse_args(name, arguments)?;
+                let removed = self
+                    .core
+                    .remove_sound_rtpc_binding(&args.sound_id, args.target)?;
+                Ok(json!({
+                    "sound_id": args.sound_id.trim(),
+                    "target": args.target.as_str(),
+                    "removed": removed,
+                    "history": self.core.history_state(),
+                }))
+            }
 
             // Validation & Export (M1 + M2 + M3.6)
             "preflight_diagnostics" => {
@@ -1050,6 +1129,53 @@ struct UpsertRtpcParamArgs {
     attack: Option<f64>,
     #[serde(default)]
     release: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpsertBusRtpcBindingArgs {
+    bus_id: String,
+    target: RtpcTargetProperty,
+    binding: RtpcBinding,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoveBusRtpcBindingArgs {
+    bus_id: String,
+    target: RtpcTargetProperty,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpsertSnapshotBusRtpcBindingArgs {
+    snapshot_id: String,
+    bus_id: String,
+    target: RtpcTargetProperty,
+    binding: RtpcBinding,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoveSnapshotBusRtpcBindingArgs {
+    snapshot_id: String,
+    bus_id: String,
+    target: RtpcTargetProperty,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpsertSoundRtpcBindingArgs {
+    sound_id: String,
+    target: RtpcTargetProperty,
+    binding: RtpcBinding,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoveSoundRtpcBindingArgs {
+    sound_id: String,
+    target: RtpcTargetProperty,
 }
 
 #[derive(Deserialize)]

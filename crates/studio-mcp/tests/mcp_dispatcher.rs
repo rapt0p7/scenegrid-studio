@@ -141,6 +141,12 @@ fn list_tools_catalog_is_complete_unique_deterministic_and_dispatchable() {
         "upsert_rtpc_param",
         "rename_rtpc",
         "remove_rtpc_param",
+        "upsert_bus_rtpc_binding",
+        "remove_bus_rtpc_binding",
+        "upsert_snapshot_bus_rtpc_binding",
+        "remove_snapshot_bus_rtpc_binding",
+        "upsert_sound_rtpc_binding",
+        "remove_sound_rtpc_binding",
         "preflight_diagnostics",
         "update_export_config",
         "plan_wav_package_export",
@@ -2017,6 +2023,375 @@ fn dispatcher_m7_1a_rtpc_set_rtpc_condition_rename_undo_redo_and_export_parity()
     );
     assert_eq!(
         dispatcher.core().save_project_to_string().unwrap(),
+        core.save_project_to_string().unwrap()
+    );
+}
+
+#[test]
+fn dispatcher_m7_2_inline_rtpc_bindings_7site_rename_bus_rename_and_export_parity() {
+    use studio_core::operations::{
+        RtpcBinding, RtpcCurve, RtpcCurvePresetType, RtpcPoint2D, RtpcTargetProperty,
+    };
+
+    let ws = TempDirGuard::new("m7-2-rtpc");
+    let wav_path = ws.path.join("step.wav");
+    write_pcm_wav(&wav_path, 4800, 1, 48_000);
+
+    let mut d = McpToolDispatcher::new(&ws.path).unwrap();
+    d.call_tool("create_project", json!({ "project_name": "m7-2-mcp" }))
+        .unwrap();
+    d.call_tool(
+        "upsert_rtpc_param",
+        json!({ "id": "energy", "default_value": 0.5, "attack": 10.0, "release": 20.0 }),
+    )
+    .unwrap();
+    d.call_tool("upsert_bus", json!({ "id": "master", "gain": 1.0 }))
+        .unwrap();
+    d.call_tool(
+        "upsert_bus",
+        json!({ "id": "sfx", "gain": 1.0, "send_target": "reverb_aux", "send_gain": 0.5 }),
+    )
+    .unwrap();
+    d.call_tool("upsert_bus", json!({ "id": "reverb_aux", "gain": 1.0 }))
+        .unwrap();
+    d.call_tool(
+        "upsert_leaf_sound",
+        json!({
+            "id": "step",
+            "bus_id": "sfx",
+            "source_path": "step.wav",
+            "bank_id": "core",
+            "has_panner": true
+        }),
+    )
+    .unwrap();
+    d.call_tool(
+        "upsert_layered_sound",
+        json!({
+            "id": "step_lyr",
+            "bus_id": "sfx",
+            "bank_id": "core",
+            "layers": [{ "src": "step", "delay": 0.0, "volume": 1.0, "rate": 1.0 }]
+        }),
+    )
+    .unwrap();
+    d.call_tool(
+        "upsert_switch_sound",
+        json!({
+            "id": "step_sw",
+            "switch_group": "energy",
+            "switches": { "0": "step" }
+        }),
+    )
+    .unwrap();
+    d.call_tool(
+        "upsert_snapshot_bus_gain",
+        json!({ "snapshot_id": "combat", "bus_id": "sfx", "gain": 1.0 }),
+    )
+    .unwrap();
+    d.call_tool(
+        "append_event_action",
+        json!({
+            "event_id": "evt",
+            "action_type": "set_rtpc",
+            "param": "energy",
+            "value": 1.0,
+            "condition": { "param": "energy", "operator": ">=", "value": 0.25 }
+        }),
+    )
+    .unwrap();
+
+    // Layered sound inline RTPC is rejected.
+    let err = d
+        .call_tool(
+            "upsert_sound_rtpc_binding",
+            json!({
+                "sound_id": "step_lyr",
+                "target": "gain",
+                "binding": {
+                    "gameParam": "energy",
+                    "curve": { "type": "linear", "minX": 0.0, "maxX": 1.0, "minY": 0.0, "maxY": 1.0 }
+                }
+            }),
+        )
+        .unwrap_err();
+    assert_matches!(
+        err,
+        McpToolError::Operation(OperationError::ValidationFailed(_))
+    );
+
+    // Add inline RTPC bindings across bus, snapshot bus, and sound.
+    d.call_tool(
+        "upsert_bus_rtpc_binding",
+        json!({
+            "bus_id": "sfx",
+            "target": "gain",
+            "binding": {
+                "gameParam": "energy",
+                "curve": { "type": "linear", "minX": 0.0, "maxX": 1.0, "minY": 0.2, "maxY": 1.0 },
+                "smoothing": 30.0
+            }
+        }),
+    )
+    .unwrap();
+    d.call_tool(
+        "upsert_bus_rtpc_binding",
+        json!({
+            "bus_id": "sfx",
+            "target": "sendLevel",
+            "binding": {
+                "gameParam": "energy",
+                "curve": { "type": "exponential", "minX": 0.0, "maxX": 1.0, "minY": 0.0, "maxY": 1.0 },
+                "sendTargetBus": "reverb_aux"
+            }
+        }),
+    )
+    .unwrap();
+    d.call_tool(
+        "upsert_snapshot_bus_rtpc_binding",
+        json!({
+            "snapshot_id": "combat",
+            "bus_id": "sfx",
+            "target": "filterFrequency",
+            "binding": {
+                "gameParam": "energy",
+                "curve": [{ "x": 0.0, "y": 400.0 }, { "x": 1.0, "y": 3200.0 }]
+            }
+        }),
+    )
+    .unwrap();
+    d.call_tool(
+        "upsert_sound_rtpc_binding",
+        json!({
+            "sound_id": "step",
+            "target": "pan",
+            "binding": {
+                "gameParam": "energy",
+                "curve": { "type": "s-curve", "minX": 0.0, "maxX": 1.0, "minY": -0.5, "maxY": 0.5 }
+            }
+        }),
+    )
+    .unwrap();
+
+    let renamed = d
+        .call_tool(
+            "rename_rtpc",
+            json!({ "old_id": "energy", "new_id": "tension" }),
+        )
+        .unwrap();
+    assert_eq!(renamed["updated_references"], json!(7));
+
+    let bus_renamed = d
+        .call_tool(
+            "rename_bus",
+            json!({ "old_id": "reverb_aux", "new_id": "verb" }),
+        )
+        .unwrap();
+    assert!(
+        bus_renamed["updated_locations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "buses.sfx.rtpc.sendLevel.sendTargetBus")
+    );
+
+    // Add & remove round-trip + Undo/Redo.
+    d.call_tool(
+        "upsert_sound_rtpc_binding",
+        json!({
+            "sound_id": "step",
+            "target": "pitch",
+            "binding": {
+                "gameParam": "tension",
+                "curve": { "type": "logarithmic", "minX": 0.0, "maxX": 1.0, "minY": 0.9, "maxY": 1.1 }
+            }
+        }),
+    )
+    .unwrap();
+    d.call_tool(
+        "remove_sound_rtpc_binding",
+        json!({ "sound_id": "step", "target": "pitch" }),
+    )
+    .unwrap();
+    d.call_tool("undo", json!({})).unwrap();
+    assert!(
+        d.core().project().unwrap().sounds["step"]
+            .rtpc
+            .contains_key(&RtpcTargetProperty::Pitch)
+    );
+    d.call_tool("redo", json!({})).unwrap();
+    assert!(
+        !d.core().project().unwrap().sounds["step"]
+            .rtpc
+            .contains_key(&RtpcTargetProperty::Pitch)
+    );
+
+    let mcp_out = ws.path.join("out-mcp");
+    d.call_tool(
+        "update_export_config",
+        json!({
+            "packaging_mode": "combined_json",
+            "asset_base_url": "assets"
+        }),
+    )
+    .unwrap();
+    d.call_tool("export_wav_package", json!({ "output_dir": "out-mcp" }))
+        .unwrap();
+
+    // Equivalent StudioCore authoring produces byte-identical .studio.json and export package.
+    let mut core = StudioCore::new();
+    core.create_project("m7-2-mcp");
+    core.set_project_dir(&ws.path);
+    core.upsert_rtpc_param_from_input(RtpcParamUpsertInput {
+        id: "energy".to_string(),
+        default_value: Some(0.5),
+        attack: Some(10.0),
+        release: Some(20.0),
+    })
+    .unwrap();
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "master".to_string(),
+        gain: 1.0,
+        send_target: None,
+        send_gain: None,
+        filter: None,
+        sidechain: None,
+    })
+    .unwrap();
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "sfx".to_string(),
+        gain: 1.0,
+        send_target: Some("reverb_aux".to_string()),
+        send_gain: Some(0.5),
+        filter: None,
+        sidechain: None,
+    })
+    .unwrap();
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "reverb_aux".to_string(),
+        gain: 1.0,
+        send_target: None,
+        send_gain: None,
+        filter: None,
+        sidechain: None,
+    })
+    .unwrap();
+    core.upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+        id: "step".to_string(),
+        bus_id: "sfx".to_string(),
+        asset_stem: None,
+        source_path: Some("step.wav".to_string()),
+        bank_id: Some("core".to_string()),
+        manifest_priority_high: false,
+        is_loop: false,
+        pitch_var: None,
+        volume_var: None,
+        random_offset: None,
+        voice_priority: None,
+        voice_virtualization: None,
+        chunk_is_looping: false,
+        ducking: None,
+        tail: None,
+        spatial: None,
+        has_panner: Some(true),
+    })
+    .unwrap();
+    core.upsert_layered_sound_from_input(LayeredSoundUpsertInput {
+        id: "step_lyr".to_string(),
+        bus_id: "sfx".to_string(),
+        bank_id: Some("core".to_string()),
+        layers: vec![LayerConfig::new("step", 0.0, 1.0, 1.0)],
+        ducking: None,
+    })
+    .unwrap();
+    core.upsert_switch_sound_from_input(SwitchSoundUpsertInput {
+        id: "step_sw".to_string(),
+        bus_id: None,
+        switch_group: "energy".to_string(),
+        switches: BTreeMap::from([("0".to_string(), "step".to_string())]),
+        default_switch: None,
+        hysteresis: None,
+        pitch_var: None,
+        volume_var: None,
+        random_offset: None,
+        ducking: None,
+        tail: None,
+    })
+    .unwrap();
+    core.upsert_snapshot_bus_gain(SnapshotBusGainInput {
+        snapshot_id: "combat".to_string(),
+        bus_id: "sfx".to_string(),
+        gain: 1.0,
+    })
+    .unwrap();
+    core.append_event_action(EventActionInput {
+        event_id: "evt".to_string(),
+        action_type: "set_rtpc".to_string(),
+        param: Some("energy".to_string()),
+        value: Some(1.0),
+        condition: Some(EventActionCondition::new(
+            "energy",
+            ConditionOperator::Gte,
+            0.25,
+            None,
+        )),
+        ..EventActionInput::default()
+    })
+    .unwrap();
+    core.upsert_bus_rtpc_binding(
+        "sfx",
+        RtpcTargetProperty::Gain,
+        RtpcBinding::new(
+            "energy",
+            RtpcCurve::preset(RtpcCurvePresetType::Linear, 0.0, 1.0, 0.2, 1.0),
+        )
+        .with_smoothing(30.0),
+    )
+    .unwrap();
+    core.upsert_bus_rtpc_binding(
+        "sfx",
+        RtpcTargetProperty::SendLevel,
+        RtpcBinding::new(
+            "energy",
+            RtpcCurve::preset(RtpcCurvePresetType::Exponential, 0.0, 1.0, 0.0, 1.0),
+        )
+        .with_send_target_bus("reverb_aux"),
+    )
+    .unwrap();
+    core.upsert_snapshot_bus_rtpc_binding(
+        "combat",
+        "sfx",
+        RtpcTargetProperty::FilterFrequency,
+        RtpcBinding::new(
+            "energy",
+            RtpcCurve::points(vec![
+                RtpcPoint2D::new(0.0, 400.0),
+                RtpcPoint2D::new(1.0, 3200.0),
+            ]),
+        ),
+    )
+    .unwrap();
+    core.upsert_sound_rtpc_binding(
+        "step",
+        RtpcTargetProperty::Pan,
+        RtpcBinding::new(
+            "energy",
+            RtpcCurve::preset(RtpcCurvePresetType::SCurve, 0.0, 1.0, -0.5, 0.5),
+        ),
+    )
+    .unwrap();
+    core.rename_rtpc("energy", "tension").unwrap();
+    core.rename_bus("reverb_aux", "verb").unwrap();
+
+    let direct_out = ws.path.join("out-direct");
+    core.export_wav_package(&direct_out).unwrap();
+
+    assert_eq!(
+        collect_relative_files(&mcp_out),
+        collect_relative_files(&direct_out)
+    );
+    assert_eq!(
+        d.core().save_project_to_string().unwrap(),
         core.save_project_to_string().unwrap()
     );
 }

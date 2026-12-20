@@ -206,7 +206,7 @@ fn pre_initialize_tools_requests_return_server_not_initialized_and_tools_list_us
 
     assert_eq!(responses[3]["id"], json!(12));
     let tools = responses[3]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 47);
+    assert_eq!(tools.len(), 53);
     for tool in tools {
         let obj = tool.as_object().unwrap();
         assert!(

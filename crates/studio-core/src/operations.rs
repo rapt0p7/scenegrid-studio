@@ -10,10 +10,11 @@ use crate::scenegrid::SceneGridBoundaryInfo;
 pub use crate::scenegrid::model::{
     BiquadFilterType, BusFilterConfig, BusSidechainConfig, ConditionOperator, ContainerConfig,
     ContainerMode, ContainerSourceItem, DuckingTarget, EventAction, EventActionCondition,
-    EventActionKind, ExportPackagingMode, LayerConfig, LayeredConfig, RtpcParamConfig,
+    EventActionKind, ExportPackagingMode, LayerConfig, LayeredConfig, RtpcBinding, RtpcBindings,
+    RtpcCurve, RtpcCurvePresetType, RtpcParamConfig, RtpcPoint2D, RtpcTargetProperty,
     ScattererConfig, ScattererSyncConfig, SnapshotFilterOverride, SnapshotSendOverride,
     SoundDuckingConfig, SoundKind, SpatialConfig, SpatialDistanceModel, SpatialPanningModel,
-    SpatialSetting, StopOptions, SwitchConfig,
+    SpatialSetting, StopOptions, SwitchConfig, evaluate_rtpc_curve,
 };
 use crate::scenegrid::validation::{Diagnostic, EntityType, ValidationReport};
 
@@ -348,6 +349,8 @@ pub struct BusView {
     pub filter: Option<BusFilterConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidechain: Option<BusSidechainConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rtpc: RtpcBindings,
 }
 
 /// Read-only view of one sound entry (leaf or composite).
@@ -386,6 +389,8 @@ pub struct SoundView {
     pub switch: Option<SwitchConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scatterer: Option<ScattererConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rtpc: RtpcBindings,
 }
 
 /// Read-only view of one bank.
@@ -405,6 +410,8 @@ pub struct SnapshotBusOverrideView {
     pub filter: SnapshotFilterOverride,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sends: Vec<(String, SnapshotSendOverride)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rtpc: RtpcBindings,
 }
 
 /// Read-only view of one snapshot.

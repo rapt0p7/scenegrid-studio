@@ -25,13 +25,14 @@ use scenegrid::export::{
     self, ExportBundle, ValidatedWavAsset, WavAssetPlan, WavPackageExportPlan,
     WavPackageExportResult,
 };
+pub use scenegrid::model::evaluate_rtpc_curve;
 use scenegrid::model::{
     BankConfig, BusConfig, CliAliasMetadata, ContainerConfig, ContainerSourceItem, DuckingTarget,
     EventAction, EventActionCondition, EventActionKind, EventConfig, ExportPackagingMode,
-    ExportSettings, LayerConfig, LayeredConfig, ManifestPriority, RtpcParamConfig, ScattererConfig,
-    SnapshotBusConfig, SnapshotConfig, SnapshotSendOverride, SoundConfig, SoundDuckingConfig,
-    SoundKind, StopOptions, StudioProject, SwitchConfig, VariationConfig, VoiceConfig,
-    VoiceVirtualization, WavAssetSpec,
+    ExportSettings, LayerConfig, LayeredConfig, ManifestPriority, RtpcBinding, RtpcBindings,
+    RtpcParamConfig, RtpcTargetProperty, ScattererConfig, SnapshotBusConfig, SnapshotConfig,
+    SnapshotSendOverride, SoundConfig, SoundDuckingConfig, SoundKind, StopOptions, StudioProject,
+    SwitchConfig, VariationConfig, VoiceConfig, VoiceVirtualization, WavAssetSpec,
 };
 use scenegrid::pcm;
 use scenegrid::validation::{self, DiagnosticCode, EntityType, ValidationReport};
@@ -404,6 +405,13 @@ impl StudioCore {
                     bus.sends.insert(new_id.to_string(), send_gain);
                     updated_locations.push(format!("buses.{bus_id}.sends.{new_id}"));
                 }
+                refactor_rtpc_send_target_bus(
+                    &mut bus.rtpc,
+                    &format!("buses.{bus_id}.rtpc"),
+                    old_id,
+                    new_id,
+                    &mut updated_locations,
+                );
             }
 
             for (sound_id, sound) in &mut project.sounds {
@@ -432,6 +440,13 @@ impl StudioCore {
                         }
                     }
                 }
+                refactor_rtpc_send_target_bus(
+                    &mut sound.rtpc,
+                    &format!("sounds.{sound_id}.rtpc"),
+                    old_id,
+                    new_id,
+                    &mut updated_locations,
+                );
             }
 
             for (snapshot_id, snapshot) in &mut project.snapshots {
@@ -446,6 +461,13 @@ impl StudioCore {
                             "snapshots.{snapshot_id}.buses.{bus_id}.sends.{new_id}"
                         ));
                     }
+                    refactor_rtpc_send_target_bus(
+                        &mut bus_override.rtpc,
+                        &format!("snapshots.{snapshot_id}.buses.{bus_id}.rtpc"),
+                        old_id,
+                        new_id,
+                        &mut updated_locations,
+                    );
                 }
             }
 
@@ -1106,11 +1128,9 @@ impl StudioCore {
         })
     }
 
-    /// Atomically renames a global RTPC parameter and refactors all M1–M7.1a `GameParamId` references
-    /// (`rtpc_manifest`, `Switch.switch_group`, `set_rtpc.param`, and `action.condition.param`).
-    ///
-    /// Hook point for M7.2: extend this method to also refactor inline `rtpc.<target>.game_param`
-    /// on buses, snapshots, and sounds.
+    /// Atomically renames a global RTPC parameter and refactors all 7 M1–M7 `GameParamId` references
+    /// (`rtpc_manifest`, bus/snapshot/sound inline `rtpc.<target>.gameParam`, `Switch.switch_group`,
+    /// `set_rtpc.param`, and `action.condition.param`).
     pub fn rename_rtpc(
         &mut self,
         old_id: &str,
@@ -1144,7 +1164,36 @@ impl StudioCore {
 
             let mut updated_locations = Vec::new();
 
+            for (bus_id, bus) in &mut project.buses {
+                refactor_rtpc_game_param(
+                    &mut bus.rtpc,
+                    &format!("buses.{bus_id}.rtpc"),
+                    old_id,
+                    new_id,
+                    &mut updated_locations,
+                );
+            }
+
+            for (snapshot_id, snapshot) in &mut project.snapshots {
+                for (bus_id, bus_override) in &mut snapshot.buses {
+                    refactor_rtpc_game_param(
+                        &mut bus_override.rtpc,
+                        &format!("snapshots.{snapshot_id}.buses.{bus_id}.rtpc"),
+                        old_id,
+                        new_id,
+                        &mut updated_locations,
+                    );
+                }
+            }
+
             for (sound_id, sound) in &mut project.sounds {
+                refactor_rtpc_game_param(
+                    &mut sound.rtpc,
+                    &format!("sounds.{sound_id}.rtpc"),
+                    old_id,
+                    new_id,
+                    &mut updated_locations,
+                );
                 if let Some(switch) = sound.switch.as_mut()
                     && switch.switch_group == old_id
                 {
@@ -1179,6 +1228,229 @@ impl StudioCore {
                 updated_references: updated_locations.len(),
                 updated_locations,
             })
+        })
+    }
+
+    /// Inserts or replaces an inline RTPC binding on an existing base bus (1 atomic Undo/Redo step).
+    pub fn upsert_bus_rtpc_binding(
+        &mut self,
+        bus_id: &str,
+        target: RtpcTargetProperty,
+        binding: RtpcBinding,
+    ) -> Result<(), OperationError> {
+        let bus_id = bus_id.trim().to_string();
+        ensure_non_empty_id(EntityType::Bus, &bus_id)?;
+        let binding = normalize_rtpc_binding(binding);
+        let label = format!("Upsert bus '{bus_id}' rtpc.{}", target.as_str());
+        self.mutate_project(label, |project| {
+            let bus = project
+                .buses
+                .get_mut(&bus_id)
+                .ok_or(OperationError::EntityNotFound {
+                    entity_type: EntityType::Bus,
+                    id: bus_id,
+                })?;
+            bus.rtpc.insert(target, binding);
+            Ok(())
+        })
+    }
+
+    /// Removes an inline RTPC binding from an existing base bus (1 atomic Undo/Redo step).
+    pub fn remove_bus_rtpc_binding(
+        &mut self,
+        bus_id: &str,
+        target: RtpcTargetProperty,
+    ) -> Result<RtpcBinding, OperationError> {
+        let bus_id = bus_id.trim().to_string();
+        ensure_non_empty_id(EntityType::Bus, &bus_id)?;
+        let label = format!("Remove bus '{bus_id}' rtpc.{}", target.as_str());
+        self.mutate_project(label, |project| {
+            let bus = project
+                .buses
+                .get_mut(&bus_id)
+                .ok_or(OperationError::EntityNotFound {
+                    entity_type: EntityType::Bus,
+                    id: bus_id,
+                })?;
+            bus.rtpc
+                .remove(&target)
+                .ok_or_else(|| OperationError::EntityNotFound {
+                    entity_type: EntityType::RtpcParam,
+                    id: target.as_str().to_string(),
+                })
+        })
+    }
+
+    /// Inserts or replaces an inline RTPC binding on an existing snapshot bus override
+    /// (requires an existing snapshot and bus override so required numeric `gain` is never missing).
+    pub fn upsert_snapshot_bus_rtpc_binding(
+        &mut self,
+        snapshot_id: &str,
+        bus_id: &str,
+        target: RtpcTargetProperty,
+        binding: RtpcBinding,
+    ) -> Result<(), OperationError> {
+        let snapshot_id = snapshot_id.trim().to_string();
+        ensure_non_empty_id(EntityType::Snapshot, &snapshot_id)?;
+        let bus_id = bus_id.trim().to_string();
+        ensure_non_empty_id(EntityType::Bus, &bus_id)?;
+        let binding = normalize_rtpc_binding(binding);
+        let label = format!(
+            "Upsert snapshot '{snapshot_id}' bus '{bus_id}' rtpc.{}",
+            target.as_str()
+        );
+        self.mutate_project(label, |project| {
+            let snap =
+                project
+                    .snapshots
+                    .get_mut(&snapshot_id)
+                    .ok_or(OperationError::EntityNotFound {
+                        entity_type: EntityType::Snapshot,
+                        id: snapshot_id,
+                    })?;
+            let bus_override =
+                snap.buses
+                    .get_mut(&bus_id)
+                    .ok_or(OperationError::EntityNotFound {
+                        entity_type: EntityType::Bus,
+                        id: bus_id,
+                    })?;
+            bus_override.rtpc.insert(target, binding);
+            Ok(())
+        })
+    }
+
+    /// Removes an inline RTPC binding from an existing snapshot bus override.
+    pub fn remove_snapshot_bus_rtpc_binding(
+        &mut self,
+        snapshot_id: &str,
+        bus_id: &str,
+        target: RtpcTargetProperty,
+    ) -> Result<RtpcBinding, OperationError> {
+        let snapshot_id = snapshot_id.trim().to_string();
+        ensure_non_empty_id(EntityType::Snapshot, &snapshot_id)?;
+        let bus_id = bus_id.trim().to_string();
+        ensure_non_empty_id(EntityType::Bus, &bus_id)?;
+        let label = format!(
+            "Remove snapshot '{snapshot_id}' bus '{bus_id}' rtpc.{}",
+            target.as_str()
+        );
+        self.mutate_project(label, |project| {
+            let snap =
+                project
+                    .snapshots
+                    .get_mut(&snapshot_id)
+                    .ok_or(OperationError::EntityNotFound {
+                        entity_type: EntityType::Snapshot,
+                        id: snapshot_id,
+                    })?;
+            let bus_override =
+                snap.buses
+                    .get_mut(&bus_id)
+                    .ok_or(OperationError::EntityNotFound {
+                        entity_type: EntityType::Bus,
+                        id: bus_id,
+                    })?;
+            bus_override
+                .rtpc
+                .remove(&target)
+                .ok_or_else(|| OperationError::EntityNotFound {
+                    entity_type: EntityType::RtpcParam,
+                    id: target.as_str().to_string(),
+                })
+        })
+    }
+
+    /// Inserts or replaces an inline RTPC binding on an existing eligible sound.
+    ///
+    /// Rejects `Layered` (`UnsupportedRtpcTarget`) and deferred `SmartLoop`
+    /// (`DeferredFeatureUnsupported`) before mutating.
+    pub fn upsert_sound_rtpc_binding(
+        &mut self,
+        sound_id: &str,
+        target: RtpcTargetProperty,
+        binding: RtpcBinding,
+    ) -> Result<(), OperationError> {
+        let sound_id = sound_id.trim().to_string();
+        ensure_non_empty_id(EntityType::Sound, &sound_id)?;
+        let kind = self
+            .project_ref()?
+            .sounds
+            .get(&sound_id)
+            .ok_or_else(|| OperationError::EntityNotFound {
+                entity_type: EntityType::Sound,
+                id: sound_id.clone(),
+            })?
+            .kind;
+        match kind {
+            SoundKind::Layered => {
+                let mut report = ValidationReport::default();
+                report.push_error(
+                    DiagnosticCode::UnsupportedRtpcTarget,
+                    EntityType::Sound,
+                    &sound_id,
+                    format!("sounds.{sound_id}.rtpc.{}", target.as_str()),
+                    format!(
+                        "Layered sound '{sound_id}' does not support inline rtpc bindings in SceneGrid Console's TS/schema contract."
+                    ),
+                );
+                return Err(OperationError::ValidationFailed(report));
+            }
+            SoundKind::SmartLoop => {
+                let mut report = ValidationReport::default();
+                report.push_error(
+                    DiagnosticCode::DeferredFeatureUnsupported,
+                    EntityType::Sound,
+                    &sound_id,
+                    format!("sounds.{sound_id}.rtpc.{}", target.as_str()),
+                    format!("Sound '{sound_id}' uses deferred Milestone kind 'SmartLoop'."),
+                );
+                return Err(OperationError::ValidationFailed(report));
+            }
+            SoundKind::Leaf | SoundKind::Container | SoundKind::Switch | SoundKind::Scatterer => {}
+        }
+
+        let binding = normalize_rtpc_binding(binding);
+        let label = format!("Upsert sound '{sound_id}' rtpc.{}", target.as_str());
+        self.mutate_project(label, |project| {
+            let sound =
+                project
+                    .sounds
+                    .get_mut(&sound_id)
+                    .ok_or(OperationError::EntityNotFound {
+                        entity_type: EntityType::Sound,
+                        id: sound_id,
+                    })?;
+            sound.rtpc.insert(target, binding);
+            Ok(())
+        })
+    }
+
+    /// Removes an inline RTPC binding from an existing sound.
+    pub fn remove_sound_rtpc_binding(
+        &mut self,
+        sound_id: &str,
+        target: RtpcTargetProperty,
+    ) -> Result<RtpcBinding, OperationError> {
+        let sound_id = sound_id.trim().to_string();
+        ensure_non_empty_id(EntityType::Sound, &sound_id)?;
+        let label = format!("Remove sound '{sound_id}' rtpc.{}", target.as_str());
+        self.mutate_project(label, |project| {
+            let sound =
+                project
+                    .sounds
+                    .get_mut(&sound_id)
+                    .ok_or(OperationError::EntityNotFound {
+                        entity_type: EntityType::Sound,
+                        id: sound_id,
+                    })?;
+            sound
+                .rtpc
+                .remove(&target)
+                .ok_or_else(|| OperationError::EntityNotFound {
+                    entity_type: EntityType::RtpcParam,
+                    id: target.as_str().to_string(),
+                })
         })
     }
 
@@ -1573,6 +1845,9 @@ impl StudioCore {
 
         let label = format!("Upsert sound '{id}'");
         self.mutate_project(label, |project| {
+            if let Some(existing) = project.sounds.get(&id) {
+                sound.rtpc = existing.rtpc.clone();
+            }
             if let Some((asset_stem, spec)) = wav_asset {
                 project.assets.insert(asset_stem, spec);
             }
@@ -1612,6 +1887,9 @@ impl StudioCore {
 
         let label = format!("Upsert container sound '{id}'");
         self.mutate_project(label, |project| {
+            if let Some(existing) = project.sounds.get(&id) {
+                sound.rtpc = existing.rtpc.clone();
+            }
             project.sounds.insert(id, sound);
             Ok(())
         })
@@ -1686,6 +1964,9 @@ impl StudioCore {
 
         let label = format!("Upsert switch sound '{id}'");
         self.mutate_project(label, |project| {
+            if let Some(existing) = project.sounds.get(&id) {
+                sound.rtpc = existing.rtpc.clone();
+            }
             project.sounds.insert(id, sound);
             Ok(())
         })
@@ -1714,6 +1995,9 @@ impl StudioCore {
 
         let label = format!("Upsert scatterer sound '{id}'");
         self.mutate_project(label, |project| {
+            if let Some(existing) = project.sounds.get(&id) {
+                sound.rtpc = existing.rtpc.clone();
+            }
             project.sounds.insert(id, sound);
             Ok(())
         })
@@ -1781,12 +2065,17 @@ impl StudioCore {
         let label = format!("Upsert snapshot '{snapshot_id}' bus '{bus_id}' override");
         self.mutate_project(label, |project| {
             let snap = project.snapshots.entry(snapshot_id).or_default();
+            let rtpc = snap
+                .buses
+                .get(&bus_id)
+                .map_or_default(|existing| existing.rtpc.clone());
             snap.buses.insert(
                 bus_id,
                 SnapshotBusConfig {
                     gain: Some(input.gain),
                     filter: input.filter,
                     sends,
+                    rtpc,
                 },
             );
             Ok(())
@@ -2094,6 +2383,7 @@ impl StudioCore {
                 sends: bus.sends.iter().map(|(k, v)| (k.clone(), *v)).collect(),
                 filter: bus.filter.clone(),
                 sidechain: bus.sidechain,
+                rtpc: bus.rtpc.clone(),
             })
             .collect();
 
@@ -2167,6 +2457,7 @@ impl StudioCore {
                     layered: sound.layered.clone(),
                     switch: sound.switch.clone(),
                     scatterer: sound.scatterer.clone(),
+                    rtpc: sound.rtpc.clone(),
                 }
             })
             .collect();
@@ -2199,6 +2490,7 @@ impl StudioCore {
                         gain: cfg.gain,
                         filter: cfg.filter.clone(),
                         sends: cfg.sends.iter().map(|(t, s)| (t.clone(), *s)).collect(),
+                        rtpc: cfg.rtpc.clone(),
                     })
                     .collect(),
             })
@@ -3013,6 +3305,42 @@ fn normalize_optional_trimmed(raw: Option<String>) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
+}
+
+fn normalize_rtpc_binding(mut binding: RtpcBinding) -> RtpcBinding {
+    binding.game_param = binding.game_param.trim().to_string();
+    binding.send_target_bus = binding.send_target_bus.map(|s| s.trim().to_string());
+    binding
+}
+
+fn refactor_rtpc_game_param(
+    bindings: &mut RtpcBindings,
+    prefix: &str,
+    old_id: &str,
+    new_id: &str,
+    updated_locations: &mut Vec<String>,
+) {
+    for (target, binding) in bindings {
+        if binding.game_param == old_id {
+            binding.game_param = new_id.to_string();
+            updated_locations.push(format!("{prefix}.{}.gameParam", target.as_str()));
+        }
+    }
+}
+
+fn refactor_rtpc_send_target_bus(
+    bindings: &mut RtpcBindings,
+    prefix: &str,
+    old_id: &str,
+    new_id: &str,
+    updated_locations: &mut Vec<String>,
+) {
+    for (target, binding) in bindings {
+        if binding.send_target_bus.as_deref() == Some(old_id) {
+            binding.send_target_bus = Some(new_id.to_string());
+            updated_locations.push(format!("{prefix}.{}.sendTargetBus", target.as_str()));
+        }
+    }
 }
 
 fn normalize_ducking(ducking: Option<SoundDuckingConfig>) -> Option<SoundDuckingConfig> {

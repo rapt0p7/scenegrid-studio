@@ -93,6 +93,7 @@ fn studio_json_round_trip_preserves_m1_m2_compat_and_new_snapshot_overrides() {
             gain: Some(0.9),
             filter: SnapshotFilterOverride::Inherit,
             sends: BTreeMap::new(),
+            rtpc: BTreeMap::new(),
         },
     );
     snap.buses.insert(
@@ -101,6 +102,7 @@ fn studio_json_round_trip_preserves_m1_m2_compat_and_new_snapshot_overrides() {
             gain: Some(1.0),
             filter: SnapshotFilterOverride::Clear,
             sends: BTreeMap::from([("master".to_string(), SnapshotSendOverride::Set(0.75))]),
+            rtpc: BTreeMap::new(),
         },
     );
     snap.buses.insert(
@@ -116,6 +118,7 @@ fn studio_json_round_trip_preserves_m1_m2_compat_and_new_snapshot_overrides() {
                 ("master".to_string(), SnapshotSendOverride::Remove),
                 ("reverb_aux".to_string(), SnapshotSendOverride::Set(2.0)),
             ]),
+            rtpc: BTreeMap::new(),
         },
     );
     core.add_snapshot("mixed", snap).unwrap();
@@ -131,6 +134,7 @@ fn studio_json_round_trip_preserves_m1_m2_compat_and_new_snapshot_overrides() {
                 None,
             )),
             sends: BTreeMap::new(),
+            rtpc: BTreeMap::new(),
         },
     );
     snap_reverb.buses.insert(
@@ -139,6 +143,7 @@ fn studio_json_round_trip_preserves_m1_m2_compat_and_new_snapshot_overrides() {
             gain: Some(0.8),
             filter: SnapshotFilterOverride::Set(BusFilterConfig::reverb(Some(3.0), Some(2.5))),
             sends: BTreeMap::new(),
+            rtpc: BTreeMap::new(),
         },
     );
     snap_reverb.buses.insert(
@@ -147,6 +152,7 @@ fn studio_json_round_trip_preserves_m1_m2_compat_and_new_snapshot_overrides() {
             gain: Some(0.7),
             filter: SnapshotFilterOverride::Set(BusFilterConfig::reverb(None, None)),
             sends: BTreeMap::new(),
+            rtpc: BTreeMap::new(),
         },
     );
     core.add_snapshot("reverb_variants", snap_reverb).unwrap();
@@ -275,6 +281,7 @@ fn service_operations_manage_and_preserve_snapshot_overrides() {
                 ("master".to_string(), SnapshotSendOverride::Remove),
                 ("reverb_aux".to_string(), SnapshotSendOverride::Set(1.5)),
             ],
+            rtpc: BTreeMap::new(),
         }]
     );
 
@@ -327,6 +334,7 @@ fn preflight_validates_positive_and_negative_snapshot_filter_and_sends_rules() {
             gain: Some(1.0),
             filter: SnapshotFilterOverride::Clear,
             sends: BTreeMap::new(),
+            rtpc: BTreeMap::new(),
         },
     );
     snap.buses.insert(
@@ -338,6 +346,7 @@ fn preflight_validates_positive_and_negative_snapshot_filter_and_sends_rules() {
                 ("master".to_string(), SnapshotSendOverride::Remove),
                 ("sfx".to_string(), SnapshotSendOverride::Set(4.0)),
             ]),
+            rtpc: BTreeMap::new(),
         },
     );
     snap.buses.insert(
@@ -353,6 +362,7 @@ fn preflight_validates_positive_and_negative_snapshot_filter_and_sends_rules() {
                 ("master".to_string(), SnapshotSendOverride::Set(0.0)),
                 ("reverb_aux".to_string(), SnapshotSendOverride::Remove),
             ]),
+            rtpc: BTreeMap::new(),
         },
     );
     valid.add_snapshot("valid_swap", snap).unwrap();
@@ -401,6 +411,7 @@ fn preflight_validates_positive_and_negative_snapshot_filter_and_sends_rules() {
                 gain: Some(1.0),
                 filter: SnapshotFilterOverride::Set(bad_filter),
                 sends: BTreeMap::new(),
+                rtpc: BTreeMap::new(),
             },
         );
         core.add_snapshot("bad", s).unwrap();
@@ -425,6 +436,7 @@ fn preflight_validates_positive_and_negative_snapshot_filter_and_sends_rules() {
                 gain: Some(0.5),
                 filter: SnapshotFilterOverride::Inherit,
                 sends: BTreeMap::from([("ghost_bus".to_string(), bad_send)]),
+                rtpc: BTreeMap::new(),
             },
         );
         core.add_snapshot("bad_target", s).unwrap();
@@ -454,6 +466,7 @@ fn preflight_validates_positive_and_negative_snapshot_filter_and_sends_rules() {
                     "master".to_string(),
                     SnapshotSendOverride::Set(bad_mult),
                 )]),
+                rtpc: BTreeMap::new(),
             },
         );
         core.add_snapshot("bad_send_gain", s).unwrap();
@@ -483,6 +496,7 @@ fn preflight_validates_positive_and_negative_snapshot_filter_and_sends_rules() {
             gain: Some(0.9),
             filter: SnapshotFilterOverride::Inherit,
             sends: BTreeMap::from([("master".to_string(), SnapshotSendOverride::Set(0.5))]),
+            rtpc: BTreeMap::new(),
         },
     );
     self_send_core.add_snapshot("self_loop", self_snap).unwrap();
@@ -506,6 +520,7 @@ fn preflight_validates_positive_and_negative_snapshot_filter_and_sends_rules() {
             gain: Some(1.0),
             filter: SnapshotFilterOverride::Inherit,
             sends: BTreeMap::from([("sfx".to_string(), SnapshotSendOverride::Set(0.5))]),
+            rtpc: BTreeMap::new(),
         },
     );
     hybrid_cycle_core
@@ -536,6 +551,7 @@ fn preflight_validates_positive_and_negative_snapshot_filter_and_sends_rules() {
             gain: Some(1.0),
             filter: SnapshotFilterOverride::Inherit,
             sends: BTreeMap::from([("bus_b".to_string(), SnapshotSendOverride::Set(1.0))]),
+            rtpc: BTreeMap::new(),
         },
     );
     pure_snap.buses.insert(
@@ -544,6 +560,7 @@ fn preflight_validates_positive_and_negative_snapshot_filter_and_sends_rules() {
             gain: Some(1.0),
             filter: SnapshotFilterOverride::Inherit,
             sends: BTreeMap::from([("bus_a".to_string(), SnapshotSendOverride::Set(1.0))]),
+            rtpc: BTreeMap::new(),
         },
     );
     pure_cycle_core
@@ -577,6 +594,7 @@ fn preflight_validates_positive_and_negative_snapshot_filter_and_sends_rules() {
             gain: Some(0.5),
             filter: SnapshotFilterOverride::Inherit,
             sends: BTreeMap::from([("b".to_string(), SnapshotSendOverride::Set(0.5))]),
+            rtpc: BTreeMap::new(),
         },
     );
     base_cycle_core
@@ -600,6 +618,7 @@ fn export_emits_snapshot_filter_and_sends_consistently_across_all_three_modes() 
             gain: Some(0.85),
             filter: SnapshotFilterOverride::Clear,
             sends: BTreeMap::new(),
+            rtpc: BTreeMap::new(),
         },
     );
     snap.buses.insert(
@@ -608,6 +627,7 @@ fn export_emits_snapshot_filter_and_sends_consistently_across_all_three_modes() 
             gain: Some(1.0),
             filter: SnapshotFilterOverride::Set(BusFilterConfig::reverb(Some(2.4), Some(1.8))),
             sends: BTreeMap::from([("master".to_string(), SnapshotSendOverride::Set(1.2))]),
+            rtpc: BTreeMap::new(),
         },
     );
     snap.buses.insert(
@@ -623,6 +643,7 @@ fn export_emits_snapshot_filter_and_sends_consistently_across_all_three_modes() 
                 ("master".to_string(), SnapshotSendOverride::Remove),
                 ("reverb_aux".to_string(), SnapshotSendOverride::Set(1.75)),
             ]),
+            rtpc: BTreeMap::new(),
         },
     );
     core.add_snapshot("underwater", snap).unwrap();

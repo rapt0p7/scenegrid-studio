@@ -989,6 +989,7 @@ fn validation_rejects_missing_switch_or_scatterer_payload() {
             layered: None,
             switch: None,
             scatterer: None,
+            rtpc: BTreeMap::new(),
         },
     );
     proj.sounds.insert(
@@ -1011,6 +1012,7 @@ fn validation_rejects_missing_switch_or_scatterer_payload() {
             layered: None,
             switch: None,
             scatterer: None,
+            rtpc: BTreeMap::new(),
         },
     );
     proj.sounds

@@ -13,7 +13,7 @@ use serde::Serialize;
 use super::model::{
     BiquadFilterType, BusFilterConfig, ConditionOperator, ContainerMode, ContainerSourceItem,
     DEFAULT_RAM_QUOTA_MB, DuckingTarget, ExportPackagingMode, LARGE_ASSET_WARNING_MB,
-    ManifestPriority, SnapshotFilterOverride, SnapshotSendOverride, SoundKind,
+    ManifestPriority, RtpcBindings, SnapshotFilterOverride, SnapshotSendOverride, SoundKind,
     SpatialDistanceModel, SpatialPanningModel, SpatialSetting, StudioProject,
 };
 use super::pcm;
@@ -182,6 +182,8 @@ struct BusDto {
     sends: BTreeMap<String, f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sidechain: Option<BusSidechainDto>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    rtpc: RtpcBindings,
 }
 
 #[derive(Debug, Serialize)]
@@ -192,6 +194,8 @@ struct SnapshotBusDto {
     filter: Option<Option<BusFilterDto>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     sends: BTreeMap<String, Option<f64>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    rtpc: RtpcBindings,
 }
 
 #[derive(Debug, Serialize)]
@@ -269,6 +273,8 @@ struct LeafSoundDto {
     spatial: Option<SpatialSettingDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     has_panner: Option<bool>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    rtpc: RtpcBindings,
 }
 
 #[derive(Debug, Serialize)]
@@ -289,6 +295,8 @@ struct ContainerSoundDto {
     ducking: Option<SoundDuckingDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tail: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    rtpc: RtpcBindings,
 }
 
 #[derive(Debug, Serialize)]
@@ -328,6 +336,8 @@ struct SwitchSoundDto {
     ducking: Option<SoundDuckingDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tail: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    rtpc: RtpcBindings,
 }
 
 #[derive(Debug, Serialize)]
@@ -346,6 +356,8 @@ struct ScattererSoundDto {
     ducking: Option<SoundDuckingDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tail: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    rtpc: RtpcBindings,
 }
 
 #[derive(Debug, Serialize)]
@@ -1743,6 +1755,7 @@ fn normalize_project_config(
                     filter,
                     sends: bus.sends.clone(),
                     sidechain,
+                    rtpc: bus.rtpc.clone(),
                 },
             )
         })
@@ -1778,6 +1791,7 @@ fn normalize_project_config(
                             gain: bus_cfg.gain.unwrap_or(1.0),
                             filter,
                             sends,
+                            rtpc: bus_cfg.rtpc.clone(),
                         },
                     )
                 })
@@ -1828,6 +1842,7 @@ fn normalize_project_config(
                         tail: sound.tail.clone(),
                         spatial,
                         has_panner,
+                        rtpc: sound.rtpc.clone(),
                     })
                 }
                 SoundKind::Container => {
@@ -1845,6 +1860,7 @@ fn normalize_project_config(
                         variation,
                         ducking,
                         tail: sound.tail.clone(),
+                        rtpc: sound.rtpc.clone(),
                     })
                 }
                 SoundKind::Layered => {
@@ -1883,6 +1899,7 @@ fn normalize_project_config(
                         variation,
                         ducking,
                         tail: sound.tail.clone(),
+                        rtpc: sound.rtpc.clone(),
                     })
                 }
                 SoundKind::Scatterer => {
@@ -1899,6 +1916,7 @@ fn normalize_project_config(
                         variation,
                         ducking,
                         tail: sound.tail.clone(),
+                        rtpc: sound.rtpc.clone(),
                     })
                 }
                 SoundKind::SmartLoop => return None,

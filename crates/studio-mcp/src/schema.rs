@@ -12,7 +12,7 @@ pub struct McpToolDefinition {
     pub input_schema: Value,
 }
 
-/// Returns the deterministic catalog of all M1–M7.1a MCP tools exposed by `studio-mcp`.
+/// Returns the deterministic catalog of all M1–M7.2 MCP tools exposed by `studio-mcp`.
 pub fn list_tools() -> Vec<McpToolDefinition> {
     vec![
         // Lifecycle & Status (8)
@@ -135,7 +135,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
         // Buses (M1 + M3.1 + M5.1) (4)
         tool(
             "upsert_bus",
-            "Creates or updates a mixer bus with explicit numeric gain, optional send edge, optional biquad/reverb filter, and optional sidechain receiver.",
+            "Creates or updates a mixer bus with explicit numeric gain, optional send edge, optional biquad/reverb filter, and optional sidechain receiver while preserving existing inline RTPC bindings.",
             object_schema(
                 [
                     ("id", string_schema("Canonical BusId.")),
@@ -176,7 +176,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
         ),
         tool(
             "rename_bus",
-            "Atomically renames an existing bus and updates every bus send, sound, ducking, and snapshot reference.",
+            "Atomically renames an existing bus and updates every bus send, sound, ducking, snapshot, and inline rtpc.sendLevel.sendTargetBus reference.",
             rename_entity_schema("bus", "BusId"),
         ),
         tool(
@@ -572,7 +572,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
         // Snapshots (M1 + M2 + M3.3a + M5.1) (6)
         tool(
             "upsert_snapshot_bus_override",
-            "Creates or replaces a full bus override (gain, tri-state filter, and sends) inside a mixer snapshot.",
+            "Creates or replaces a full bus override (gain, tri-state filter, and sends) inside a mixer snapshot while preserving existing inline RTPC bindings.",
             object_schema(
                 [
                     ("snapshot_id", string_schema("Canonical SnapshotId.")),
@@ -593,7 +593,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
         ),
         tool(
             "upsert_snapshot_bus_gain",
-            "Creates or updates only a bus gain inside a snapshot while preserving existing filter and sends overrides.",
+            "Creates or updates only a bus gain inside a snapshot while preserving existing filter, sends, and inline RTPC bindings.",
             object_schema(
                 [
                     ("snapshot_id", string_schema("Canonical SnapshotId.")),
@@ -704,7 +704,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
                 &["id"],
             ),
         ),
-        // RTPC Parameters (M7.1a) (3)
+        // RTPC Parameters & Inline Bindings (M7.1a + M7.2) (9)
         tool(
             "upsert_rtpc_param",
             "Creates or updates a global RTPC parameter declaration in rtpc_manifest (optional default_value, attack ms, and release ms; no min/max).",
@@ -731,7 +731,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
         ),
         tool(
             "rename_rtpc",
-            "Atomically renames an existing global RTPC parameter and refactors rtpc_manifest, Switch.switchGroup, set_rtpc.param, and action.condition.param references.",
+            "Atomically renames an existing global RTPC parameter and refactors all 7 M1-M7 sites (rtpc_manifest, bus/snapshot/sound inline rtpc.<target>.gameParam, Switch.switchGroup, set_rtpc.param, and action.condition.param).",
             rename_entity_schema("RTPC parameter", "GameParamId"),
         ),
         tool(
@@ -740,6 +740,83 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
             object_schema(
                 [("id", string_schema("Existing GameParamId to remove."))],
                 &["id"],
+            ),
+        ),
+        tool(
+            "upsert_bus_rtpc_binding",
+            "Creates or replaces an inline RTPC binding for one target property on an existing base bus.",
+            object_schema(
+                [
+                    ("bus_id", string_schema("Existing BusId.")),
+                    ("target", rtpc_target_property_schema()),
+                    ("binding", rtpc_binding_schema()),
+                ],
+                &["bus_id", "target", "binding"],
+            ),
+        ),
+        tool(
+            "remove_bus_rtpc_binding",
+            "Removes an inline RTPC binding for one target property from an existing base bus.",
+            object_schema(
+                [
+                    ("bus_id", string_schema("Existing BusId.")),
+                    ("target", rtpc_target_property_schema()),
+                ],
+                &["bus_id", "target"],
+            ),
+        ),
+        tool(
+            "upsert_snapshot_bus_rtpc_binding",
+            "Creates or replaces an inline RTPC binding for one target property on an existing snapshot bus override.",
+            object_schema(
+                [
+                    ("snapshot_id", string_schema("Existing SnapshotId.")),
+                    (
+                        "bus_id",
+                        string_schema("Existing BusId override inside the snapshot."),
+                    ),
+                    ("target", rtpc_target_property_schema()),
+                    ("binding", rtpc_binding_schema()),
+                ],
+                &["snapshot_id", "bus_id", "target", "binding"],
+            ),
+        ),
+        tool(
+            "remove_snapshot_bus_rtpc_binding",
+            "Removes an inline RTPC binding for one target property from an existing snapshot bus override.",
+            object_schema(
+                [
+                    ("snapshot_id", string_schema("Existing SnapshotId.")),
+                    (
+                        "bus_id",
+                        string_schema("Existing BusId override inside the snapshot."),
+                    ),
+                    ("target", rtpc_target_property_schema()),
+                ],
+                &["snapshot_id", "bus_id", "target"],
+            ),
+        ),
+        tool(
+            "upsert_sound_rtpc_binding",
+            "Creates or replaces an inline RTPC binding for one target property on an existing eligible sound (Leaf, Container, Switch; warned on Scatterer; rejected on Layered).",
+            object_schema(
+                [
+                    ("sound_id", string_schema("Existing SoundId.")),
+                    ("target", rtpc_target_property_schema()),
+                    ("binding", rtpc_binding_schema()),
+                ],
+                &["sound_id", "target", "binding"],
+            ),
+        ),
+        tool(
+            "remove_sound_rtpc_binding",
+            "Removes an inline RTPC binding for one target property from an existing sound.",
+            object_schema(
+                [
+                    ("sound_id", string_schema("Existing SoundId.")),
+                    ("target", rtpc_target_property_schema()),
+                ],
+                &["sound_id", "target"],
             ),
         ),
         // Validation & Export (M1 + M2 + M3.6) (4)
@@ -1064,6 +1141,71 @@ fn nullable_range_tuple_schema(description: &str) -> Value {
             { "type": "null" }
         ],
         "description": description
+    })
+}
+
+fn rtpc_target_property_schema() -> Value {
+    json!({
+        "type": "string",
+        "enum": ["gain", "filterFrequency", "pan", "pitch", "sendLevel"],
+        "description": "Inline RTPC target property key."
+    })
+}
+
+fn rtpc_binding_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "gameParam": {
+                "type": "string",
+                "description": "Referenced GameParamId from rtpcManifest."
+            },
+            "curve": {
+                "oneOf": [
+                    {
+                        "type": "array",
+                        "minItems": 2,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "x": { "type": "number" },
+                                "y": { "type": "number" }
+                            },
+                            "required": ["x", "y"],
+                            "additionalProperties": false
+                        },
+                        "description": "Piecewise-linear curve of strictly increasing x Point2D points."
+                    },
+                    {
+                        "type": "object",
+                        "properties": {
+                            "type": {
+                                "type": "string",
+                                "enum": ["linear", "logarithmic", "exponential", "s-curve"]
+                            },
+                            "minX": { "type": "number" },
+                            "maxX": { "type": "number" },
+                            "minY": { "type": "number" },
+                            "maxY": { "type": "number" }
+                        },
+                        "required": ["type", "minX", "maxX", "minY", "maxY"],
+                        "additionalProperties": false,
+                        "description": "Parametric preset curve (requires minX < maxX; minY > maxY allowed)."
+                    }
+                ]
+            },
+            "sendTargetBus": {
+                "type": ["string", "null"],
+                "description": "Target BusId (required when target is 'sendLevel'; forbidden for all other targets)."
+            },
+            "smoothing": {
+                "type": ["number", "null"],
+                "description": "Optional non-negative smoothing time in milliseconds (>= 0)."
+            }
+        },
+        "required": ["gameParam", "curve"],
+        "additionalProperties": false,
+        "description": "Inline IRTPCConfig binding."
     })
 }
 

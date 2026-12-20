@@ -322,7 +322,259 @@ pub struct BusSidechainConfig {
     pub enabled: bool,
 }
 
-/// Bus definition (`IBus`: explicit numeric `gain`, optional `filter`, optional acyclic `sends`, optional `sidechain`).
+/// Target property modulated by an inline RTPC binding (`RTPCTargetProperty`).
+///
+/// Ordered alphabetically by exact SceneGrid Console wire key so `BTreeMap` serialization
+/// matches deterministic JSON key ordering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum RtpcTargetProperty {
+    #[serde(rename = "filterFrequency")]
+    FilterFrequency,
+    #[serde(rename = "gain")]
+    Gain,
+    #[serde(rename = "pan")]
+    Pan,
+    #[serde(rename = "pitch")]
+    Pitch,
+    #[serde(rename = "sendLevel")]
+    SendLevel,
+}
+
+impl RtpcTargetProperty {
+    /// Returns the exact SceneGrid Console wire key for this RTPC target property.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FilterFrequency => "filterFrequency",
+            Self::Gain => "gain",
+            Self::Pan => "pan",
+            Self::Pitch => "pitch",
+            Self::SendLevel => "sendLevel",
+        }
+    }
+
+    /// Parses one of the 5 verified SceneGrid Console RTPC target property strings.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "filterFrequency" => Some(Self::FilterFrequency),
+            "gain" => Some(Self::Gain),
+            "pan" => Some(Self::Pan),
+            "pitch" => Some(Self::Pitch),
+            "sendLevel" => Some(Self::SendLevel),
+            _ => None,
+        }
+    }
+}
+
+/// 2D control point used in piecewise-linear RTPC curves (`Point2D`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RtpcPoint2D {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl RtpcPoint2D {
+    /// Creates a new `(x, y)` control point.
+    pub const fn new(x: f64, y: f64) -> Self {
+        Self { x, y }
+    }
+}
+
+/// Easing preset identifier for parametric RTPC curves (`MathCurveType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RtpcCurvePresetType {
+    #[serde(rename = "linear")]
+    Linear,
+    #[serde(rename = "logarithmic")]
+    Logarithmic,
+    #[serde(rename = "exponential")]
+    Exponential,
+    #[serde(rename = "s-curve")]
+    SCurve,
+}
+
+impl RtpcCurvePresetType {
+    /// Returns the exact SceneGrid Console wire string for this preset easing type.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Logarithmic => "logarithmic",
+            Self::Exponential => "exponential",
+            Self::SCurve => "s-curve",
+        }
+    }
+
+    /// Parses one of the 4 verified SceneGrid Console curve preset type strings.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "linear" => Some(Self::Linear),
+            "logarithmic" => Some(Self::Logarithmic),
+            "exponential" => Some(Self::Exponential),
+            "s-curve" => Some(Self::SCurve),
+            _ => None,
+        }
+    }
+}
+
+/// RTPC response curve definition (`MathCurveDefinition`: `Point2D[] | MathCurvePresetDefinition`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RtpcCurve {
+    Points(Vec<RtpcPoint2D>),
+    Preset {
+        #[serde(rename = "type")]
+        curve_type: RtpcCurvePresetType,
+        #[serde(rename = "minX")]
+        min_x: f64,
+        #[serde(rename = "maxX")]
+        max_x: f64,
+        #[serde(rename = "minY")]
+        min_y: f64,
+        #[serde(rename = "maxY")]
+        max_y: f64,
+    },
+}
+
+impl RtpcCurve {
+    /// Creates a piecewise-linear curve from `(x, y)` control points.
+    pub const fn points(points: Vec<RtpcPoint2D>) -> Self {
+        Self::Points(points)
+    }
+
+    /// Creates a parametric preset curve (`linear`, `logarithmic`, `exponential`, `s-curve`).
+    pub const fn preset(
+        curve_type: RtpcCurvePresetType,
+        min_x: f64,
+        max_x: f64,
+        min_y: f64,
+        max_y: f64,
+    ) -> Self {
+        Self::Preset {
+            curve_type,
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+        }
+    }
+}
+
+/// Inline RTPC binding mapping a `GameParamId` through a curve onto one target property (`IRTPCConfig`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RtpcBinding {
+    #[serde(rename = "gameParam")]
+    pub game_param: String,
+    pub curve: RtpcCurve,
+    #[serde(
+        rename = "sendTargetBus",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub send_target_bus: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smoothing: Option<f64>,
+}
+
+impl RtpcBinding {
+    /// Creates a new inline RTPC binding with the required `gameParam` and `curve`.
+    pub fn new(game_param: impl Into<String>, curve: RtpcCurve) -> Self {
+        Self {
+            game_param: game_param.into(),
+            curve,
+            send_target_bus: None,
+            smoothing: None,
+        }
+    }
+
+    /// Sets the target bus ID for a `sendLevel` RTPC binding.
+    pub fn with_send_target_bus(mut self, bus_id: impl Into<String>) -> Self {
+        self.send_target_bus = Some(bus_id.into());
+        self
+    }
+
+    /// Sets optional smoothing time in milliseconds.
+    pub const fn with_smoothing(mut self, smoothing_ms: f64) -> Self {
+        self.smoothing = Some(smoothing_ms);
+        self
+    }
+}
+
+/// Map of inline RTPC bindings keyed by target property (`Partial<Record<RTPCTargetProperty, IRTPCConfig>>`).
+pub type RtpcBindings = BTreeMap<RtpcTargetProperty, RtpcBinding>;
+
+/// Evaluates an RTPC curve at `x`, mirroring SceneGrid Console `7dfbcb35`'s `evaluateRTPCCurve`.
+///
+/// Returns `None` for non-finite inputs/parameters, piecewise curves with fewer than 2 points or
+/// duplicate `x` values (preventing `0/0 = NaN`), or degenerate presets with `minX >= maxX`.
+/// Inverted presets (`minY > maxY`) are supported.
+pub fn evaluate_rtpc_curve(curve: &RtpcCurve, x: f64) -> Option<f64> {
+    if !x.is_finite() {
+        return None;
+    }
+
+    match curve {
+        RtpcCurve::Points(points) => {
+            if points.len() < 2
+                || points
+                    .iter()
+                    .any(|pt| !pt.x.is_finite() || !pt.y.is_finite())
+            {
+                return None;
+            }
+            let mut sorted = points.clone();
+            sorted.sort_by(|a, b| a.x.total_cmp(&b.x));
+            if sorted.array_windows::<2>().any(|[a, b]| a.x >= b.x) {
+                return None;
+            }
+            let first = sorted[0];
+            if x <= first.x {
+                return Some(first.y);
+            }
+            let last = sorted[sorted.len() - 1];
+            if x >= last.x {
+                return Some(last.y);
+            }
+            for &[p1, p2] in sorted.array_windows::<2>() {
+                if x >= p1.x && x <= p2.x {
+                    let t = (x - p1.x) / (p2.x - p1.x);
+                    return Some(p1.y + t * (p2.y - p1.y));
+                }
+            }
+            Some(last.y)
+        }
+        RtpcCurve::Preset {
+            curve_type,
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+        } => {
+            if !min_x.is_finite()
+                || !max_x.is_finite()
+                || !min_y.is_finite()
+                || !max_y.is_finite()
+                || *min_x >= *max_x
+            {
+                return None;
+            }
+            if x <= *min_x {
+                return Some(*min_y);
+            }
+            if x >= *max_x {
+                return Some(*max_y);
+            }
+            let t = (x - min_x) / (max_x - min_x);
+            let eased = match curve_type {
+                RtpcCurvePresetType::Linear => t,
+                RtpcCurvePresetType::Logarithmic => (1.0 + 9.0 * t).log10(),
+                RtpcCurvePresetType::Exponential => t * t,
+                RtpcCurvePresetType::SCurve => t * t * (3.0 - 2.0 * t),
+            };
+            Some(min_y + eased * (max_y - min_y))
+        }
+    }
+}
+
+/// Bus definition (`IBus`: explicit numeric `gain`, optional `filter`, optional acyclic `sends`, optional `sidechain`, optional inline `rtpc`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BusConfig {
     /// Explicit numeric gain. Stored as `Option<f64>` so preflight catches missing gains structurally.
@@ -334,16 +586,19 @@ pub struct BusConfig {
     pub sends: BTreeMap<String, f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidechain: Option<BusSidechainConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rtpc: RtpcBindings,
 }
 
 impl BusConfig {
-    /// Creates a bus with explicit gain, no sends, no filter, and no sidechain.
+    /// Creates a bus with explicit gain, no sends, no filter, no sidechain, and no inline RTPC bindings.
     pub fn new(gain: f64) -> Self {
         Self {
             gain: Some(gain),
             filter: None,
             sends: BTreeMap::new(),
             sidechain: None,
+            rtpc: BTreeMap::new(),
         }
     }
 }
@@ -712,6 +967,8 @@ pub struct SoundConfig {
     pub switch: Option<SwitchConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scatterer: Option<ScattererConfig>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rtpc: RtpcBindings,
 }
 
 impl SoundConfig {
@@ -735,6 +992,7 @@ impl SoundConfig {
             layered: None,
             switch: None,
             scatterer: None,
+            rtpc: BTreeMap::new(),
         }
     }
 
@@ -758,6 +1016,7 @@ impl SoundConfig {
             layered: None,
             switch: None,
             scatterer: None,
+            rtpc: BTreeMap::new(),
         }
     }
 
@@ -781,6 +1040,7 @@ impl SoundConfig {
             layered: Some(layered),
             switch: None,
             scatterer: None,
+            rtpc: BTreeMap::new(),
         }
     }
 
@@ -804,6 +1064,7 @@ impl SoundConfig {
             layered: None,
             switch: Some(switch),
             scatterer: None,
+            rtpc: BTreeMap::new(),
         }
     }
 
@@ -827,6 +1088,7 @@ impl SoundConfig {
             layered: None,
             switch: None,
             scatterer: Some(scatterer),
+            rtpc: BTreeMap::new(),
         }
     }
 
@@ -942,10 +1204,11 @@ impl<'de> Deserialize<'de> for SnapshotSendOverride {
     }
 }
 
-/// Bus override inside a mixer snapshot (`gain`, optional tri-state `filter`, and `sends` overrides).
+/// Bus override inside a mixer snapshot (`gain`, optional tri-state `filter`, `sends` overrides, and inline `rtpc`).
 ///
 /// Per Section 10.2 of `docs/SCENEGRID-COMPATIBILITY.md`, Draft-07 `schema.json` requires numeric
-/// `gain` on every `MixerSnapshot.buses.*` entry even when overriding only `filter` or `sends`.
+/// `gain` on every `MixerSnapshot.buses.*` entry even when overriding only `filter`, `sends`, or `rtpc`.
+/// Per Section 12.2, snapshot `rtpc` never emits `null`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SnapshotBusConfig {
     #[serde(default)]
@@ -954,15 +1217,18 @@ pub struct SnapshotBusConfig {
     pub filter: SnapshotFilterOverride,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sends: BTreeMap<String, SnapshotSendOverride>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rtpc: RtpcBindings,
 }
 
 impl SnapshotBusConfig {
-    /// Creates a snapshot bus override with explicit gain, inherited filter, and no send overrides.
+    /// Creates a snapshot bus override with explicit gain, inherited filter, no send overrides, and no inline RTPC bindings.
     pub fn new(gain: f64) -> Self {
         Self {
             gain: Some(gain),
             filter: SnapshotFilterOverride::Inherit,
             sends: BTreeMap::new(),
+            rtpc: BTreeMap::new(),
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Boundary crate and stdio JSON-RPC 2.0 server for Model Context Protocol (MCP) integration.
 //!
-//! Provides full M1–M3, M5.1, M6, and M7.1a `StudioCore` parity via [`McpAdapter`], a strict [`WorkspaceBoundary`],
+//! Provides full M1–M3, M5.1, M6, and M7 `StudioCore` parity via [`McpAdapter`], a strict [`WorkspaceBoundary`],
 //! a deterministic typed tool catalog ([`list_tools`]), [`McpToolDispatcher`] for JSON tool
 //! invocation, and [`McpStdioServer`] for newline-delimited stdio JSON-RPC 2.0 MCP transport
 //! (`studio-mcp` binary). This crate depends only on `studio-core`, `serde`, and `serde_json`
@@ -21,8 +21,8 @@ use studio_core::scenegrid::export::{
     ExportBundle, ValidatedWavAsset, WavAssetPlan, WavPackageExportPlan, WavPackageExportResult,
 };
 use studio_core::scenegrid::model::{
-    BankConfig, BusConfig, EventConfig, ExportPackagingMode, ExportSettings, RtpcParamConfig,
-    SnapshotConfig, SoundConfig, StudioProject, WavAssetSpec,
+    BankConfig, BusConfig, EventConfig, ExportPackagingMode, ExportSettings, RtpcBinding,
+    RtpcParamConfig, RtpcTargetProperty, SnapshotConfig, SoundConfig, StudioProject, WavAssetSpec,
 };
 use studio_core::scenegrid::validation::ValidationReport;
 
@@ -407,6 +407,68 @@ impl<'a> McpAdapter<'a> {
         new_id: &str,
     ) -> Result<RenameEntityOutcome, OperationError> {
         self.core.rename_rtpc(old_id, new_id)
+    }
+
+    /// Inserts or replaces an inline RTPC binding on a base bus via `StudioCore`.
+    pub fn upsert_bus_rtpc_binding(
+        &mut self,
+        bus_id: &str,
+        target: RtpcTargetProperty,
+        binding: RtpcBinding,
+    ) -> Result<(), OperationError> {
+        self.core.upsert_bus_rtpc_binding(bus_id, target, binding)
+    }
+
+    /// Removes an inline RTPC binding from a base bus via `StudioCore`.
+    pub fn remove_bus_rtpc_binding(
+        &mut self,
+        bus_id: &str,
+        target: RtpcTargetProperty,
+    ) -> Result<RtpcBinding, OperationError> {
+        self.core.remove_bus_rtpc_binding(bus_id, target)
+    }
+
+    /// Inserts or replaces an inline RTPC binding on an existing snapshot bus override via `StudioCore`.
+    pub fn upsert_snapshot_bus_rtpc_binding(
+        &mut self,
+        snapshot_id: &str,
+        bus_id: &str,
+        target: RtpcTargetProperty,
+        binding: RtpcBinding,
+    ) -> Result<(), OperationError> {
+        self.core
+            .upsert_snapshot_bus_rtpc_binding(snapshot_id, bus_id, target, binding)
+    }
+
+    /// Removes an inline RTPC binding from an existing snapshot bus override via `StudioCore`.
+    pub fn remove_snapshot_bus_rtpc_binding(
+        &mut self,
+        snapshot_id: &str,
+        bus_id: &str,
+        target: RtpcTargetProperty,
+    ) -> Result<RtpcBinding, OperationError> {
+        self.core
+            .remove_snapshot_bus_rtpc_binding(snapshot_id, bus_id, target)
+    }
+
+    /// Inserts or replaces an inline RTPC binding on an eligible sound via `StudioCore`.
+    pub fn upsert_sound_rtpc_binding(
+        &mut self,
+        sound_id: &str,
+        target: RtpcTargetProperty,
+        binding: RtpcBinding,
+    ) -> Result<(), OperationError> {
+        self.core
+            .upsert_sound_rtpc_binding(sound_id, target, binding)
+    }
+
+    /// Removes an inline RTPC binding from a sound via `StudioCore`.
+    pub fn remove_sound_rtpc_binding(
+        &mut self,
+        sound_id: &str,
+        target: RtpcTargetProperty,
+    ) -> Result<RtpcBinding, OperationError> {
+        self.core.remove_sound_rtpc_binding(sound_id, target)
     }
 
     /// Sets the export packaging mode via `StudioCore`.
