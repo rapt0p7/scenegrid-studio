@@ -1,6 +1,6 @@
 //! Boundary crate and stdio JSON-RPC 2.0 server for Model Context Protocol (MCP) integration.
 //!
-//! Provides full M1–M3 `StudioCore` parity via [`McpAdapter`], a strict [`WorkspaceBoundary`],
+//! Provides full M1–M3, M5.1, M6, and M7.1a `StudioCore` parity via [`McpAdapter`], a strict [`WorkspaceBoundary`],
 //! a deterministic typed tool catalog ([`list_tools`]), [`McpToolDispatcher`] for JSON tool
 //! invocation, and [`McpStdioServer`] for newline-delimited stdio JSON-RPC 2.0 MCP transport
 //! (`studio-mcp` binary). This crate depends only on `studio-core`, `serde`, and `serde_json`
@@ -14,15 +14,15 @@ use studio_core::operations::{
     EventAction, EventActionInput, ExportConfigUpdate, ExportOutcomeView, ExportPlanPreview,
     HistoryActionOutcome, HistoryStateView, LayeredSoundUpsertInput, LeafSoundUpsertInput,
     OperationError, ProjectMetadataUpdate, ProjectSnapshotView, RenameEntityOutcome,
-    ScattererSoundUpsertInput, SnapshotBusGainInput, SnapshotBusOverrideInput,
-    SwitchSoundUpsertInput, WavAssetUpsertInput,
+    RtpcParamUpsertInput, ScattererSoundUpsertInput, SnapshotBusGainInput,
+    SnapshotBusOverrideInput, SwitchSoundUpsertInput, WavAssetUpsertInput,
 };
 use studio_core::scenegrid::export::{
     ExportBundle, ValidatedWavAsset, WavAssetPlan, WavPackageExportPlan, WavPackageExportResult,
 };
 use studio_core::scenegrid::model::{
-    BankConfig, BusConfig, EventConfig, ExportPackagingMode, ExportSettings, SnapshotConfig,
-    SoundConfig, StudioProject, WavAssetSpec,
+    BankConfig, BusConfig, EventConfig, ExportPackagingMode, ExportSettings, RtpcParamConfig,
+    SnapshotConfig, SoundConfig, StudioProject, WavAssetSpec,
 };
 use studio_core::scenegrid::validation::ValidationReport;
 
@@ -385,6 +385,28 @@ impl<'a> McpAdapter<'a> {
         new_id: &str,
     ) -> Result<RenameEntityOutcome, OperationError> {
         self.core.rename_event(old_id, new_id)
+    }
+
+    /// Creates or updates a global RTPC parameter declaration via `StudioCore`.
+    pub fn upsert_rtpc_param_from_input(
+        &mut self,
+        input: RtpcParamUpsertInput,
+    ) -> Result<(), OperationError> {
+        self.core.upsert_rtpc_param_from_input(input)
+    }
+
+    /// Removes an existing global RTPC parameter declaration via `StudioCore`.
+    pub fn remove_rtpc_param(&mut self, id: &str) -> Result<RtpcParamConfig, OperationError> {
+        self.core.remove_rtpc_param(id)
+    }
+
+    /// Atomically renames a global RTPC parameter and updates all cross-references via `StudioCore`.
+    pub fn rename_rtpc(
+        &mut self,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<RenameEntityOutcome, OperationError> {
+        self.core.rename_rtpc(old_id, new_id)
     }
 
     /// Sets the export packaging mode via `StudioCore`.

@@ -151,18 +151,18 @@ fn studio_json_round_trip_preserves_m1_m2_compat_and_all_m3_actions() {
     let mut core = base_event_project();
     populate_all_m3_events(&mut core);
 
-    // Also ensure deferred M5/M6 actions round-trip losslessly in .studio.json.
+    // Also ensure deferred M8 music actions round-trip losslessly in .studio.json.
     let deferred_json = r#"{
-        "type": "set_rtpc",
-        "param": "intensity",
-        "value": 0.75,
+        "type": "start_loop",
+        "target": "bgm_main",
+        "startRegion": "intro",
         "delay": 15,
-        "tags": ["rtpc"]
+        "tags": ["music"]
     }"#;
     let deferred_action: EventAction = serde_json::from_str(deferred_json).unwrap();
     assert!(deferred_action.kind.is_deferred());
     assert_eq!(deferred_action.delay, Some(15.0));
-    assert_eq!(deferred_action.tags, vec!["rtpc".to_string()]);
+    assert_eq!(deferred_action.tags, vec!["music".to_string()]);
     core.add_event(
         "deferred_roundtrip",
         EventConfig {
@@ -300,7 +300,7 @@ fn service_operations_manage_ordered_m1_and_m3_actions_and_reject_invalid_inputs
         },
         EventActionInput {
             event_id: "combat".to_string(),
-            action_type: "set_rtpc".to_string(),
+            action_type: "start_loop".to_string(),
             ..EventActionInput::default()
         },
     ] {
@@ -513,9 +513,8 @@ fn preflight_validates_action_metadata_references_cycles_deferred_and_quirks() {
     );
     assert!(quirk.export_project().is_ok());
 
-    // 5. All 5 deferred M5/M6 action types fail preflight with DeferredFeatureUnsupported.
+    // 5. All 4 deferred M8 music action types fail preflight with DeferredFeatureUnsupported.
     for action_type in [
-        "set_rtpc",
         "start_loop",
         "stop_loop",
         "music_transition",

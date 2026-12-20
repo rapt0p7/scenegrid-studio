@@ -284,7 +284,7 @@ fn stdio_e2e_full_m1_to_m3_authoring_undo_redo_and_byte_parity_with_studio_core(
     let tools_list = session.send_request(json!(3), "tools/list", None);
     assert!(tools_list.get("error").is_none());
     let tools = tools_list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 44);
+    assert_eq!(tools.len(), 47);
     for tool in tools {
         let obj = tool.as_object().unwrap();
         assert!(
@@ -1560,4 +1560,148 @@ fn stdio_e2e_switch_scatterer_safe_rename_undo_redo_and_export_parity() {
         collect_relative_files(&ws.path.join("out-stdio")),
         collect_relative_files(&direct_out)
     );
+}
+
+#[test]
+fn stdio_e2e_m7_1a_rtpc_manifest_set_rtpc_condition_and_game_param_ids() {
+    let ws = TempDirGuard::new("m7-1a-stdio");
+    write_pcm_wav(&ws.path.join("audio/wood.wav"), 4800, 1, 48_000);
+    write_pcm_wav(&ws.path.join("audio/stone.wav"), 4800, 1, 48_000);
+
+    let mut session = McpChildSession::spawn(&ws.path);
+    let init = session.send_request(
+        json!(1),
+        "initialize",
+        Some(json!({
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "stdio-m7-1a-e2e", "version": "1.0.0" }
+        })),
+    );
+    assert!(init.get("error").is_none());
+    session.send_notification("notifications/initialized", None);
+
+    session.call_tool_ok(
+        10,
+        "create_project",
+        json!({ "project_name": "stdio-m7-1a" }),
+    );
+    session.call_tool_ok(11, "upsert_bus", json!({ "id": "sfx", "gain": 1.0 }));
+    session.call_tool_ok(
+        12,
+        "upsert_leaf_sound",
+        json!({
+            "id": "wood_step",
+            "bus_id": "sfx",
+            "source_path": "audio/wood.wav",
+            "bank_id": "foley"
+        }),
+    );
+    session.call_tool_ok(
+        13,
+        "upsert_leaf_sound",
+        json!({
+            "id": "stone_step",
+            "bus_id": "sfx",
+            "source_path": "audio/stone.wav",
+            "bank_id": "foley"
+        }),
+    );
+    session.call_tool_ok(
+        14,
+        "upsert_rtpc_param",
+        json!({
+            "id": "surface",
+            "default_value": 0.0,
+            "attack": 5.0,
+            "release": 15.0
+        }),
+    );
+    session.call_tool_ok(
+        15,
+        "upsert_rtpc_param",
+        json!({
+            "id": "intensity",
+            "default_value": 0.5,
+            "attack": 20.0,
+            "release": 50.0
+        }),
+    );
+    session.call_tool_ok(
+        16,
+        "upsert_switch_sound",
+        json!({
+            "id": "footstep_sw",
+            "switch_group": "surface",
+            "switches": { "0": "wood_step", "1": "stone_step" }
+        }),
+    );
+    session.call_tool_ok(
+        17,
+        "append_event_action",
+        json!({
+            "event_id": "step_evt",
+            "action_type": "set_rtpc",
+            "param": "intensity",
+            "value": 0.8
+        }),
+    );
+    session.call_tool_ok(
+        18,
+        "append_event_action",
+        json!({
+            "event_id": "step_evt",
+            "action_type": "play",
+            "target": "footstep_sw",
+            "condition": {
+                "param": "intensity",
+                "operator": ">",
+                "value": 0.25,
+                "hysteresis": 0.05
+            }
+        }),
+    );
+    let rename = session.call_tool_ok(
+        19,
+        "rename_rtpc",
+        json!({ "old_id": "intensity", "new_id": "tension" }),
+    );
+    assert_eq!(rename["updated_references"], 2);
+    session.call_tool_ok(20, "undo", json!({}));
+    session.call_tool_ok(21, "redo", json!({}));
+
+    let snap = session.call_tool_ok(22, "get_project_snapshot", json!({}));
+    assert_eq!(snap["rtpc_params"].as_array().unwrap().len(), 2);
+
+    let preflight = session.call_tool_ok(23, "preflight_diagnostics", json!({}));
+    assert_eq!(preflight["is_valid"], true);
+    assert_eq!(preflight["error_count"], 0);
+    assert_eq!(preflight["warning_count"], 0);
+
+    session.call_tool_ok(
+        24,
+        "update_export_config",
+        json!({
+            "packaging_mode": "es_type_script_barrel",
+            "asset_base_url": "assets",
+            "emit_registry_augmentation": true
+        }),
+    );
+    session.call_tool_ok(25, "export_wav_package", json!({ "output_dir": "out-ts" }));
+    session.call_tool_ok(
+        26,
+        "save_project_file",
+        json!({ "path": "stdio-m7-1a.studio.json" }),
+    );
+
+    let (status, stderr) = session.finish();
+    assert_eq!(status.code(), Some(0), "stderr: {stderr}");
+    assert!(stderr.is_empty(), "expected clean stderr, got: {stderr}");
+
+    let out_ts = ws.path.join("out-ts");
+    let rtpc_ts = fs::read_to_string(out_ts.join("RTPCManifest.ts")).unwrap();
+    assert!(rtpc_ts.contains("\"surface\""));
+    assert!(rtpc_ts.contains("\"tension\""));
+    let index_ts = fs::read_to_string(out_ts.join("index.ts")).unwrap();
+    assert!(index_ts.contains("GameParamIds: keyof typeof RTPCManifest;"));
 }

@@ -1,13 +1,11 @@
 //! Integration tests for atomic Safe Rename / Reference Refactoring (`M5.1`) in `studio-core`.
 
 use std::assert_matches;
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::json;
 use studio_core::StudioCore;
 use studio_core::operations::{
     BiquadFilterType, BusFilterConfig, BusSidechainConfig, DuckingTarget, EventAction,
@@ -528,14 +526,9 @@ fn rename_sound_refactors_tail_banks_events_preserves_fields_and_exports_wav_pac
             BankConfig::new(vec!["s1".to_string(), "s2".to_string()]),
         )
         .unwrap();
-    let mut deferred_extra = BTreeMap::new();
-    deferred_extra.insert("param".to_string(), json!("intensity"));
-    deferred_extra.insert("value".to_string(), json!(0.75));
     let mut ev = EventConfig::default();
     ev.actions.push(EventAction::play("s1"));
-    ev.actions.push(EventAction::new(EventActionKind::SetRtpc {
-        extra: deferred_extra.clone(),
-    }));
+    ev.actions.push(EventAction::set_rtpc("intensity", 0.75));
     edge_core.add_event("ev", ev).unwrap();
 
     let edge_outcome = edge_core.rename_sound("s1", "s2").unwrap();
@@ -553,7 +546,8 @@ fn rename_sound_refactors_tail_banks_events_preserves_fields_and_exports_wav_pac
     assert_eq!(
         edge_proj.events["ev"].actions[1].kind,
         EventActionKind::SetRtpc {
-            extra: deferred_extra
+            param: "intensity".to_string(),
+            value: 0.75,
         }
     );
 }

@@ -17,9 +17,9 @@ use operations::{
     ExportConfigUpdate, ExportOutcomeView, ExportPlanPreview, HistoryActionOutcome,
     HistoryStateView, LayeredSoundUpsertInput, LeafSoundUpsertInput, OperationError,
     ProjectMetadataUpdate, ProjectSnapshotView, ProjectSummaryView, RenameEntityOutcome,
-    ScattererSoundUpsertInput, SnapshotBusGainInput, SnapshotBusOverrideInput,
-    SnapshotBusOverrideView, SnapshotView, SoundView, SwitchSoundUpsertInput, WavAssetUpsertInput,
-    diagnostics_to_views,
+    RtpcParamUpsertInput, RtpcParamView, ScattererSoundUpsertInput, SnapshotBusGainInput,
+    SnapshotBusOverrideInput, SnapshotBusOverrideView, SnapshotView, SoundView,
+    SwitchSoundUpsertInput, WavAssetUpsertInput, diagnostics_to_views,
 };
 use scenegrid::export::{
     self, ExportBundle, ValidatedWavAsset, WavAssetPlan, WavPackageExportPlan,
@@ -27,10 +27,11 @@ use scenegrid::export::{
 };
 use scenegrid::model::{
     BankConfig, BusConfig, CliAliasMetadata, ContainerConfig, ContainerSourceItem, DuckingTarget,
-    EventAction, EventActionKind, EventConfig, ExportPackagingMode, ExportSettings, LayerConfig,
-    LayeredConfig, ManifestPriority, ScattererConfig, SnapshotBusConfig, SnapshotConfig,
-    SnapshotSendOverride, SoundConfig, SoundDuckingConfig, SoundKind, StopOptions, StudioProject,
-    SwitchConfig, VariationConfig, VoiceConfig, VoiceVirtualization, WavAssetSpec,
+    EventAction, EventActionCondition, EventActionKind, EventConfig, ExportPackagingMode,
+    ExportSettings, LayerConfig, LayeredConfig, ManifestPriority, RtpcParamConfig, ScattererConfig,
+    SnapshotBusConfig, SnapshotConfig, SnapshotSendOverride, SoundConfig, SoundDuckingConfig,
+    SoundKind, StopOptions, StudioProject, SwitchConfig, VariationConfig, VoiceConfig,
+    VoiceVirtualization, WavAssetSpec,
 };
 use scenegrid::pcm;
 use scenegrid::validation::{self, DiagnosticCode, EntityType, ValidationReport};
@@ -1060,6 +1061,118 @@ impl StudioCore {
 
             Ok(RenameEntityOutcome {
                 entity_type: EntityType::Event,
+                old_id: old_id.to_string(),
+                new_id: new_id.to_string(),
+                changed: true,
+                updated_references: updated_locations.len(),
+                updated_locations,
+            })
+        })
+    }
+
+    /// Creates or updates a global RTPC parameter declaration (`IGlobalRTPCParameterConfig`).
+    pub fn upsert_rtpc_param_from_input(
+        &mut self,
+        input: RtpcParamUpsertInput,
+    ) -> Result<(), OperationError> {
+        let id = input.id.trim().to_string();
+        ensure_non_empty_id(EntityType::RtpcParam, &id)?;
+        if id.chars().any(char::is_control) {
+            return Err(OperationError::InvalidIdentifier {
+                entity_type: EntityType::RtpcParam,
+                id: input.id,
+            });
+        }
+        let cfg = RtpcParamConfig::new(input.default_value, input.attack, input.release);
+        let label = format!("Upsert RTPC param '{id}'");
+        self.mutate_project(label, |project| {
+            project.rtpc_manifest.insert(id, cfg);
+            Ok(())
+        })
+    }
+
+    /// Removes an existing global RTPC parameter declaration from `rtpc_manifest`.
+    pub fn remove_rtpc_param(&mut self, id: &str) -> Result<RtpcParamConfig, OperationError> {
+        let id = id.trim();
+        ensure_non_empty_id(EntityType::RtpcParam, id)?;
+        self.mutate_project(format!("Remove RTPC param '{id}'"), |project| {
+            project
+                .rtpc_manifest
+                .remove(id)
+                .ok_or_else(|| OperationError::EntityNotFound {
+                    entity_type: EntityType::RtpcParam,
+                    id: id.to_string(),
+                })
+        })
+    }
+
+    /// Atomically renames a global RTPC parameter and refactors all M1–M7.1a `GameParamId` references
+    /// (`rtpc_manifest`, `Switch.switch_group`, `set_rtpc.param`, and `action.condition.param`).
+    ///
+    /// Hook point for M7.2: extend this method to also refactor inline `rtpc.<target>.game_param`
+    /// on buses, snapshots, and sounds.
+    pub fn rename_rtpc(
+        &mut self,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<RenameEntityOutcome, OperationError> {
+        let project = self.project_ref()?;
+        let (old_id, new_id) = validate_rename_ids(EntityType::RtpcParam, old_id, new_id)?;
+        if !project.rtpc_manifest.contains_key(old_id) {
+            return Err(OperationError::EntityNotFound {
+                entity_type: EntityType::RtpcParam,
+                id: old_id.to_string(),
+            });
+        }
+        if old_id == new_id {
+            return Ok(noop_rename_outcome(EntityType::RtpcParam, old_id));
+        }
+        if project.rtpc_manifest.contains_key(new_id) {
+            return Err(OperationError::EntityAlreadyExists {
+                entity_type: EntityType::RtpcParam,
+                id: new_id.to_string(),
+            });
+        }
+
+        let label = format!("Rename RTPC param '{old_id}' -> '{new_id}'");
+        self.mutate_project(label, |project| {
+            let cfg = project
+                .rtpc_manifest
+                .remove(old_id)
+                .expect("RTPC param existence verified above");
+            project.rtpc_manifest.insert(new_id.to_string(), cfg);
+
+            let mut updated_locations = Vec::new();
+
+            for (sound_id, sound) in &mut project.sounds {
+                if let Some(switch) = sound.switch.as_mut()
+                    && switch.switch_group == old_id
+                {
+                    switch.switch_group = new_id.to_string();
+                    updated_locations.push(format!("sounds.{sound_id}.switch.switch_group"));
+                }
+            }
+
+            for (event_id, event) in &mut project.events {
+                for (idx, action) in event.actions.iter_mut().enumerate() {
+                    if let EventActionKind::SetRtpc { param, .. } = &mut action.kind
+                        && param == old_id
+                    {
+                        *param = new_id.to_string();
+                        updated_locations.push(format!("events.{event_id}.actions[{idx}].param"));
+                    }
+                    if let Some(condition) = action.condition.as_mut()
+                        && condition.param == old_id
+                    {
+                        condition.param = new_id.to_string();
+                        updated_locations
+                            .push(format!("events.{event_id}.actions[{idx}].condition.param"));
+                    }
+                }
+            }
+
+            Ok(RenameEntityOutcome {
+                entity_type: EntityType::RtpcParam,
                 old_id: old_id.to_string(),
                 new_id: new_id.to_string(),
                 changed: true,
@@ -2100,6 +2213,17 @@ impl StudioCore {
             })
             .collect();
 
+        let rtpc_params = project
+            .rtpc_manifest
+            .iter()
+            .map(|(id, cfg)| RtpcParamView {
+                id: id.clone(),
+                default_value: cfg.default_value,
+                attack: cfg.attack,
+                release: cfg.release,
+            })
+            .collect();
+
         let assets = self.build_asset_preview_rows(project);
 
         Ok(ProjectSnapshotView {
@@ -2109,6 +2233,7 @@ impl StudioCore {
             banks,
             snapshots,
             events,
+            rtpc_params,
             assets,
             diagnostics,
         })
@@ -2494,8 +2619,11 @@ fn event_action_to_view(action: &EventAction) -> EventActionView {
         priority: None,
         target_tags: Vec::new(),
         stop_active_voices: None,
+        param: None,
+        value: None,
         delay: action.delay,
         probability: action.probability,
+        condition: action.condition.clone(),
         tags: action.tags.clone(),
     };
 
@@ -2535,8 +2663,11 @@ fn event_action_to_view(action: &EventAction) -> EventActionView {
             view.target_tags = target_tags.clone();
             view.stop_active_voices = *stop_active_voices;
         }
-        EventActionKind::SetRtpc { extra }
-        | EventActionKind::StartLoop { extra }
+        EventActionKind::SetRtpc { param, value } => {
+            view.param = Some(param.clone());
+            view.value = Some(*value);
+        }
+        EventActionKind::StartLoop { extra }
         | EventActionKind::StopLoop { extra }
         | EventActionKind::MusicTransition { extra }
         | EventActionKind::PlayStinger { extra } => {
@@ -2768,19 +2899,39 @@ fn build_event_action(
                 stop_active_voices: input.stop_active_voices,
             }
         }
-        "set_rtpc" | "start_loop" | "stop_loop" | "music_transition" | "play_stinger" => {
-            let milestone = if action_type == "set_rtpc" {
-                "M5 (RTPC)"
-            } else {
-                "M6 (Music)"
+        "set_rtpc" => {
+            let param = input.param.as_deref().unwrap_or("").trim().to_string();
+            ensure_non_empty_id(EntityType::RtpcParam, &param)?;
+            let Some(value) = input.value else {
+                return Err(single_event_action_validation_error(
+                    DiagnosticCode::InvalidEventActionOption,
+                    event_id,
+                    action_index,
+                    "value",
+                    format!("Event '{event_id}' set_rtpc action requires a finite numeric value."),
+                ));
             };
+            if !value.is_finite() {
+                return Err(single_event_action_validation_error(
+                    DiagnosticCode::InvalidEventActionOption,
+                    event_id,
+                    action_index,
+                    "value",
+                    format!(
+                        "Event '{event_id}' set_rtpc action value must be finite, got {value}."
+                    ),
+                ));
+            }
+            EventActionKind::SetRtpc { param, value }
+        }
+        "start_loop" | "stop_loop" | "music_transition" | "play_stinger" => {
             return Err(single_event_action_validation_error(
                 DiagnosticCode::DeferredFeatureUnsupported,
                 event_id,
                 action_index,
                 "type",
                 format!(
-                    "Event '{event_id}' action type '{action_type}' belongs to deferred {milestone}."
+                    "Event '{event_id}' action type '{action_type}' belongs to deferred M8 (Music)."
                 ),
             ));
         }
@@ -2792,10 +2943,49 @@ fn build_event_action(
         }
     };
 
+    let condition = if let Some(ref raw_cond) = input.condition {
+        let param = raw_cond.param.trim().to_string();
+        ensure_non_empty_id(EntityType::RtpcParam, &param)?;
+        if !raw_cond.value.is_finite() {
+            return Err(single_event_action_validation_error(
+                DiagnosticCode::InvalidEventActionOption,
+                event_id,
+                action_index,
+                "condition.value",
+                format!(
+                    "Event '{event_id}' action condition.value must be finite, got {}.",
+                    raw_cond.value
+                ),
+            ));
+        }
+        if let Some(hysteresis) = raw_cond.hysteresis
+            && (!hysteresis.is_finite() || hysteresis < 0.0)
+        {
+            return Err(single_event_action_validation_error(
+                DiagnosticCode::InvalidEventActionOption,
+                event_id,
+                action_index,
+                "condition.hysteresis",
+                format!(
+                    "Event '{event_id}' action condition.hysteresis must be finite and >= 0.0, got {hysteresis}."
+                ),
+            ));
+        }
+        Some(EventActionCondition::new(
+            param,
+            raw_cond.operator,
+            raw_cond.value,
+            raw_cond.hysteresis,
+        ))
+    } else {
+        None
+    };
+
     Ok(EventAction {
         kind,
         delay: input.delay,
         probability: input.probability,
+        condition,
         tags: normalized_tags,
     })
 }

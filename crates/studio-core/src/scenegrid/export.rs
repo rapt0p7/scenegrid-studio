@@ -11,10 +11,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use super::model::{
-    BiquadFilterType, BusFilterConfig, ContainerMode, ContainerSourceItem, DEFAULT_RAM_QUOTA_MB,
-    DuckingTarget, ExportPackagingMode, LARGE_ASSET_WARNING_MB, ManifestPriority,
-    SnapshotFilterOverride, SnapshotSendOverride, SoundKind, SpatialDistanceModel,
-    SpatialPanningModel, SpatialSetting, StudioProject,
+    BiquadFilterType, BusFilterConfig, ConditionOperator, ContainerMode, ContainerSourceItem,
+    DEFAULT_RAM_QUOTA_MB, DuckingTarget, ExportPackagingMode, LARGE_ASSET_WARNING_MB,
+    ManifestPriority, SnapshotFilterOverride, SnapshotSendOverride, SoundKind,
+    SpatialDistanceModel, SpatialPanningModel, SpatialSetting, StudioProject,
 };
 use super::pcm;
 use super::validation::{
@@ -360,6 +360,26 @@ enum SoundMapEntryDto {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct RtpcParamDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attack: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_value: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+struct EventActionConditionDto {
+    param: String,
+    operator: ConditionOperator,
+    value: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hysteresis: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct StopOptionsDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     allow_tail: Option<bool>,
@@ -415,6 +435,10 @@ enum EventActionKindDto {
         #[serde(rename = "stopActiveVoices", skip_serializing_if = "Option::is_none")]
         stop_active_voices: Option<bool>,
     },
+    SetRtpc {
+        param: String,
+        value: f64,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -425,6 +449,8 @@ struct EventActionDto {
     delay: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     probability: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    condition: Option<EventActionConditionDto>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     tags: Vec<String>,
 }
@@ -452,6 +478,8 @@ struct SceneGridCombinedConfig {
     sound_map: BTreeMap<String, SoundMapEntryDto>,
     events: BTreeMap<String, EventDto>,
     banks: BTreeMap<String, BankDto>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    rtpc_manifest: BTreeMap<String, RtpcParamDto>,
     precalculated_sizes: BTreeMap<String, f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ram_quota_mb: Option<f64>,
@@ -1597,6 +1625,12 @@ fn insert_split_json_files(
     );
     files.insert("events.json".to_string(), to_pretty_json(&combined.events));
     files.insert("banks.json".to_string(), to_pretty_json(&combined.banks));
+    if !combined.rtpc_manifest.is_empty() {
+        files.insert(
+            "rtpc-manifest.json".to_string(),
+            to_pretty_json(&combined.rtpc_manifest),
+        );
+    }
     files.insert(
         "sound-manifest.json".to_string(),
         to_pretty_json(&combined.manifest),
@@ -1612,6 +1646,7 @@ fn insert_ts_barrel_files(
     emit_registry_augmentation: bool,
     files: &mut BTreeMap<String, String>,
 ) {
+    let has_rtpc_manifest = !combined.rtpc_manifest.is_empty();
     files.insert(
         "Buses.ts".to_string(),
         to_ts_default_export(&combined.buses),
@@ -1632,6 +1667,12 @@ fn insert_ts_barrel_files(
         "BankManifest.ts".to_string(),
         to_ts_default_export(&combined.banks),
     );
+    if has_rtpc_manifest {
+        files.insert(
+            "RTPCManifest.ts".to_string(),
+            to_ts_default_export(&combined.rtpc_manifest),
+        );
+    }
     files.insert(
         "sound-manifest.json".to_string(),
         to_pretty_json(&combined.manifest),
@@ -1642,7 +1683,7 @@ fn insert_ts_barrel_files(
     );
     files.insert(
         "index.ts".to_string(),
-        ts_barrel_index(emit_registry_augmentation),
+        ts_barrel_index(emit_registry_augmentation, has_rtpc_manifest),
     );
 }
 
@@ -1941,16 +1982,31 @@ fn normalize_project_config(
                             target_tags: target_tags.clone(),
                             stop_active_voices: *stop_active_voices,
                         },
-                        super::model::EventActionKind::SetRtpc { .. }
-                        | super::model::EventActionKind::StartLoop { .. }
+                        super::model::EventActionKind::SetRtpc { param, value } => {
+                            EventActionKindDto::SetRtpc {
+                                param: param.clone(),
+                                value: *value,
+                            }
+                        }
+                        super::model::EventActionKind::StartLoop { .. }
                         | super::model::EventActionKind::StopLoop { .. }
                         | super::model::EventActionKind::MusicTransition { .. }
                         | super::model::EventActionKind::PlayStinger { .. } => return None,
                     };
+                    let condition = action
+                        .condition
+                        .as_ref()
+                        .map(|cond| EventActionConditionDto {
+                            param: cond.param.clone(),
+                            operator: cond.operator,
+                            value: cond.value,
+                            hysteresis: cond.hysteresis,
+                        });
                     Some(EventActionDto {
                         kind,
                         delay: action.delay,
                         probability: action.probability,
+                        condition,
                         tags: action.tags.clone(),
                     })
                 })
@@ -1978,6 +2034,21 @@ fn normalize_project_config(
         })
         .collect();
 
+    let rtpc_manifest = project
+        .rtpc_manifest
+        .iter()
+        .map(|(param_id, cfg)| {
+            (
+                param_id.clone(),
+                RtpcParamDto {
+                    attack: cfg.attack,
+                    release: cfg.release,
+                    default_value: cfg.default_value,
+                },
+            )
+        })
+        .collect();
+
     SceneGridCombinedConfig {
         manifest,
         buses,
@@ -1985,6 +2056,7 @@ fn normalize_project_config(
         sound_map,
         events,
         banks,
+        rtpc_manifest,
         precalculated_sizes,
         ram_quota_mb: project.export_settings.ram_quota_mb,
         global_voice_limit: project.export_settings.global_voice_limit,
@@ -2039,25 +2111,35 @@ fn to_ts_default_export<T: Serialize>(value: &T) -> String {
     format!("export default {json} as const;\n")
 }
 
-fn ts_barrel_index(emit_registry_augmentation: bool) -> String {
+fn ts_barrel_index(emit_registry_augmentation: bool, has_rtpc_manifest: bool) -> String {
     if !emit_registry_augmentation {
-        return [
+        let mut lines = vec![
             "export { default as Buses } from './Buses.js';",
             "export { default as Snapshots } from './Snapshots.js';",
             "export { default as SoundMap } from './SoundMap.js';",
             "export { default as Events } from './Events.js';",
             "export { default as BankManifest } from './BankManifest.js';",
+        ];
+        if has_rtpc_manifest {
+            lines.push("export { default as RTPCManifest } from './RTPCManifest.js';");
+        }
+        lines.push(
             "export { default as AudioSizes } from './audio-sizes.json' with { type: 'json' };",
-            "export { default as SoundManifest } from './sound-manifest.json' with { type: 'json' };",
-            "",
-        ]
-        .join("\n");
+        );
+        lines.push("export { default as SoundManifest } from './sound-manifest.json' with { type: 'json' };");
+        lines.push("");
+        return lines.join("\n");
     }
 
-    [
+    let mut lines = vec![
         "import type {} from '@scene-grid/engine';",
         "import type BankManifest from './BankManifest.js';",
         "import type Events from './Events.js';",
+    ];
+    if has_rtpc_manifest {
+        lines.push("import type RTPCManifest from './RTPCManifest.js';");
+    }
+    lines.extend([
         "import type Snapshots from './Snapshots.js';",
         "import type SoundMap from './SoundMap.js';",
         "",
@@ -2066,6 +2148,11 @@ fn ts_barrel_index(emit_registry_augmentation: bool) -> String {
         "export { default as SoundMap } from './SoundMap.js';",
         "export { default as Events } from './Events.js';",
         "export { default as BankManifest } from './BankManifest.js';",
+    ]);
+    if has_rtpc_manifest {
+        lines.push("export { default as RTPCManifest } from './RTPCManifest.js';");
+    }
+    lines.extend([
         "export { default as AudioSizes } from './audio-sizes.json' with { type: 'json' };",
         "export { default as SoundManifest } from './sound-manifest.json' with { type: 'json' };",
         "",
@@ -2075,9 +2162,10 @@ fn ts_barrel_index(emit_registry_augmentation: bool) -> String {
         "        EventIds: keyof typeof Events;",
         "        BankIds: keyof typeof BankManifest;",
         "        SnapshotIds: keyof typeof Snapshots;",
-        "    }",
-        "}",
-        "",
-    ]
-    .join("\n")
+    ]);
+    if has_rtpc_manifest {
+        lines.push("        GameParamIds: keyof typeof RTPCManifest;");
+    }
+    lines.extend(["    }", "}", ""]);
+    lines.join("\n")
 }

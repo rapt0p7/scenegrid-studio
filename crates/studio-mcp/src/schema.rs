@@ -12,7 +12,7 @@ pub struct McpToolDefinition {
     pub input_schema: Value,
 }
 
-/// Returns the deterministic catalog of all M1–M6.2a MCP tools exposed by `studio-mcp`.
+/// Returns the deterministic catalog of all M1–M7.1a MCP tools exposed by `studio-mcp`.
 pub fn list_tools() -> Vec<McpToolDefinition> {
     vec![
         // Lifecycle & Status (8)
@@ -80,7 +80,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
         ),
         tool(
             "get_project_snapshot",
-            "Returns the full read-only snapshot of the active project (summary, buses, sounds, banks, snapshots, events, assets, diagnostics).",
+            "Returns the full read-only snapshot of the active project (summary, buses, sounds, banks, snapshots, events, rtpc_params, assets, diagnostics).",
             empty_object_schema(),
         ),
         tool(
@@ -645,10 +645,10 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
                 &["id"],
             ),
         ),
-        // Events (M1 + M2 + M3.5a + M5.1) (6)
+        // Events (M1 + M2 + M3.5a + M5.1 + M7.1a) (6)
         tool(
             "append_event_action",
-            "Appends an ordered M1+M3 event action to an existing or newly created event and returns its zero-based index.",
+            "Appends an ordered M1/M3/M7.1a event action (including set_rtpc and optional action-level condition) to an existing or newly created event and returns its zero-based index.",
             event_action_schema(false),
         ),
         tool(
@@ -701,6 +701,44 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
             "Removes an existing event by EventId from the active project.",
             object_schema(
                 [("id", string_schema("Existing EventId to remove."))],
+                &["id"],
+            ),
+        ),
+        // RTPC Parameters (M7.1a) (3)
+        tool(
+            "upsert_rtpc_param",
+            "Creates or updates a global RTPC parameter declaration in rtpc_manifest (optional default_value, attack ms, and release ms; no min/max).",
+            object_schema(
+                [
+                    ("id", string_schema("Canonical GameParamId.")),
+                    (
+                        "default_value",
+                        nullable_number_schema("Optional initial parameter value."),
+                    ),
+                    (
+                        "attack",
+                        nullable_number_schema("Optional rising slew time in milliseconds (>= 0)."),
+                    ),
+                    (
+                        "release",
+                        nullable_number_schema(
+                            "Optional falling slew time in milliseconds (>= 0).",
+                        ),
+                    ),
+                ],
+                &["id"],
+            ),
+        ),
+        tool(
+            "rename_rtpc",
+            "Atomically renames an existing global RTPC parameter and refactors rtpc_manifest, Switch.switchGroup, set_rtpc.param, and action.condition.param references.",
+            rename_entity_schema("RTPC parameter", "GameParamId"),
+        ),
+        tool(
+            "remove_rtpc_param",
+            "Removes an existing global RTPC parameter declaration by GameParamId from rtpc_manifest.",
+            object_schema(
+                [("id", string_schema("Existing GameParamId to remove."))],
                 &["id"],
             ),
         ),
@@ -1053,9 +1091,10 @@ fn event_action_schema(include_action_index: bool) -> Value {
                 "trigger_event",
                 "load_bank",
                 "unload_bank",
-                "cancel_pending"
+                "cancel_pending",
+                "set_rtpc"
             ],
-            "description": "M1/M3 SceneGrid event action type."
+            "description": "M1/M3/M7.1a SceneGrid event action type."
         }),
     );
     props.insert(
@@ -1102,6 +1141,38 @@ fn event_action_schema(include_action_index: bool) -> Value {
         json!({
             "type": ["boolean", "null"],
             "description": "Optional active-voice stop flag for 'cancel_pending'."
+        }),
+    );
+    props.insert(
+        "param".to_string(),
+        nullable_string_schema("Target GameParamId for 'set_rtpc' actions."),
+    );
+    props.insert(
+        "value".to_string(),
+        nullable_number_schema("Finite numeric target value for 'set_rtpc' actions."),
+    );
+    props.insert(
+        "condition".to_string(),
+        json!({
+            "oneOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "param": { "type": "string", "description": "GameParamId to evaluate." },
+                        "operator": {
+                            "type": "string",
+                            "enum": ["==", "!=", ">", ">=", "<", "<="],
+                            "description": "Comparison operator."
+                        },
+                        "value": { "type": "number", "description": "Finite comparison threshold." },
+                        "hysteresis": { "type": ["number", "null"], "description": "Optional non-negative hysteresis dead-band (>= 0)." }
+                    },
+                    "required": ["param", "operator", "value"],
+                    "additionalProperties": false
+                },
+                { "type": "null" }
+            ],
+            "description": "Optional action-level RTPC condition predicate."
         }),
     );
     props.insert(

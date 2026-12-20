@@ -10,12 +10,12 @@ use serde_json::{Map, Value, json};
 use studio_core::StudioCore;
 use studio_core::operations::{
     ApplicationStatus, BankUpsertInput, BusFilterConfig, BusSidechainConfig, BusUpsertInput,
-    ContainerMode, ContainerSoundUpsertInput, ContainerSourceItem, EventActionInput,
-    ExportConfigUpdate, HistoryStateView, LayerConfig, LayeredSoundUpsertInput,
+    ContainerMode, ContainerSoundUpsertInput, ContainerSourceItem, EventActionCondition,
+    EventActionInput, ExportConfigUpdate, HistoryStateView, LayerConfig, LayeredSoundUpsertInput,
     LeafSoundUpsertInput, OperationError, PackagingModeOption, ProjectMetadataUpdate,
-    RenameEntityOutcome, ScattererSoundUpsertInput, SnapshotBusGainInput, SnapshotBusOverrideInput,
-    SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig, SpatialSetting,
-    SwitchSoundUpsertInput, WavAssetUpsertInput,
+    RenameEntityOutcome, RtpcParamUpsertInput, ScattererSoundUpsertInput, SnapshotBusGainInput,
+    SnapshotBusOverrideInput, SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig,
+    SpatialSetting, SwitchSoundUpsertInput, WavAssetUpsertInput,
 };
 use studio_core::scenegrid::CompatibilityStatus;
 
@@ -557,6 +557,38 @@ impl McpToolDispatcher {
                 }))
             }
 
+            // RTPC Parameters (M7.1a)
+            "upsert_rtpc_param" => {
+                let args: UpsertRtpcParamArgs = parse_args(name, arguments)?;
+                let id = args.id.trim().to_string();
+                self.core
+                    .upsert_rtpc_param_from_input(RtpcParamUpsertInput {
+                        id: args.id,
+                        default_value: args.default_value,
+                        attack: args.attack,
+                        release: args.release,
+                    })?;
+                Ok(json!({
+                    "id": id,
+                    "history": self.core.history_state(),
+                }))
+            }
+            "rename_rtpc" => {
+                let args: RenameEntityArgs = parse_args(name, arguments)?;
+                let outcome = self.core.rename_rtpc(&args.old_id, &args.new_id)?;
+                Ok(rename_outcome_json(outcome, self.core.history_state()))
+            }
+            "remove_rtpc_param" => {
+                let args: IdArg = parse_args(name, arguments)?;
+                let id = args.id.trim().to_string();
+                let removed = self.core.remove_rtpc_param(&args.id)?;
+                Ok(json!({
+                    "id": id,
+                    "removed": removed,
+                    "history": self.core.history_state(),
+                }))
+            }
+
             // Validation & Export (M1 + M2 + M3.6)
             "preflight_diagnostics" => {
                 let _: EmptyArgs = parse_args(name, arguments)?;
@@ -1010,6 +1042,18 @@ struct RemoveSnapshotBusGainArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct UpsertRtpcParamArgs {
+    id: String,
+    #[serde(default)]
+    default_value: Option<f64>,
+    #[serde(default)]
+    attack: Option<f64>,
+    #[serde(default)]
+    release: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AppendEventActionArgs {
     event_id: String,
     action_type: String,
@@ -1030,9 +1074,15 @@ struct AppendEventActionArgs {
     #[serde(default)]
     stop_active_voices: Option<bool>,
     #[serde(default)]
+    param: Option<String>,
+    #[serde(default)]
+    value: Option<f64>,
+    #[serde(default)]
     delay: Option<f64>,
     #[serde(default)]
     probability: Option<f64>,
+    #[serde(default)]
+    condition: Option<EventActionCondition>,
     #[serde(default)]
     tags: Vec<String>,
 }
@@ -1050,8 +1100,11 @@ impl AppendEventActionArgs {
             priority: self.priority,
             target_tags: self.target_tags,
             stop_active_voices: self.stop_active_voices,
+            param: self.param,
+            value: self.value,
             delay: self.delay,
             probability: self.probability,
+            condition: self.condition,
             tags: self.tags,
         }
     }
@@ -1080,9 +1133,15 @@ struct UpdateEventActionAtArgs {
     #[serde(default)]
     stop_active_voices: Option<bool>,
     #[serde(default)]
+    param: Option<String>,
+    #[serde(default)]
+    value: Option<f64>,
+    #[serde(default)]
     delay: Option<f64>,
     #[serde(default)]
     probability: Option<f64>,
+    #[serde(default)]
+    condition: Option<EventActionCondition>,
     #[serde(default)]
     tags: Vec<String>,
 }
@@ -1100,8 +1159,11 @@ impl UpdateEventActionAtArgs {
             priority: self.priority,
             target_tags: self.target_tags,
             stop_active_voices: self.stop_active_voices,
+            param: self.param,
+            value: self.value,
             delay: self.delay,
             probability: self.probability,
+            condition: self.condition,
             tags: self.tags,
         }
     }

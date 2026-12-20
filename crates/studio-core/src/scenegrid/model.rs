@@ -20,6 +20,8 @@ pub const DEFAULT_ASSET_BASE_URL: &str = "assets";
 pub const DEFAULT_RAM_QUOTA_MB: f64 = 50.0;
 /// Individual asset MiB threshold above which a streaming recommendation warning is emitted.
 pub const LARGE_ASSET_WARNING_MB: f64 = 15.0;
+/// Maximum global RTPC parameters supported by SceneGrid Console (`RTPCManager::MAX_PARAMS`).
+pub const MAX_RTPC_PARAMS: usize = 1024;
 
 fn default_asset_base_url() -> String {
     DEFAULT_ASSET_BASE_URL.to_string()
@@ -972,6 +974,106 @@ pub struct SnapshotConfig {
     pub buses: BTreeMap<String, SnapshotBusConfig>,
 }
 
+/// Global RTPC parameter declaration (`IGlobalRTPCParameterConfig`).
+///
+/// Mirrors Section 12.1 of `docs/SCENEGRID-COMPATIBILITY.md`: only optional `default_value`,
+/// `attack` (ms), and `release` (ms) exist — no `min`/`max` range fields.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RtpcParamConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attack: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<f64>,
+}
+
+impl RtpcParamConfig {
+    /// Creates an RTPC parameter configuration with optional default value and attack/release slew times (ms).
+    pub const fn new(
+        default_value: Option<f64>,
+        attack: Option<f64>,
+        release: Option<f64>,
+    ) -> Self {
+        Self {
+            default_value,
+            attack,
+            release,
+        }
+    }
+}
+
+/// Comparison operator for action-level RTPC condition predicates (`ConditionOperator`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConditionOperator {
+    #[serde(rename = "==")]
+    Eq,
+    #[serde(rename = "!=")]
+    Ne,
+    #[serde(rename = ">")]
+    Gt,
+    #[serde(rename = ">=")]
+    Gte,
+    #[serde(rename = "<")]
+    Lt,
+    #[serde(rename = "<=")]
+    Lte,
+}
+
+impl ConditionOperator {
+    /// Returns the exact SceneGrid Console wire operator string (`"=="`, `"!="`, `">"`, `">="`, `"<"`, `"<="`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Eq => "==",
+            Self::Ne => "!=",
+            Self::Gt => ">",
+            Self::Gte => ">=",
+            Self::Lt => "<",
+            Self::Lte => "<=",
+        }
+    }
+
+    /// Parses one of the 6 verified SceneGrid Console condition operators.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "==" => Some(Self::Eq),
+            "!=" => Some(Self::Ne),
+            ">" => Some(Self::Gt),
+            ">=" => Some(Self::Gte),
+            "<" => Some(Self::Lt),
+            "<=" => Some(Self::Lte),
+            _ => None,
+        }
+    }
+}
+
+/// Action-level RTPC condition predicate (`IConditionConfig`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EventActionCondition {
+    pub param: String,
+    pub operator: ConditionOperator,
+    pub value: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hysteresis: Option<f64>,
+}
+
+impl EventActionCondition {
+    /// Creates an action-level RTPC condition predicate.
+    pub fn new(
+        param: impl Into<String>,
+        operator: ConditionOperator,
+        value: f64,
+        hysteresis: Option<f64>,
+    ) -> Self {
+        Self {
+            param: param.into(),
+            operator,
+            value,
+            hysteresis,
+        }
+    }
+}
+
 /// Optional stop action parameters (`IStopOptions`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct StopOptions {
@@ -1028,27 +1130,27 @@ pub enum EventActionKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stop_active_voices: Option<bool>,
     },
-    /// Deferred to M5 (RTPC).
+    /// First-class M7.1a RTPC assignment action (`ISetRtpcAction`).
     SetRtpc {
-        #[serde(default, flatten)]
-        extra: BTreeMap<String, serde_json::Value>,
+        param: String,
+        value: f64,
     },
-    /// Deferred to M6 (Music / SmartLoop).
+    /// Deferred to M8 (Music / SmartLoop).
     StartLoop {
         #[serde(default, flatten)]
         extra: BTreeMap<String, serde_json::Value>,
     },
-    /// Deferred to M6 (Music / SmartLoop).
+    /// Deferred to M8 (Music / SmartLoop).
     StopLoop {
         #[serde(default, flatten)]
         extra: BTreeMap<String, serde_json::Value>,
     },
-    /// Deferred to M6 (Music / SmartLoop).
+    /// Deferred to M8 (Music / SmartLoop).
     MusicTransition {
         #[serde(default, flatten)]
         extra: BTreeMap<String, serde_json::Value>,
     },
-    /// Deferred to M6 (Music / SmartLoop).
+    /// Deferred to M8 (Music / SmartLoop).
     PlayStinger {
         #[serde(default, flatten)]
         extra: BTreeMap<String, serde_json::Value>,
@@ -1078,12 +1180,11 @@ impl EventActionKind {
         }
     }
 
-    /// Returns `true` when this action belongs to a still-deferred milestone (M5 RTPC or M6 Music).
+    /// Returns `true` when this action belongs to a still-deferred milestone (M8 Music).
     pub const fn is_deferred(&self) -> bool {
         matches!(
             self,
-            Self::SetRtpc { .. }
-                | Self::StartLoop { .. }
+            Self::StartLoop { .. }
                 | Self::StopLoop { .. }
                 | Self::MusicTransition { .. }
                 | Self::PlayStinger { .. }
@@ -1100,6 +1201,8 @@ pub struct EventAction {
     pub delay: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probability: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<EventActionCondition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
 }
@@ -1111,6 +1214,7 @@ impl EventAction {
             kind,
             delay: None,
             probability: None,
+            condition: None,
             tags: Vec::new(),
         }
     }
@@ -1200,6 +1304,14 @@ impl EventAction {
         })
     }
 
+    /// Creates a `set_rtpc` action setting `param` to `value`.
+    pub fn set_rtpc(param: impl Into<String>, value: f64) -> Self {
+        Self::new(EventActionKind::SetRtpc {
+            param: param.into(),
+            value,
+        })
+    }
+
     /// Sets optional action execution delay in milliseconds (`>= 0`).
     pub const fn with_delay(mut self, delay_ms: f64) -> Self {
         self.delay = Some(delay_ms);
@@ -1209,6 +1321,12 @@ impl EventAction {
     /// Sets optional action trigger probability in `0.0..=1.0`.
     pub const fn with_probability(mut self, probability: f64) -> Self {
         self.probability = Some(probability);
+        self
+    }
+
+    /// Sets optional action-level RTPC condition predicate.
+    pub fn with_condition(mut self, condition: EventActionCondition) -> Self {
+        self.condition = Some(condition);
         self
     }
 
@@ -1299,6 +1417,8 @@ pub struct StudioProject {
     pub events: BTreeMap<String, EventConfig>,
     #[serde(default)]
     pub assets: BTreeMap<String, WavAssetSpec>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rtpc_manifest: BTreeMap<String, RtpcParamConfig>,
 }
 
 impl StudioProject {
@@ -1313,6 +1433,7 @@ impl StudioProject {
             snapshots: BTreeMap::new(),
             events: BTreeMap::new(),
             assets: BTreeMap::new(),
+            rtpc_manifest: BTreeMap::new(),
         }
     }
 }

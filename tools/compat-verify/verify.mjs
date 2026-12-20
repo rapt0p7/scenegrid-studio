@@ -60,6 +60,11 @@ function assembleSplitPayload(splitDir, combinedRef) {
         precalculatedSizes: readJson(path.join(splitDir, 'audio-sizes.json'))
     };
 
+    const rtpcManifestPath = path.join(splitDir, 'rtpc-manifest.json');
+    if (fs.existsSync(rtpcManifestPath)) {
+        payload.rtpcManifest = readJson(rtpcManifestPath);
+    }
+
     if (typeof combinedRef.ramQuotaMb === 'number') {
         payload.ramQuotaMb = combinedRef.ramQuotaMb;
     }

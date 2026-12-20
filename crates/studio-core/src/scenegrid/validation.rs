@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::model::{
     BusFilterConfig, ContainerMode, ContainerSourceItem, DEFAULT_RAM_QUOTA_MB, DuckingTarget,
-    EventActionKind, LARGE_ASSET_WARNING_MB, ManifestPriority, SnapshotConfig,
+    EventActionKind, LARGE_ASSET_WARNING_MB, MAX_RTPC_PARAMS, ManifestPriority, SnapshotConfig,
     SnapshotFilterOverride, SnapshotSendOverride, SoundConfig, SoundDuckingConfig, SoundKind,
     SpatialSetting, StudioProject, VariationConfig,
 };
@@ -43,6 +43,7 @@ pub enum EntityType {
     Event,
     Asset,
     Alias,
+    RtpcParam,
 }
 
 /// Machine-readable diagnostic codes for Milestone 1 preflight checks.
@@ -114,6 +115,9 @@ pub enum DiagnosticCode {
     CyclicEventTrigger,
     CancelPendingStopActiveVoicesQuirk,
     UnsupportedMultiActionEventEdit,
+    InvalidRtpcParamConfig,
+    RtpcParamLimitExceeded,
+    UnknownRtpcParameter,
     InvalidExportSetting,
     LargeAssetWarning,
     RamQuotaBreach,
@@ -225,6 +229,7 @@ pub fn validate_project(project: &StudioProject) -> ValidationReport {
     let mut report = ValidationReport::default();
 
     validate_export_settings(project, &mut report);
+    validate_rtpc_manifest(project, &mut report);
     validate_buses(project, &mut report);
     validate_assets(project, &mut report);
     validate_sounds(project, &mut report);
@@ -288,6 +293,75 @@ fn validate_export_settings(project: &StudioProject, report: &mut ValidationRepo
             "export_settings.global_voice_limit",
             "global_voice_limit must be greater than 0 when specified.",
         );
+    }
+}
+
+fn validate_rtpc_manifest(project: &StudioProject, report: &mut ValidationReport) {
+    if project.rtpc_manifest.len() > MAX_RTPC_PARAMS {
+        report.push_error(
+            DiagnosticCode::RtpcParamLimitExceeded,
+            EntityType::Project,
+            "project",
+            "rtpc_manifest",
+            format!(
+                "RTPC manifest defines {} parameters, exceeding RTPCManager::MAX_PARAMS ({MAX_RTPC_PARAMS}).",
+                project.rtpc_manifest.len()
+            ),
+        );
+    }
+
+    for (param_id, cfg) in &project.rtpc_manifest {
+        if param_id.trim().is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::RtpcParam,
+                param_id,
+                "rtpc_manifest",
+                "RTPC parameter identifier must not be empty or whitespace.",
+            );
+        }
+
+        if let Some(default_value) = cfg.default_value
+            && !default_value.is_finite()
+        {
+            report.push_error(
+                DiagnosticCode::InvalidRtpcParamConfig,
+                EntityType::RtpcParam,
+                param_id,
+                format!("rtpc_manifest.{param_id}.defaultValue"),
+                format!(
+                    "RTPC parameter '{param_id}' defaultValue must be finite, got {default_value}."
+                ),
+            );
+        }
+
+        if let Some(attack) = cfg.attack
+            && (!attack.is_finite() || attack < 0.0)
+        {
+            report.push_error(
+                DiagnosticCode::InvalidRtpcParamConfig,
+                EntityType::RtpcParam,
+                param_id,
+                format!("rtpc_manifest.{param_id}.attack"),
+                format!(
+                    "RTPC parameter '{param_id}' attack must be finite and >= 0.0 ms, got {attack}."
+                ),
+            );
+        }
+
+        if let Some(release) = cfg.release
+            && (!release.is_finite() || release < 0.0)
+        {
+            report.push_error(
+                DiagnosticCode::InvalidRtpcParamConfig,
+                EntityType::RtpcParam,
+                param_id,
+                format!("rtpc_manifest.{param_id}.release"),
+                format!(
+                    "RTPC parameter '{param_id}' release must be finite and >= 0.0 ms, got {release}."
+                ),
+            );
+        }
     }
 }
 
@@ -1418,6 +1492,19 @@ fn validate_switch_sound(
             sound_id,
             format!("sounds.{sound_id}.switch.switch_group"),
             format!("Switch sound '{sound_id}' switch_group must not be empty."),
+        );
+    } else if !project.rtpc_manifest.is_empty()
+        && !project.rtpc_manifest.contains_key(&switch.switch_group)
+    {
+        report.push_error(
+            DiagnosticCode::UnknownRtpcParameter,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.switch.switch_group"),
+            format!(
+                "Switch sound '{sound_id}' uses unknown switchGroup (RTPC param) '{}'; declare it in rtpc_manifest.",
+                switch.switch_group
+            ),
         );
     }
 
@@ -2611,21 +2698,72 @@ fn validate_events(project: &StudioProject, report: &mut ValidationReport) {
 
         for (idx, action) in event.actions.iter().enumerate() {
             if action.kind.is_deferred() {
-                let milestone_label = match action.kind {
-                    EventActionKind::SetRtpc { .. } => "M5 (RTPC)",
-                    _ => "M6 (Music)",
-                };
                 report.push_error(
                     DiagnosticCode::DeferredFeatureUnsupported,
                     EntityType::Event,
                     event_id,
                     format!("events.{event_id}.actions[{idx}].type"),
                     format!(
-                        "Event '{event_id}' action[{idx}] uses deferred {milestone_label} action type '{}'.",
+                        "Event '{event_id}' action[{idx}] uses deferred M8 (Music) action type '{}'.",
                         action.kind.action_type()
                     ),
                 );
                 continue;
+            }
+
+            if let Some(ref condition) = action.condition {
+                let cond_prefix = format!("events.{event_id}.actions[{idx}].condition");
+                if condition.param.trim().is_empty() {
+                    report.push_error(
+                        DiagnosticCode::EmptyIdentifier,
+                        EntityType::Event,
+                        event_id,
+                        format!("{cond_prefix}.param"),
+                        format!(
+                            "Event '{event_id}' action[{idx}] condition.param must not be empty."
+                        ),
+                    );
+                } else if !project.rtpc_manifest.is_empty()
+                    && !project.rtpc_manifest.contains_key(&condition.param)
+                {
+                    report.push_error(
+                        DiagnosticCode::UnknownRtpcParameter,
+                        EntityType::Event,
+                        event_id,
+                        format!("{cond_prefix}.param"),
+                        format!(
+                            "Event '{event_id}' uses unknown RTPC param '{}' in condition at {cond_prefix}.",
+                            condition.param
+                        ),
+                    );
+                }
+
+                if !condition.value.is_finite() {
+                    report.push_error(
+                        DiagnosticCode::InvalidEventActionOption,
+                        EntityType::Event,
+                        event_id,
+                        format!("{cond_prefix}.value"),
+                        format!(
+                            "Event '{event_id}' action[{idx}] condition.value must be finite, got {}.",
+                            condition.value
+                        ),
+                    );
+                }
+
+                if let Some(hysteresis) = condition.hysteresis
+                    && (!hysteresis.is_finite() || hysteresis < 0.0)
+                {
+                    report.push_error(
+                        DiagnosticCode::InvalidEventActionOption,
+                        EntityType::Event,
+                        event_id,
+                        format!("{cond_prefix}.hysteresis"),
+                        format!(
+                            "Event '{event_id}' action[{idx}] condition.hysteresis must be finite and >= 0.0, got {hysteresis}."
+                        ),
+                    );
+                }
             }
 
             if let Some(delay) = action.delay
@@ -2835,8 +2973,44 @@ fn validate_events(project: &StudioProject, report: &mut ValidationReport) {
                         );
                     }
                 }
-                EventActionKind::SetRtpc { .. }
-                | EventActionKind::StartLoop { .. }
+                EventActionKind::SetRtpc { param, value } => {
+                    let param_field = format!("events.{event_id}.actions[{idx}].param");
+                    if param.trim().is_empty() {
+                        report.push_error(
+                            DiagnosticCode::EmptyIdentifier,
+                            EntityType::Event,
+                            event_id,
+                            param_field,
+                            format!(
+                                "Event '{event_id}' action[{idx}] set_rtpc param must not be empty."
+                            ),
+                        );
+                    } else if !project.rtpc_manifest.is_empty()
+                        && !project.rtpc_manifest.contains_key(param)
+                    {
+                        report.push_error(
+                            DiagnosticCode::UnknownRtpcParameter,
+                            EntityType::Event,
+                            event_id,
+                            param_field,
+                            format!(
+                                "Event '{event_id}' uses unknown RTPC param '{param}' at events.{event_id}.actions[{idx}]."
+                            ),
+                        );
+                    }
+                    if !value.is_finite() {
+                        report.push_error(
+                            DiagnosticCode::InvalidEventActionOption,
+                            EntityType::Event,
+                            event_id,
+                            format!("events.{event_id}.actions[{idx}].value"),
+                            format!(
+                                "Event '{event_id}' action[{idx}] set_rtpc value must be finite, got {value}."
+                            ),
+                        );
+                    }
+                }
+                EventActionKind::StartLoop { .. }
                 | EventActionKind::StopLoop { .. }
                 | EventActionKind::MusicTransition { .. }
                 | EventActionKind::PlayStinger { .. } => {}

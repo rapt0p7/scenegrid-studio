@@ -1,6 +1,6 @@
 # SceneGrid Studio MCP Server (`studio-mcp`)
 
-`studio-mcp` is SceneGrid Studio's pure-Rust **Model Context Protocol (MCP)** stdio JSON-RPC 2.0 server. It exposes all Milestone 1–3, Milestone 5.1, Milestone 6.1a (`Container` & `Layered`), and Milestone 6.2a (`Switch` & `Scatterer`) `StudioCore` authoring, safe rename / reference refactoring, undo/redo history, preflight validation, and transactional WAV package export operations to AI agents and automation clients without launching Slint or linking `studio-desktop`.
+`studio-mcp` is SceneGrid Studio's pure-Rust **Model Context Protocol (MCP)** stdio JSON-RPC 2.0 server. It exposes all Milestone 1–3, Milestone 5.1, Milestone 6.1a (`Container` & `Layered`), Milestone 6.2a (`Switch` & `Scatterer`), and Milestone 7.1a (global `rtpcManifest`, `set_rtpc`, action `condition`, and `rename_rtpc`) `StudioCore` authoring, safe rename / reference refactoring, undo/redo history, preflight validation, and transactional WAV package export operations to AI agents and automation clients without launching Slint or linking `studio-desktop`.
 
 ---
 
@@ -70,7 +70,7 @@ On Windows, point `command` to `studio-mcp.exe` (e.g., `C:\\path\\to\\scenegrid-
   1. `initialize` — negotiates `protocolVersion`, returns `capabilities: { "tools": { "listChanged": false } }` and `serverInfo: { "name": "scenegrid-studio-mcp", "version": "<crate-version>" }`, and marks the session initialized.
   2. `notifications/initialized` — client readiness notification (no response frame). `notifications/cancelled` is also accepted silently.
   3. `ping` — health check returning `{}` (accepted both before and after `initialize`).
-  4. `tools/list` — returns all 44 tools with Draft-07 JSON Schemas under camelCase `"inputSchema"` (requires prior `initialize`).
+  4. `tools/list` — returns all 47 tools with Draft-07 JSON Schemas under camelCase `"inputSchema"` (requires prior `initialize`).
   5. `tools/call` — validates tool name and JSON arguments, enforces `WorkspaceBoundary`, delegates to `StudioCore`, and returns MCP `content` + `isError` (requires prior `initialize`).
 
 ### Error Semantics (JSON-RPC vs. `isError: true`)
@@ -92,7 +92,7 @@ On Windows, point `command` to `studio-mcp.exe` (e.g., `C:\\path\\to\\scenegrid-
 
 ---
 
-## Tool Catalog (44 Tools)
+## Tool Catalog (47 Tools)
 
 All tool names and schemas are defined deterministically in [`crates/studio-mcp/src/schema.rs`](../crates/studio-mcp/src/schema.rs) and dispatched through [`crates/studio-mcp/src/dispatcher.rs`](../crates/studio-mcp/src/dispatcher.rs).
 
@@ -105,6 +105,7 @@ All tool names and schemas are defined deterministically in [`crates/studio-mcp/
 | **Banks** | 4 | `upsert_bank`, `rename_bank`, `remove_bank`, `assign_sound_to_bank` |
 | **Snapshots** | 6 | `upsert_snapshot_bus_override`, `upsert_snapshot_bus_gain`, `remove_snapshot_bus_send`, `remove_snapshot_bus_gain`, `rename_snapshot`, `remove_snapshot` |
 | **Events** | 6 | `append_event_action`, `update_event_action_at`, `remove_event_action_at`, `move_event_action`, `rename_event`, `remove_event` |
+| **RTPC Parameters** | 3 | `upsert_rtpc_param`, `rename_rtpc`, `remove_rtpc_param` |
 | **Validation & Export** | 4 | `preflight_diagnostics`, `update_export_config`, `plan_wav_package_export`, `export_wav_package` |
 
 All authoring mutations and exports call `StudioCore` directly (`crates/studio-core`), guaranteeing byte-for-byte parity between `.studio.json` / exported packages created via `studio-mcp` and those created via the desktop application or `StudioCore` API.

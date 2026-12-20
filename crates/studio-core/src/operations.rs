@@ -8,11 +8,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::scenegrid::SceneGridBoundaryInfo;
 pub use crate::scenegrid::model::{
-    BiquadFilterType, BusFilterConfig, BusSidechainConfig, ContainerConfig, ContainerMode,
-    ContainerSourceItem, DuckingTarget, EventAction, EventActionKind, ExportPackagingMode,
-    LayerConfig, LayeredConfig, ScattererConfig, ScattererSyncConfig, SnapshotFilterOverride,
-    SnapshotSendOverride, SoundDuckingConfig, SoundKind, SpatialConfig, SpatialDistanceModel,
-    SpatialPanningModel, SpatialSetting, StopOptions, SwitchConfig,
+    BiquadFilterType, BusFilterConfig, BusSidechainConfig, ConditionOperator, ContainerConfig,
+    ContainerMode, ContainerSourceItem, DuckingTarget, EventAction, EventActionCondition,
+    EventActionKind, ExportPackagingMode, LayerConfig, LayeredConfig, RtpcParamConfig,
+    ScattererConfig, ScattererSyncConfig, SnapshotFilterOverride, SnapshotSendOverride,
+    SoundDuckingConfig, SoundKind, SpatialConfig, SpatialDistanceModel, SpatialPanningModel,
+    SpatialSetting, StopOptions, SwitchConfig,
 };
 use crate::scenegrid::validation::{Diagnostic, EntityType, ValidationReport};
 
@@ -264,8 +265,20 @@ pub struct SnapshotBusOverrideInput {
     pub sends: BTreeMap<String, SnapshotSendOverride>,
 }
 
-/// Event action upsert input supporting M1 (`play`, `stop`) and M3 non-RTPC/non-Music actions
-/// plus action-level metadata (`delay`, `probability`, `tags`).
+/// Global RTPC parameter upsert input (`IGlobalRTPCParameterConfig`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RtpcParamUpsertInput {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attack: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<f64>,
+}
+
+/// Event action upsert input supporting M1 (`play`, `stop`), M3, and M7.1a (`set_rtpc` + `condition`)
+/// actions plus action-level metadata (`delay`, `probability`, `tags`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EventActionInput {
     pub event_id: String,
@@ -284,9 +297,15 @@ pub struct EventActionInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_active_voices: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probability: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<EventActionCondition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
 }
@@ -397,6 +416,18 @@ pub struct SnapshotView {
     pub bus_overrides: Vec<SnapshotBusOverrideView>,
 }
 
+/// Read-only view of one global RTPC parameter declaration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RtpcParamView {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attack: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<f64>,
+}
+
 /// Read-only view of one event action.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventActionView {
@@ -415,9 +446,15 @@ pub struct EventActionView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_active_voices: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probability: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<EventActionCondition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
 }
@@ -527,6 +564,8 @@ pub struct ProjectSnapshotView {
     pub banks: Vec<BankView>,
     pub snapshots: Vec<SnapshotView>,
     pub events: Vec<EventView>,
+    #[serde(default)]
+    pub rtpc_params: Vec<RtpcParamView>,
     pub assets: Vec<AssetPreviewView>,
     pub diagnostics: Vec<DiagnosticView>,
 }

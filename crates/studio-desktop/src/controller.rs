@@ -277,7 +277,14 @@ pub fn format_event_action_summary(action: &EventActionView) -> String {
             }
             format!("cancel_pending([{}])", action.target_tags.join(", "))
         }
-        "set_rtpc" | "start_loop" | "stop_loop" | "music_transition" | "play_stinger" => {
+        "set_rtpc" => {
+            let param = action.param.as_deref().unwrap_or(action.target.as_str());
+            match action.value {
+                Some(value) => format!("set_rtpc({param} = {value})"),
+                None => format!("set_rtpc({param})"),
+            }
+        }
+        "start_loop" | "stop_loop" | "music_transition" | "play_stinger" => {
             if action.target.is_empty() {
                 format!("{} (deferred)", action.action_type)
             } else {
@@ -287,6 +294,22 @@ pub fn format_event_action_summary(action: &EventActionView) -> String {
         _ => format!("{}({})", action.action_type, action.target),
     };
 
+    if let Some(ref cond) = action.condition {
+        match cond.hysteresis {
+            Some(h) => details.push(format!(
+                "if {} {} {} (hyst={h})",
+                cond.param,
+                cond.operator.as_str(),
+                cond.value
+            )),
+            None => details.push(format!(
+                "if {} {} {}",
+                cond.param,
+                cond.operator.as_str(),
+                cond.value
+            )),
+        }
+    }
     if let Some(delay) = action.delay {
         details.push(format!("delay={delay}ms"));
     }
@@ -364,6 +387,8 @@ fn stop_active_voices_from_index(index: i32) -> Result<Option<bool>, String> {
 fn event_action_display_target(action: &EventActionView) -> String {
     if !action.target.is_empty() {
         action.target.clone()
+    } else if let Some(ref param) = action.param {
+        param.clone()
     } else if let Some(ref snapshot_name) = action.snapshot_name {
         snapshot_name.clone()
     } else if let Some(ref modifier_id) = action.modifier_id {
@@ -3730,18 +3755,23 @@ impl DesktopController {
         if is_supported_event_action_type(&action.action_type) {
             return String::new();
         }
-        let milestone = if action.action_type == "set_rtpc" {
-            "M5 (RTPC)"
-        } else {
-            "M6 (Music)"
-        };
+        if action.action_type == "set_rtpc" {
+            let param_note = action
+                .param
+                .as_deref()
+                .filter(|p| !p.is_empty())
+                .map_or_default(|p| format!(" targeting '{p}'"));
+            return format!(
+                "Read-only M7.1a action 'set_rtpc'{param_note} — desktop editor lands in M7.1b; existing action is preserved unchanged unless removed or reordered."
+            );
+        }
         let target_note = if action.target.is_empty() {
             String::new()
         } else {
             format!(" targeting '{}'", action.target)
         };
         format!(
-            "Read-only deferred {milestone} action '{}'{} — cannot be overwritten here; existing action is preserved unchanged unless removed or reordered.",
+            "Read-only deferred M8 (Music) action '{}'{} — cannot be overwritten here; existing action is preserved unchanged unless removed or reordered.",
             action.action_type, target_note
         )
     }
@@ -3873,29 +3903,40 @@ impl DesktopController {
         if let Some(idx) = self.event_form.selected_action_index
             && self.event_form.selected_event_id == trimmed_id
         {
-            if let Some(existing) = self
+            let existing_action = self
                 .snapshot
                 .events
                 .iter()
                 .find(|e| e.id == trimmed_id)
                 .and_then(|e| e.actions.get(idx))
+                .cloned();
+            if let Some(ref existing) = existing_action
                 && !is_supported_event_action_type(&existing.action_type)
             {
+                let kind_label = if existing.action_type == "set_rtpc" {
+                    "M7.1a 'set_rtpc' (editor pending M7.1b)"
+                } else {
+                    "deferred"
+                };
                 self.set_error_banner(format!(
-                    "Action #{} in event '{trimmed_id}' is deferred '{}', which is read-only; existing action was preserved unchanged.",
+                    "Action #{} in event '{trimmed_id}' is {kind_label} '{}', which is read-only; existing action was preserved unchanged.",
                     idx + 1,
                     existing.action_type
                 ));
                 return;
             }
 
-            let input = match self.parse_event_action_input() {
+            let mut input = match self.parse_event_action_input() {
                 Ok(v) => v,
                 Err(msg) => {
                     self.set_error_banner(msg);
                     return;
                 }
             };
+            // Preserve any existing action-level RTPC condition until M7.1b adds UI controls.
+            if input.condition.is_none() {
+                input.condition = existing_action.and_then(|existing| existing.condition);
+            }
 
             match self.core.update_event_action_at(idx, input) {
                 Ok(()) => {
@@ -3910,26 +3951,39 @@ impl DesktopController {
             return;
         }
 
-        if let Some(evt) = self.snapshot.events.iter().find(|e| e.id == trimmed_id)
-            && evt.actions.len() == 1
+        let single_existing_action = self
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == trimmed_id)
+            .filter(|evt| evt.actions.len() == 1)
+            .map(|evt| evt.actions[0].clone());
+        if let Some(ref existing) = single_existing_action
+            && !is_supported_event_action_type(&existing.action_type)
         {
-            let existing = &evt.actions[0];
-            if !is_supported_event_action_type(&existing.action_type) {
-                self.set_error_banner(format!(
-                    "Event '{trimmed_id}' contains deferred '{}' action, which is read-only and cannot be overwritten; existing action was preserved unchanged.",
-                    existing.action_type
-                ));
-                return;
-            }
+            let kind_label = if existing.action_type == "set_rtpc" {
+                "M7.1a 'set_rtpc' (editor pending M7.1b)"
+            } else {
+                "deferred"
+            };
+            self.set_error_banner(format!(
+                "Event '{trimmed_id}' contains {kind_label} '{}' action, which is read-only and cannot be overwritten; existing action was preserved unchanged.",
+                existing.action_type
+            ));
+            return;
         }
 
-        let input = match self.parse_event_action_input() {
+        let mut input = match self.parse_event_action_input() {
             Ok(v) => v,
             Err(msg) => {
                 self.set_error_banner(msg);
                 return;
             }
         };
+        // Preserve any existing action-level RTPC condition until M7.1b adds UI controls.
+        if input.condition.is_none() {
+            input.condition = single_existing_action.and_then(|existing| existing.condition);
+        }
 
         match self.core.upsert_event_action(input) {
             Ok(()) => {
@@ -5229,6 +5283,20 @@ impl DesktopController {
                 } else {
                     self.set_status_info(format!(
                         "Switched to Assets tab; asset '{entity_id}' is not in the current project ({}).",
+                        diag.code
+                    ));
+                }
+            }
+            "rtpc_param" => {
+                self.active_tab = TAB_EVENTS;
+                if entity_id.is_empty() {
+                    self.set_status_info(format!(
+                        "Switched to Events tab for RTPC parameter diagnostic '{}' ({field_path}); RTPC editor lands in M7.1b.",
+                        diag.code
+                    ));
+                } else {
+                    self.set_status_info(format!(
+                        "Switched to Events tab for RTPC parameter '{entity_id}' diagnostic '{}' ({field_path}); RTPC editor lands in M7.1b.",
                         diag.code
                     ));
                 }
@@ -12024,7 +12092,7 @@ mod tests {
         );
         assert_eq!(
             format_event_action_summary(&mixed_view.actions[1]),
-            "set_rtpc(health) (deferred) [delay=15ms]"
+            "set_rtpc(health = 80) [delay=15ms]"
         );
         assert_eq!(
             format_event_action_summary(&mixed_view.actions[2]),
@@ -17479,5 +17547,200 @@ mod tests {
         assert_eq!(ctrl.sound_form.scatterer_sources.len(), 2);
         assert!(ctrl.sound_filter.is_empty());
         assert!(ctrl.explorer_filter.is_empty());
+    }
+
+    #[test]
+    fn desktop_controller_m7_1a_rtpc_guards_condition_preservation_and_summary() {
+        use studio_core::operations::{
+            ConditionOperator, EventActionCondition, EventActionInput, RtpcParamUpsertInput,
+        };
+
+        let mut ctrl = DesktopController::new();
+        ctrl.core
+            .add_bus("master", studio_core::scenegrid::model::BusConfig::new(1.0))
+            .unwrap();
+        ctrl.core
+            .add_wav_asset(studio_core::scenegrid::model::WavAssetSpec::new(
+                "hit", 0.5, 1, 48_000,
+            ))
+            .unwrap();
+        ctrl.core
+            .add_sound(
+                "hit",
+                studio_core::scenegrid::model::SoundConfig::leaf("master", "hit"),
+            )
+            .unwrap();
+        ctrl.core
+            .add_bank(
+                "core",
+                studio_core::scenegrid::model::BankConfig::new(vec!["hit".to_string()]),
+            )
+            .unwrap();
+        ctrl.core
+            .upsert_rtpc_param_from_input(RtpcParamUpsertInput {
+                id: "intensity".to_string(),
+                default_value: Some(0.5),
+                attack: Some(10.0),
+                release: Some(25.0),
+            })
+            .unwrap();
+        // Also insert an invalid RTPC param to exercise EntityType::RtpcParam diagnostic navigation.
+        ctrl.core
+            .upsert_rtpc_param_from_input(RtpcParamUpsertInput {
+                id: "bad_param".to_string(),
+                default_value: Some(0.0),
+                attack: Some(-5.0),
+                release: None,
+            })
+            .unwrap();
+
+        // Single-action event with an M1/M3 play action carrying an action-level condition.
+        ctrl.core
+            .append_event_action(EventActionInput {
+                event_id: "cond_single".to_string(),
+                action_type: "play".to_string(),
+                target: "hit".to_string(),
+                condition: Some(EventActionCondition::new(
+                    "intensity",
+                    ConditionOperator::Gte,
+                    0.75,
+                    Some(0.05),
+                )),
+                ..EventActionInput::default()
+            })
+            .unwrap();
+
+        // Multi-action event with conditioned play + set_rtpc.
+        ctrl.core
+            .append_event_action(EventActionInput {
+                event_id: "cond_multi".to_string(),
+                action_type: "play".to_string(),
+                target: "hit".to_string(),
+                condition: Some(EventActionCondition::new(
+                    "intensity",
+                    ConditionOperator::Gt,
+                    0.2,
+                    None,
+                )),
+                ..EventActionInput::default()
+            })
+            .unwrap();
+        ctrl.core
+            .append_event_action(EventActionInput {
+                event_id: "cond_multi".to_string(),
+                action_type: "set_rtpc".to_string(),
+                param: Some("intensity".to_string()),
+                value: Some(0.9),
+                condition: Some(EventActionCondition::new(
+                    "intensity",
+                    ConditionOperator::Lt,
+                    0.5,
+                    None,
+                )),
+                ..EventActionInput::default()
+            })
+            .unwrap();
+
+        ctrl.refresh_snapshot("Ready.", false);
+
+        // 1. Summary formatting for set_rtpc and condition (with & without hysteresis).
+        let single_evt = ctrl
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == "cond_single")
+            .unwrap();
+        assert_eq!(
+            format_event_action_summary(&single_evt.actions[0]),
+            "play(hit) [if intensity >= 0.75 (hyst=0.05)]"
+        );
+        let multi_evt = ctrl
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == "cond_multi")
+            .unwrap();
+        assert_eq!(
+            format_event_action_summary(&multi_evt.actions[0]),
+            "play(hit) [if intensity > 0.2]"
+        );
+        assert_eq!(
+            format_event_action_summary(&multi_evt.actions[1]),
+            "set_rtpc(intensity = 0.9) [if intensity < 0.5]"
+        );
+
+        // 2. Indexed edit of M1/M3 action preserves existing condition.
+        ctrl.select_event("cond_multi");
+        ctrl.select_event_action(0);
+        ctrl.event_form.action_index = EVENT_ACTION_STOP_INDEX;
+        ctrl.event_form.allow_tail = true;
+        ctrl.save_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        let multi_after = ctrl
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == "cond_multi")
+            .unwrap();
+        assert_eq!(multi_after.actions[0].action_type, "stop");
+        assert_eq!(
+            multi_after.actions[0].condition,
+            Some(EventActionCondition::new(
+                "intensity",
+                ConditionOperator::Gt,
+                0.2,
+                None
+            ))
+        );
+
+        // 3. Unindexed single-action edit preserves existing condition.
+        ctrl.event_form.id = "cond_single".to_string();
+        ctrl.event_form.selected_event_id = "cond_single".to_string();
+        ctrl.event_form.selected_action_index = None;
+        ctrl.event_form.action_index = EVENT_ACTION_PAUSE_INDEX;
+        ctrl.event_form.target = "hit".to_string();
+        ctrl.save_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        let single_after = ctrl
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == "cond_single")
+            .unwrap();
+        assert_eq!(single_after.actions[0].action_type, "pause");
+        assert_eq!(
+            single_after.actions[0].condition,
+            Some(EventActionCondition::new(
+                "intensity",
+                ConditionOperator::Gte,
+                0.75,
+                Some(0.05)
+            ))
+        );
+
+        // 4. set_rtpc is safely guarded read-only before M7.1b.
+        ctrl.select_event("cond_multi");
+        ctrl.select_event_action(1);
+        assert!(
+            ctrl.selected_deferred_event_action_notice()
+                .contains("M7.1b")
+        );
+        let before_events = ctrl.snapshot.events.clone();
+        ctrl.save_event_action();
+        assert!(ctrl.status_is_error);
+        assert!(ctrl.status_banner.contains("M7.1b"));
+        assert_eq!(ctrl.snapshot.events, before_events);
+
+        // 5. navigate_to_diagnostic handles EntityType::RtpcParam ("rtpc_param") gracefully.
+        let rtpc_diag_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| d.entity_type == "rtpc_param" && d.entity_id == "bad_param")
+            .unwrap();
+        ctrl.select_tab(TAB_BUSES);
+        ctrl.navigate_to_diagnostic(rtpc_diag_idx);
+        assert_eq!(ctrl.active_tab, TAB_EVENTS);
+        assert!(ctrl.status_banner.contains("bad_param"));
+        assert!(ctrl.status_banner.contains("M7.1b"));
     }
 }

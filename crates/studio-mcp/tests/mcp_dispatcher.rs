@@ -12,9 +12,10 @@ use serde_json::{Value, json};
 use studio_core::StudioCore;
 use studio_core::operations::{
     BankUpsertInput, BiquadFilterType, BusFilterConfig, BusSidechainConfig, BusUpsertInput,
-    ContainerMode, ContainerSoundUpsertInput, ContainerSourceItem, DuckingTarget, EventActionInput,
-    ExportConfigUpdate, LayerConfig, LayeredSoundUpsertInput, LeafSoundUpsertInput, OperationError,
-    PackagingModeOption, ProjectMetadataUpdate, ScattererSoundUpsertInput, SnapshotBusGainInput,
+    ConditionOperator, ContainerMode, ContainerSoundUpsertInput, ContainerSourceItem,
+    DuckingTarget, EventActionCondition, EventActionInput, ExportConfigUpdate, LayerConfig,
+    LayeredSoundUpsertInput, LeafSoundUpsertInput, OperationError, PackagingModeOption,
+    ProjectMetadataUpdate, RtpcParamUpsertInput, ScattererSoundUpsertInput, SnapshotBusGainInput,
     SnapshotBusOverrideInput, SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig,
     SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting,
     SwitchSoundUpsertInput, WavAssetUpsertInput,
@@ -137,6 +138,9 @@ fn list_tools_catalog_is_complete_unique_deterministic_and_dispatchable() {
         "move_event_action",
         "rename_event",
         "remove_event",
+        "upsert_rtpc_param",
+        "rename_rtpc",
+        "remove_rtpc_param",
         "preflight_diagnostics",
         "update_export_config",
         "plan_wav_package_export",
@@ -1758,6 +1762,251 @@ fn switch_and_scatterer_tools_author_refactor_undo_redo_and_match_direct_core_by
     core.rename_bus("sfx", "combat_sfx").unwrap();
     core.undo().unwrap();
     core.redo().unwrap();
+
+    let direct_out = ws.path.join("out-direct");
+    core.export_wav_package(&direct_out).unwrap();
+
+    assert_eq!(
+        collect_relative_files(&mcp_out),
+        collect_relative_files(&direct_out)
+    );
+    assert_eq!(
+        dispatcher.core().save_project_to_string().unwrap(),
+        core.save_project_to_string().unwrap()
+    );
+}
+
+#[test]
+fn dispatcher_m7_1a_rtpc_set_rtpc_condition_rename_undo_redo_and_export_parity() {
+    let ws = TempDirGuard::new("m7-1a-rtpc");
+    write_pcm_wav(&ws.path.join("audio/wood.wav"), 4800, 1, 48_000);
+    write_pcm_wav(&ws.path.join("audio/stone.wav"), 4800, 1, 48_000);
+
+    let mut dispatcher = McpToolDispatcher::new(&ws.path).unwrap();
+    dispatcher
+        .call_tool("create_project", json!({ "project_name": "m7-1a-parity" }))
+        .unwrap();
+    dispatcher
+        .call_tool("upsert_bus", json!({ "id": "sfx", "gain": 1.0 }))
+        .unwrap();
+    for (id, file) in [
+        ("wood_step", "audio/wood.wav"),
+        ("stone_step", "audio/stone.wav"),
+    ] {
+        dispatcher
+            .call_tool(
+                "upsert_leaf_sound",
+                json!({
+                    "id": id,
+                    "bus_id": "sfx",
+                    "source_path": file,
+                    "bank_id": "foley"
+                }),
+            )
+            .unwrap();
+    }
+    dispatcher
+        .call_tool(
+            "upsert_rtpc_param",
+            json!({
+                "id": "surface",
+                "default_value": 0.0,
+                "attack": 0.0,
+                "release": 0.0
+            }),
+        )
+        .unwrap();
+    dispatcher
+        .call_tool(
+            "upsert_rtpc_param",
+            json!({
+                "id": "unused_param",
+                "default_value": 1.0
+            }),
+        )
+        .unwrap();
+    dispatcher
+        .call_tool("remove_rtpc_param", json!({ "id": "unused_param" }))
+        .unwrap();
+    dispatcher
+        .call_tool(
+            "upsert_switch_sound",
+            json!({
+                "id": "footstep_sw",
+                "switch_group": "surface",
+                "switches": { "0": "wood_step", "1": "stone_step" }
+            }),
+        )
+        .unwrap();
+    dispatcher
+        .call_tool(
+            "append_event_action",
+            json!({
+                "event_id": "step_evt",
+                "action_type": "set_rtpc",
+                "param": "surface",
+                "value": 1.0
+            }),
+        )
+        .unwrap();
+    dispatcher
+        .call_tool(
+            "append_event_action",
+            json!({
+                "event_id": "step_evt",
+                "action_type": "play",
+                "target": "footstep_sw",
+                "condition": {
+                    "param": "surface",
+                    "operator": ">=",
+                    "value": 0.5,
+                    "hysteresis": 0.1
+                }
+            }),
+        )
+        .unwrap();
+
+    let rename = dispatcher
+        .call_tool(
+            "rename_rtpc",
+            json!({ "old_id": "surface", "new_id": "ground_type" }),
+        )
+        .unwrap();
+    assert_eq!(rename["updated_references"], 3);
+    assert_eq!(
+        rename["updated_locations"],
+        json!([
+            "sounds.footstep_sw.switch.switch_group",
+            "events.step_evt.actions[0].param",
+            "events.step_evt.actions[1].condition.param"
+        ])
+    );
+    dispatcher.call_tool("undo", json!({})).unwrap();
+    dispatcher.call_tool("redo", json!({})).unwrap();
+
+    // Verify clean preflight and TS barrel export with GameParamIds.
+    let preflight = dispatcher
+        .call_tool("preflight_diagnostics", json!({}))
+        .unwrap();
+    assert_eq!(preflight["is_valid"], true);
+    assert_eq!(preflight["error_count"], 0);
+    assert_eq!(preflight["warning_count"], 0);
+
+    dispatcher
+        .call_tool(
+            "update_export_config",
+            json!({
+                "packaging_mode": "es_type_script_barrel",
+                "asset_base_url": "assets",
+                "emit_registry_augmentation": true
+            }),
+        )
+        .unwrap();
+    let mcp_out = ws.path.join("out-mcp");
+    dispatcher
+        .call_tool("export_wav_package", json!({ "output_dir": "out-mcp" }))
+        .unwrap();
+    assert!(mcp_out.join("RTPCManifest.ts").is_file());
+    let index_ts = fs::read_to_string(mcp_out.join("index.ts")).unwrap();
+    assert!(index_ts.contains("GameParamIds: keyof typeof RTPCManifest;"));
+    assert!(index_ts.contains("export { default as RTPCManifest } from './RTPCManifest.js';"));
+
+    // Mirror via StudioCore and assert byte-for-byte parity.
+    let mut core = StudioCore::new();
+    core.create_project("m7-1a-parity");
+    core.set_project_dir(&ws.path);
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "sfx".to_string(),
+        gain: 1.0,
+        send_target: None,
+        send_gain: None,
+        filter: None,
+        sidechain: None,
+    })
+    .unwrap();
+    for (id, file) in [
+        ("wood_step", "audio/wood.wav"),
+        ("stone_step", "audio/stone.wav"),
+    ] {
+        core.upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+            id: id.to_string(),
+            bus_id: "sfx".to_string(),
+            asset_stem: None,
+            source_path: Some(file.to_string()),
+            bank_id: Some("foley".to_string()),
+            manifest_priority_high: false,
+            is_loop: false,
+            pitch_var: None,
+            volume_var: None,
+            random_offset: None,
+            voice_priority: None,
+            voice_virtualization: None,
+            chunk_is_looping: false,
+            ducking: None,
+            tail: None,
+            spatial: None,
+            has_panner: None,
+        })
+        .unwrap();
+    }
+    core.upsert_rtpc_param_from_input(RtpcParamUpsertInput {
+        id: "surface".to_string(),
+        default_value: Some(0.0),
+        attack: Some(0.0),
+        release: Some(0.0),
+    })
+    .unwrap();
+    core.upsert_switch_sound_from_input(SwitchSoundUpsertInput {
+        id: "footstep_sw".to_string(),
+        bus_id: None,
+        switch_group: "surface".to_string(),
+        switches: BTreeMap::from([
+            ("0".to_string(), "wood_step".to_string()),
+            ("1".to_string(), "stone_step".to_string()),
+        ]),
+        default_switch: None,
+        hysteresis: None,
+        pitch_var: None,
+        volume_var: None,
+        random_offset: None,
+        ducking: None,
+        tail: None,
+    })
+    .unwrap();
+    core.append_event_action(EventActionInput {
+        event_id: "step_evt".to_string(),
+        action_type: "set_rtpc".to_string(),
+        param: Some("surface".to_string()),
+        value: Some(1.0),
+        ..EventActionInput::default()
+    })
+    .unwrap();
+    core.append_event_action(EventActionInput {
+        event_id: "step_evt".to_string(),
+        action_type: "play".to_string(),
+        target: "footstep_sw".to_string(),
+        condition: Some(EventActionCondition::new(
+            "surface",
+            ConditionOperator::Gte,
+            0.5,
+            Some(0.1),
+        )),
+        ..EventActionInput::default()
+    })
+    .unwrap();
+    core.rename_rtpc("surface", "ground_type").unwrap();
+    core.update_export_config(ExportConfigUpdate {
+        packaging_mode: PackagingModeOption::EsTypeScriptBarrel,
+        asset_base_url: "assets".to_string(),
+        emit_bank_id: false,
+        emit_cli_handoff: false,
+        emit_registry_augmentation: true,
+        export_output_dir: None,
+        ram_quota_mb: None,
+        global_voice_limit: None,
+        seed: None,
+    })
+    .unwrap();
 
     let direct_out = ws.path.join("out-direct");
     core.export_wav_package(&direct_out).unwrap();
