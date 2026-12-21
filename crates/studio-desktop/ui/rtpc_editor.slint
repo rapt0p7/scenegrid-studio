@@ -1,0 +1,759 @@
+import { IconSet, LucideIcon } from "icons.slint";
+import { Theme } from "theme.slint";
+import {
+    RtpcBindingRow,
+    RtpcCurveMarker,
+    RtpcCurvePreview,
+    RtpcPointRow,
+    RtpcSectionMeta,
+} from "types.slint";
+import {
+    BadgePill,
+    FieldLabel,
+    IconButton,
+    ReferencePicker,
+    StudioButton,
+    StudioComboBox,
+    StudioLineEdit,
+    SubPanel,
+} from "components.slint";
+
+component CurveModeToggle inherits Rectangle {
+    in property <int> active-mode: 0;
+    callback mode-selected(int);
+
+    height: Theme.button-sm-height;
+    preferred-width: mode-layout.preferred-width;
+    min-width: mode-layout.min-width;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    background: Theme.bg-input;
+    border-color: Theme.border-default;
+    border-width: 1px;
+    border-radius: Theme.radius-sm;
+
+    mode-layout := HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        cross-axis-alignment: center;
+
+        preset-btn := Rectangle {
+            height: Theme.button-sm-height - 4px;
+            preferred-width: preset-label.preferred-width + 14px;
+            min-width: preset-label.min-width + 14px;
+            border-radius: Theme.radius-badge;
+            background: root.active-mode == 0
+                ? Theme.accent
+                : (preset-touch.has-hover ? Theme.bg-hover : transparent);
+
+            preset-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.mode-selected(0); }
+            }
+
+            HorizontalLayout {
+                padding-left: 7px;
+                padding-right: 7px;
+                alignment: center;
+                cross-axis-alignment: center;
+
+                preset-label := Text {
+                    text: "Preset";
+                    color: root.active-mode == 0
+                        ? Theme.text-on-accent
+                        : (preset-touch.has-hover ? Theme.text-primary : Theme.text-secondary);
+                    font-size: Theme.font-sm;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        points-btn := Rectangle {
+            height: Theme.button-sm-height - 4px;
+            preferred-width: points-label.preferred-width + 14px;
+            min-width: points-label.min-width + 14px;
+            border-radius: Theme.radius-badge;
+            background: root.active-mode == 1
+                ? Theme.accent
+                : (points-touch.has-hover ? Theme.bg-hover : transparent);
+
+            points-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.mode-selected(1); }
+            }
+
+            HorizontalLayout {
+                padding-left: 7px;
+                padding-right: 7px;
+                alignment: center;
+                cross-axis-alignment: center;
+
+                points-label := Text {
+                    text: "Points";
+                    color: root.active-mode == 1
+                        ? Theme.text-on-accent
+                        : (points-touch.has-hover ? Theme.text-primary : Theme.text-secondary);
+                    font-size: Theme.font-sm;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+export component RtpcBindingsSection inherits SubPanel {
+    in property <RtpcSectionMeta> meta;
+    in property <[RtpcBindingRow]> bindings: [];
+    in property <RtpcCurvePreview> preview;
+    in property <image> curve-image;
+    in property <int> layout-sync-tick: 0;
+    in property <[RtpcCurveMarker]> preview-markers: [];
+    in property <[RtpcPointRow]> points: [];
+    in property <bool> has-rtpc-manifest: false;
+
+    in-out property <int> target-index: 0;
+    in-out property <string> game-param: "";
+    in property <[string]> game-param-options: [];
+    in-out property <int> game-param-index: 0;
+    in property <[string]> send-target-options: [];
+    in-out property <int> send-target-index: 0;
+    in-out property <string> smoothing: "";
+    in-out property <int> preset-type-index: 0;
+    in-out property <string> preset-min-x: "0";
+    in-out property <string> preset-max-x: "1";
+    in-out property <string> preset-min-y: "0";
+    in-out property <string> preset-max-y: "1";
+
+    callback target-selected(int);
+    callback binding-selected(int);
+    callback game-param-picked(string);
+    callback send-target-picked(string);
+    callback curve-mode-selected(int);
+    callback preset-type-selected(int);
+    callback draft-edited();
+    callback point-x-edited(int, string);
+    callback point-y-edited(int, string);
+    callback add-point();
+    callback remove-point(int);
+    callback probe-moved(float);
+    callback probe-cleared();
+    callback canvas-resized(int, int);
+    callback save-binding();
+    callback remove-binding(int);
+
+    VerticalLayout {
+        padding: Theme.space-sm;
+        spacing: Theme.space-sm;
+        alignment: start;
+
+        // Header + Binding Count Badge
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+
+            LucideIcon {
+                icon: IconSet.Gauge;
+                size: Theme.icon-sm;
+                stroke: root.meta.binding-count > 0 ? Theme.info : Theme.text-muted;
+            }
+
+            Text {
+                text: "RTPC Modulation";
+                color: Theme.text-primary;
+                font-size: Theme.font-md;
+                font-weight: 700;
+                vertical-alignment: center;
+                horizontal-stretch: 0;
+            }
+
+            BadgePill {
+                label: root.meta.binding-count == 0
+                    ? "NONE"
+                    : (root.meta.binding-count == 1
+                        ? "1 BINDING"
+                        : "\{root.meta.binding-count} BINDINGS");
+                fg: root.meta.binding-count > 0 ? Theme.info : Theme.text-muted;
+                bg: root.meta.binding-count > 0 ? Theme.info-subtle : Theme.bg-panel;
+                border: root.meta.binding-count > 0 ? Theme.info-border : Theme.border-subtle;
+            }
+
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        // Guard Banner (unsaved entity / Layered / SmartLoop)
+        if !root.meta.enabled && root.meta.guard-message != "" : Rectangle {
+            background: Theme.bg-panel;
+            border-color: Theme.border-subtle;
+            border-width: 1px;
+            border-radius: Theme.radius-sm;
+
+            HorizontalLayout {
+                padding: Theme.space-sm;
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+
+                LucideIcon {
+                    icon: IconSet.TriangleAlert;
+                    size: Theme.icon-sm;
+                    stroke: Theme.text-muted;
+                }
+
+                Text {
+                    text: root.meta.guard-message;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-sm;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // Contextual Note Banner (Scatterer warning / Snapshot instant-transition note)
+        if root.meta.enabled && root.meta.context-note != "" : Rectangle {
+            background: root.meta.context-note-is-warning ? Theme.warning-subtle : Theme.info-subtle;
+            border-color: root.meta.context-note-is-warning ? Theme.warning-border : Theme.info-border;
+            border-width: 1px;
+            border-radius: Theme.radius-sm;
+
+            HorizontalLayout {
+                padding-left: Theme.space-sm;
+                padding-right: Theme.space-sm;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: Theme.space-xs;
+                cross-axis-alignment: center;
+
+                LucideIcon {
+                    icon: IconSet.TriangleAlert;
+                    size: Theme.icon-xs;
+                    stroke: root.meta.context-note-is-warning ? Theme.warning : Theme.info;
+                }
+
+                Text {
+                    text: root.meta.context-note;
+                    color: root.meta.context-note-is-warning ? Theme.warning : Theme.info;
+                    font-size: Theme.font-xs;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // Attached Bindings List (deterministic BTreeMap order)
+        if root.meta.enabled && root.bindings.length > 0 : VerticalLayout {
+            spacing: Theme.space-xs;
+
+            for row in root.bindings : Rectangle {
+                background: row.selected
+                    ? Theme.bg-selected
+                    : (row-touch.has-hover ? Theme.bg-hover : Theme.bg-surface);
+                border-color: row.selected ? Theme.accent-border : Theme.border-subtle;
+                border-width: 1px;
+                border-radius: Theme.radius-sm;
+
+                row-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.binding-selected(row.target-index); }
+                }
+
+                HorizontalLayout {
+                    padding: 6px;
+                    spacing: Theme.space-xs;
+                    cross-axis-alignment: center;
+
+                    BadgePill {
+                        label: row.target-key;
+                        fg: row.selected ? Theme.accent : Theme.info;
+                        bg: row.selected ? Theme.accent-subtle : Theme.info-subtle;
+                        border: row.selected ? Theme.accent-border : Theme.info-border;
+                    }
+
+                    Text {
+                        text: row.game-param;
+                        color: Theme.text-primary;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.font-sm;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                        max-width: 120px;
+                        overflow: elide;
+                    }
+
+                    if row.send-target-bus != "" : BadgePill {
+                        label: "-> \{row.send-target-bus}";
+                        fg: Theme.send-badge;
+                        bg: Theme.send-badge-subtle;
+                        border: Theme.send-badge-border;
+                    }
+
+                    Text {
+                        text: row.curve-summary;
+                        color: Theme.text-secondary;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.font-xs;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+
+                    if row.smoothing-label != "" : BadgePill {
+                        label: row.smoothing-label;
+                        fg: Theme.text-secondary;
+                        bg: Theme.bg-panel;
+                        border: Theme.border-default;
+                    }
+
+                    IconButton {
+                        box-size: 22px;
+                        icon-size: Theme.icon-xs;
+                        icon: IconSet.Trash2;
+                        variant: "danger";
+                        accessible-text: "Remove RTPC binding \{row.target-key}";
+                        clicked => { root.remove-binding(row.target-index); }
+                    }
+                }
+            }
+        }
+
+        if root.meta.enabled : VerticalLayout {
+            spacing: Theme.space-xs;
+
+            // Target Property + Smoothing
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+
+                FieldLabel { text: "Target Property"; }
+                StudioComboBox {
+                    horizontal-stretch: 1;
+                    min-width: 132px;
+                    model: ["gain", "filterFrequency", "pan", "pitch", "sendLevel"];
+                    current-index <=> root.target-index;
+                    selected(_) => { root.target-selected(self.current-index); }
+                }
+
+                FieldLabel { text: "Smoothing (ms)"; width: 100px; }
+                StudioLineEdit {
+                    width: 88px;
+                    horizontal-stretch: 0;
+                    monospace: true;
+                    placeholder-text: "opt >= 0";
+                    text <=> root.smoothing;
+                    edited(_) => { root.draft-edited(); }
+                }
+            }
+
+            if root.meta.target-quirk-hint != "" : Text {
+                text: root.meta.target-quirk-hint;
+                color: Theme.warning;
+                font-size: Theme.font-xs;
+                wrap: word-wrap;
+            }
+
+            // Game Parameter (smart picker from rtpcManifest, free-text fallback when empty)
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+
+                FieldLabel { text: "Game Parameter"; }
+                if root.has-rtpc-manifest : ReferencePicker {
+                    horizontal-stretch: 1;
+                    min-width: 120px;
+                    options: root.game-param-options;
+                    current-index <=> root.game-param-index;
+                    is-missing: root.meta.game-param-missing;
+                    selected(value) => { root.game-param-picked(value); }
+                }
+                if !root.has-rtpc-manifest : StudioLineEdit {
+                    horizontal-stretch: 1;
+                    min-width: 120px;
+                    monospace: true;
+                    placeholder-text: "e.g. intensity (no manifest declared)";
+                    text <=> root.game-param;
+                    edited(_) => { root.draft-edited(); }
+                }
+            }
+
+            // Conditional Send Target Bus (sendLevel only)
+            if root.target-index == 4 : HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+
+                FieldLabel { text: "Send Target Bus"; }
+                ReferencePicker {
+                    horizontal-stretch: 1;
+                    min-width: 120px;
+                    options: root.send-target-options;
+                    current-index <=> root.send-target-index;
+                    is-missing: root.meta.send-target-missing;
+                    selected(value) => { root.send-target-picked(value); }
+                }
+            }
+
+            // Curve Mode Toggle + Preset Selector
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+
+                FieldLabel { text: "Curve Mode"; }
+                CurveModeToggle {
+                    active-mode: root.meta.curve-mode-index;
+                    mode-selected(mode) => { root.curve-mode-selected(mode); }
+                }
+
+                if root.meta.curve-mode-index == 0 : FieldLabel {
+                    text: "Preset";
+                    width: 52px;
+                }
+                if root.meta.curve-mode-index == 0 : StudioComboBox {
+                    width: 136px;
+                    model: ["linear", "logarithmic", "exponential", "s-curve"];
+                    current-index <=> root.preset-type-index;
+                    selected(_) => { root.preset-type-selected(self.current-index); }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                if root.meta.curve-mode-index == 1 : StudioButton {
+                    label: "Add Point";
+                    icon: IconSet.Plus;
+                    compact: true;
+                    clicked => { root.add-point(); }
+                }
+            }
+
+            // Preset Parameters (2-column aligned rows, inverted curves allowed)
+            if root.meta.curve-mode-index == 0 : VerticalLayout {
+                spacing: Theme.space-xs;
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+
+                    FieldLabel { text: "Min X"; }
+                    StudioLineEdit {
+                        horizontal-stretch: 1;
+                        min-width: 72px;
+                        monospace: true;
+                        placeholder-text: "0";
+                        text <=> root.preset-min-x;
+                        edited(_) => { root.draft-edited(); }
+                    }
+                    FieldLabel { text: "Max X"; width: 56px; }
+                    StudioLineEdit {
+                        horizontal-stretch: 1;
+                        min-width: 72px;
+                        monospace: true;
+                        placeholder-text: "1";
+                        text <=> root.preset-max-x;
+                        edited(_) => { root.draft-edited(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+
+                    FieldLabel { text: "Min Y"; }
+                    StudioLineEdit {
+                        horizontal-stretch: 1;
+                        min-width: 72px;
+                        monospace: true;
+                        placeholder-text: "0";
+                        text <=> root.preset-min-y;
+                        edited(_) => { root.draft-edited(); }
+                    }
+                    FieldLabel { text: "Max Y"; width: 56px; }
+                    StudioLineEdit {
+                        horizontal-stretch: 1;
+                        min-width: 72px;
+                        monospace: true;
+                        placeholder-text: "1";
+                        text <=> root.preset-max-y;
+                        edited(_) => { root.draft-edited(); }
+                    }
+                }
+            }
+
+            // Points Editor (ordered X, Y pairs; remove disabled when <= 2 points)
+            if root.meta.curve-mode-index == 1 : VerticalLayout {
+                spacing: Theme.space-xs;
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        text: "PT";
+                        width: 28px;
+                        color: Theme.text-muted;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.font-xs;
+                        font-weight: 700;
+                        horizontal-stretch: 0;
+                    }
+                    Text {
+                        text: "X (input)";
+                        color: Theme.text-muted;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.font-xs;
+                        font-weight: 700;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: "Y (output)";
+                        color: Theme.text-muted;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.font-xs;
+                        font-weight: 700;
+                        horizontal-stretch: 1;
+                    }
+                    Rectangle { width: 24px; horizontal-stretch: 0; }
+                }
+
+                for pt in root.points : HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        text: "#\{pt.index + 1}";
+                        width: 28px;
+                        color: Theme.text-secondary;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.font-xs;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                    }
+                    StudioLineEdit {
+                        horizontal-stretch: 1;
+                        min-width: 72px;
+                        monospace: true;
+                        text: pt.x;
+                        edited(val) => { root.point-x-edited(pt.index, val); }
+                    }
+                    StudioLineEdit {
+                        horizontal-stretch: 1;
+                        min-width: 72px;
+                        monospace: true;
+                        text: pt.y;
+                        edited(val) => { root.point-y-edited(pt.index, val); }
+                    }
+                    IconButton {
+                        box-size: 24px;
+                        icon-size: Theme.icon-xs;
+                        icon: IconSet.Trash2;
+                        variant: "danger";
+                        enabled: root.points.length > 2;
+                        accessible-text: "Remove curve point #\{pt.index + 1}";
+                        clicked => { root.remove-point(pt.index); }
+                    }
+                }
+            }
+
+            // Live Vector Curve Preview Canvas
+            Rectangle {
+                background: Theme.bg-board;
+                border-color: root.preview.valid ? Theme.border-default : Theme.error-border;
+                border-width: 1px;
+                border-radius: Theme.radius-md;
+                vertical-stretch: 0;
+
+                VerticalLayout {
+                    padding: Theme.space-sm;
+                    spacing: Theme.space-xs;
+
+                    // Range & live probe readout row
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: root.preview.x-range-label;
+                            color: Theme.text-muted;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.font-xs;
+                            horizontal-stretch: 0;
+                        }
+                        Text {
+                            text: root.preview.y-range-label;
+                            color: Theme.text-muted;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.font-xs;
+                            horizontal-stretch: 0;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text {
+                            text: root.preview.probe-active
+                                ? root.preview.probe-label
+                                : (root.preview.valid ? "Hover curve to inspect" : "");
+                            color: root.preview.probe-active ? Theme.accent : Theme.text-muted;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.font-xs;
+                            font-weight: root.preview.probe-active ? 700 : 400;
+                            horizontal-stretch: 0;
+                        }
+                    }
+
+                    // Plot area
+                    plot-box := Rectangle {
+                        height: 140px;
+                        background: Theme.bg-input;
+                        border-color: Theme.border-subtle;
+                        border-width: 1px;
+                        border-radius: Theme.radius-sm;
+                        clip: true;
+
+                        // Border-inset canvas matching the exact 1:1 physical pixel RGBA buffer
+                        canvas := Rectangle {
+                            x: 1px;
+                            y: 1px;
+                            width: parent.width - 2px;
+                            height: parent.height - 2px;
+                            clip: true;
+
+                            property <int> sync-tick: root.layout-sync-tick;
+
+                            init => {
+                                if self.width >= 32px && self.height >= 32px {
+                                    root.canvas-resized(
+                                        Math.round(self.width / 1px),
+                                        Math.round(self.height / 1px),
+                                    );
+                                }
+                            }
+
+                            changed width => {
+                                if self.width >= 32px && self.height >= 32px {
+                                    root.canvas-resized(
+                                        Math.round(self.width / 1px),
+                                        Math.round(self.height / 1px),
+                                    );
+                                }
+                            }
+
+                            changed height => {
+                                if self.width >= 32px && self.height >= 32px {
+                                    root.canvas-resized(
+                                        Math.round(self.width / 1px),
+                                        Math.round(self.height / 1px),
+                                    );
+                                }
+                            }
+
+                            changed sync-tick => {
+                                if self.width >= 32px && self.height >= 32px {
+                                    root.canvas-resized(
+                                        Math.round(self.width / 1px),
+                                        Math.round(self.height / 1px),
+                                    );
+                                }
+                            }
+
+                            // Crisp anti-aliased RGBA curve, grid, markers & hover probe rendered in Rust
+                            if root.preview.valid : Image {
+                                width: 100%;
+                                height: 100%;
+                                source: root.curve-image;
+                                image-fit: fill;
+                                image-rendering: smooth;
+                            }
+
+                            // Axis extreme labels (clear of the 12px horizontal plot padding)
+                            if root.preview.valid : Text {
+                                x: 16px;
+                                y: 4px;
+                                text: root.preview.y-max-label;
+                                color: Theme.text-muted;
+                                font-family: Theme.font-mono;
+                                font-size: Theme.font-xs;
+                            }
+                            if root.preview.valid : Text {
+                                x: 16px;
+                                y: parent.height - 16px;
+                                text: root.preview.y-min-label;
+                                color: Theme.text-muted;
+                                font-family: Theme.font-mono;
+                                font-size: Theme.font-xs;
+                            }
+
+                            // Invalid curve overlay message
+                            if !root.preview.valid : HorizontalLayout {
+                                padding: Theme.space-md;
+                                spacing: Theme.space-xs;
+                                alignment: center;
+                                cross-axis-alignment: center;
+
+                                LucideIcon {
+                                    icon: IconSet.CircleAlert;
+                                    size: Theme.icon-sm;
+                                    stroke: Theme.error;
+                                }
+
+                                Text {
+                                    text: root.preview.error-message;
+                                    color: Theme.error;
+                                    font-size: Theme.font-sm;
+                                    font-weight: 600;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            // Interactive read-only scrub/hover TouchArea (12px padding matches Rust renderer)
+                            probe-touch := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                enabled: root.preview.valid;
+                                mouse-cursor: root.preview.valid ? crosshair : default;
+
+                                pointer-event(ev) => {
+                                    if !root.preview.valid {
+                                        return;
+                                    }
+                                    if ev.kind == PointerEventKind.cancel {
+                                        root.probe-cleared();
+                                    } else if (ev.kind == PointerEventKind.move || ev.kind == PointerEventKind.down) && self.width > 24px {
+                                        root.probe-moved(clamp((self.mouse-x - 12px) / max(1px, self.width - 24px), 0.0, 1.0));
+                                    }
+                                }
+
+                                changed has-hover => {
+                                    if !self.has-hover && !self.pressed {
+                                        root.probe-cleared();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Action Buttons
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+
+                Rectangle { horizontal-stretch: 1; }
+
+                if root.meta.editing-existing : StudioButton {
+                    label: "Remove Binding";
+                    icon: IconSet.Trash2;
+                    variant: "danger";
+                    compact: true;
+                    clicked => { root.remove-binding(root.target-index); }
+                }
+
+                StudioButton {
+                    label: root.meta.editing-existing ? "Update Binding" : "Add Binding";
+                    icon: root.meta.editing-existing ? IconSet.Check : IconSet.Plus;
+                    variant: "primary";
+                    compact: true;
+                    clicked => { root.save-binding(); }
+                }
+            }
+        }
+    }
+}

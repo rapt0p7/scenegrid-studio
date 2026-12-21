@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use slint::{ModelRc, SharedString, VecModel};
 
 use controller::{
-    DesktopController, OpenProjectDialogAction, SaveProjectDialogAction,
+    DesktopController, OpenProjectDialogAction, RtpcEditorContext, SaveProjectDialogAction,
     format_event_action_summary,
 };
 use dialogs::{DesktopDialogs, MultiFileDialogResult, OpenFileDialogResult, SaveFileDialogResult};
@@ -62,6 +62,9 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             filter_detail: ch.filter_detail.into(),
             sidechain_enabled: ch.sidechain_enabled,
             is_overridden: ch.is_overridden,
+            has_rtpc: ch.has_rtpc,
+            rtpc_is_override: ch.rtpc_is_override,
+            rtpc_badge: ch.rtpc_badge.into(),
             sends_summary: ch.sends_summary.into(),
             sound_count: ch.sound_count,
         })
@@ -138,6 +141,7 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
                     sends_summary: controller::format_snapshot_sends_summary(&bo.sends).into(),
                     summary: controller::format_snapshot_bus_override_summary(bo).into(),
                     selected: bo.bus_id == selected_snap_bus_id,
+                    rtpc_count: bo.rtpc.len() as i32,
                 })
                 .collect()
         });
@@ -432,6 +436,11 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_rtpc_form_attack(ctrl.rtpc_form.attack.clone().into());
     state.set_rtpc_form_release(ctrl.rtpc_form.release.clone().into());
 
+    sync_rtpc_context_to_ui(ui, ctrl, RtpcEditorContext::Bus);
+    sync_rtpc_context_to_ui(ui, ctrl, RtpcEditorContext::SnapshotBus);
+    sync_rtpc_context_to_ui(ui, ctrl, RtpcEditorContext::Sound);
+    state.set_rtpc_layout_sync_tick(state.get_rtpc_layout_sync_tick().wrapping_add(1));
+
     state.set_asset_form_stem(ctrl.asset_form.stem.clone().into());
     state.set_asset_form_source_path(ctrl.asset_form.source_path.clone().into());
     state.set_batch_import_auto_create_sounds(ctrl.batch_import.auto_create_sounds);
@@ -678,6 +687,8 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.rtpc_form.attack = state.get_rtpc_form_attack().into();
     ctrl.rtpc_form.release = state.get_rtpc_form_release().into();
 
+    pull_rtpc_forms_from_ui(ui, ctrl);
+
     ctrl.asset_form.stem = state.get_asset_form_stem().into();
     ctrl.asset_form.source_path = state.get_asset_form_source_path().into();
     ctrl.batch_import.auto_create_sounds = state.get_batch_import_auto_create_sounds();
@@ -756,6 +767,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             sidechain_summary: format_bus_sidechain_summary(b.sidechain).into(),
             has_filter: b.filter.is_some(),
             has_sidechain: b.sidechain.is_some_and(|sc| sc.enabled),
+            has_rtpc: !b.rtpc.is_empty(),
         })
         .collect();
     state.set_bus_count(ctrl.snapshot.buses.len() as i32);
@@ -774,6 +786,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             is_loop: s.is_loop,
             source_path: s.source_path.clone().into(),
             m3_summary: controller::format_sound_m3_summary(s).into(),
+            has_rtpc: !s.rtpc.is_empty(),
         })
         .collect();
     state.set_sound_count(ctrl.snapshot.sounds.len() as i32);
@@ -880,6 +893,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             has_sidechain: b.sidechain.is_some_and(|sc| sc.enabled),
             has_spatial: false,
             has_override: false,
+            has_rtpc: !b.rtpc.is_empty(),
         })
         .collect();
     state.set_explorer_buses(ModelRc::new(VecModel::from(explorer_buses)));
@@ -897,6 +911,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             has_sidechain: false,
             has_spatial: s.spatial.is_some(),
             has_override: false,
+            has_rtpc: !s.rtpc.is_empty(),
         })
         .collect();
     state.set_explorer_sounds(ModelRc::new(VecModel::from(explorer_sounds)));
@@ -914,6 +929,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             has_sidechain: false,
             has_spatial: false,
             has_override: false,
+            has_rtpc: false,
         })
         .collect();
     state.set_explorer_banks(ModelRc::new(VecModel::from(explorer_banks)));
@@ -931,6 +947,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             has_sidechain: false,
             has_spatial: false,
             has_override: !s.bus_overrides.is_empty(),
+            has_rtpc: false,
         })
         .collect();
     state.set_explorer_snapshots(ModelRc::new(VecModel::from(explorer_snapshots)));
@@ -948,6 +965,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             has_sidechain: false,
             has_spatial: false,
             has_override: false,
+            has_rtpc: false,
         })
         .collect();
     state.set_explorer_events(ModelRc::new(VecModel::from(explorer_events)));
@@ -965,6 +983,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             has_sidechain: false,
             has_spatial: false,
             has_override: false,
+            has_rtpc: false,
         })
         .collect();
     state.set_explorer_rtpc_params(ModelRc::new(VecModel::from(explorer_rtpc_params)));
@@ -982,9 +1001,219 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             has_sidechain: false,
             has_spatial: false,
             has_override: false,
+            has_rtpc: false,
         })
         .collect();
     state.set_explorer_assets(ModelRc::new(VecModel::from(explorer_assets)));
+}
+
+fn window_scale_factor(ui: &MainWindow) -> f64 {
+    f64::from(ui.window().scale_factor())
+}
+
+fn sync_rtpc_preview_only_to_ui(ui: &MainWindow, ctrl: &DesktopController, ctx: RtpcEditorContext) {
+    let state = ui.global::<AppState>();
+    let preview = ctrl.rtpc_curve_preview_with_dpr(ctx, window_scale_factor(ui));
+    let markers: Vec<RtpcCurveMarker> = preview
+        .markers
+        .into_iter()
+        .map(|mk| RtpcCurveMarker {
+            x_pct: mk.x_pct,
+            y_pct: mk.y_pct,
+            is_control_point: mk.is_control_point,
+        })
+        .collect();
+    let curve_image = match preview.image {
+        Some(buf) => slint::Image::from_rgba8(
+            slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                &buf.rgba, buf.width, buf.height,
+            ),
+        ),
+        None => slint::Image::default(),
+    };
+    let preview_struct = RtpcCurvePreview {
+        valid: preview.valid,
+        error_message: preview.error_message.into(),
+        svg_commands: preview.svg_commands.into(),
+        x_range_label: preview.x_range_label.into(),
+        y_range_label: preview.y_range_label.into(),
+        y_max_label: preview.y_max_label.into(),
+        y_min_label: preview.y_min_label.into(),
+        probe_active: preview.probe_active,
+        probe_x_pct: preview.probe_x_pct,
+        probe_y_pct: preview.probe_y_pct,
+        probe_label: preview.probe_label.into(),
+    };
+    let markers_model = ModelRc::new(VecModel::from(markers));
+    match ctx {
+        RtpcEditorContext::Bus => {
+            state.set_bus_rtpc_preview(preview_struct);
+            state.set_bus_rtpc_curve_image(curve_image);
+            state.set_bus_rtpc_preview_markers(markers_model);
+        }
+        RtpcEditorContext::SnapshotBus => {
+            state.set_snap_rtpc_preview(preview_struct);
+            state.set_snap_rtpc_curve_image(curve_image);
+            state.set_snap_rtpc_preview_markers(markers_model);
+        }
+        RtpcEditorContext::Sound => {
+            state.set_sound_rtpc_preview(preview_struct);
+            state.set_sound_rtpc_curve_image(curve_image);
+            state.set_sound_rtpc_preview_markers(markers_model);
+        }
+    }
+}
+
+fn sync_rtpc_context_to_ui(ui: &MainWindow, ctrl: &DesktopController, ctx: RtpcEditorContext) {
+    let state = ui.global::<AppState>();
+    let meta = ctrl.rtpc_section_meta(ctx);
+    let draft = ctrl.rtpc_draft(ctx);
+    let game_param_picker = ctrl.rtpc_game_param_picker(ctx);
+    let send_target_picker = ctrl.rtpc_send_target_picker(ctx);
+    let rows: Vec<RtpcBindingRow> = ctrl
+        .rtpc_binding_rows(ctx)
+        .into_iter()
+        .map(|row| RtpcBindingRow {
+            target_key: row.target_key.into(),
+            target_index: row.target_index,
+            game_param: row.game_param.into(),
+            curve_summary: row.curve_summary.into(),
+            send_target_bus: row.send_target_bus.into(),
+            smoothing_label: row.smoothing_label.into(),
+            selected: row.selected,
+        })
+        .collect();
+    let points: Vec<RtpcPointRow> = draft
+        .points
+        .iter()
+        .enumerate()
+        .map(|(idx, pt)| RtpcPointRow {
+            index: idx as i32,
+            x: pt.x.clone().into(),
+            y: pt.y.clone().into(),
+        })
+        .collect();
+    let meta_struct = RtpcSectionMeta {
+        enabled: meta.enabled,
+        guard_message: meta.guard_message.into(),
+        context_note: meta.context_note.into(),
+        context_note_is_warning: meta.context_note_is_warning,
+        binding_count: meta.binding_count,
+        editing_existing: meta.editing_existing,
+        target_quirk_hint: meta.target_quirk_hint.into(),
+        game_param_missing: game_param_picker.is_missing,
+        send_target_missing: send_target_picker.is_missing,
+        curve_mode_index: meta.curve_mode_index,
+    };
+
+    let bindings_model = ModelRc::new(VecModel::from(rows));
+    let points_model = ModelRc::new(VecModel::from(points));
+    let gp_opts = string_model(game_param_picker.options);
+    let st_opts = string_model(send_target_picker.options);
+
+    match ctx {
+        RtpcEditorContext::Bus => {
+            state.set_bus_rtpc_meta(meta_struct);
+            state.set_bus_rtpc_bindings(bindings_model);
+            state.set_bus_rtpc_points(points_model);
+            state.set_bus_rtpc_target_index(draft.target_index);
+            state.set_bus_rtpc_game_param(draft.game_param.clone().into());
+            state.set_bus_rtpc_game_param_options(gp_opts);
+            state.set_bus_rtpc_game_param_index(game_param_picker.selected_index);
+            state.set_bus_rtpc_send_target_options(st_opts);
+            state.set_bus_rtpc_send_target_index(send_target_picker.selected_index);
+            state.set_bus_rtpc_smoothing(draft.smoothing.clone().into());
+            state.set_bus_rtpc_preset_type_index(draft.preset_type_index);
+            state.set_bus_rtpc_preset_min_x(draft.preset_min_x.clone().into());
+            state.set_bus_rtpc_preset_max_x(draft.preset_max_x.clone().into());
+            state.set_bus_rtpc_preset_min_y(draft.preset_min_y.clone().into());
+            state.set_bus_rtpc_preset_max_y(draft.preset_max_y.clone().into());
+        }
+        RtpcEditorContext::SnapshotBus => {
+            state.set_snap_rtpc_meta(meta_struct);
+            state.set_snap_rtpc_bindings(bindings_model);
+            state.set_snap_rtpc_points(points_model);
+            state.set_snap_rtpc_target_index(draft.target_index);
+            state.set_snap_rtpc_game_param(draft.game_param.clone().into());
+            state.set_snap_rtpc_game_param_options(gp_opts);
+            state.set_snap_rtpc_game_param_index(game_param_picker.selected_index);
+            state.set_snap_rtpc_send_target_options(st_opts);
+            state.set_snap_rtpc_send_target_index(send_target_picker.selected_index);
+            state.set_snap_rtpc_smoothing(draft.smoothing.clone().into());
+            state.set_snap_rtpc_preset_type_index(draft.preset_type_index);
+            state.set_snap_rtpc_preset_min_x(draft.preset_min_x.clone().into());
+            state.set_snap_rtpc_preset_max_x(draft.preset_max_x.clone().into());
+            state.set_snap_rtpc_preset_min_y(draft.preset_min_y.clone().into());
+            state.set_snap_rtpc_preset_max_y(draft.preset_max_y.clone().into());
+        }
+        RtpcEditorContext::Sound => {
+            state.set_sound_rtpc_meta(meta_struct);
+            state.set_sound_rtpc_bindings(bindings_model);
+            state.set_sound_rtpc_points(points_model);
+            state.set_sound_rtpc_target_index(draft.target_index);
+            state.set_sound_rtpc_game_param(draft.game_param.clone().into());
+            state.set_sound_rtpc_game_param_options(gp_opts);
+            state.set_sound_rtpc_game_param_index(game_param_picker.selected_index);
+            state.set_sound_rtpc_send_target_options(st_opts);
+            state.set_sound_rtpc_send_target_index(send_target_picker.selected_index);
+            state.set_sound_rtpc_smoothing(draft.smoothing.clone().into());
+            state.set_sound_rtpc_preset_type_index(draft.preset_type_index);
+            state.set_sound_rtpc_preset_min_x(draft.preset_min_x.clone().into());
+            state.set_sound_rtpc_preset_max_x(draft.preset_max_x.clone().into());
+            state.set_sound_rtpc_preset_min_y(draft.preset_min_y.clone().into());
+            state.set_sound_rtpc_preset_max_y(draft.preset_max_y.clone().into());
+        }
+    }
+
+    sync_rtpc_preview_only_to_ui(ui, ctrl, ctx);
+}
+
+fn pull_rtpc_context_scalars(
+    ui: &MainWindow,
+    ctrl: &mut DesktopController,
+    ctx: RtpcEditorContext,
+) {
+    let state = ui.global::<AppState>();
+    let has_manifest = !ctrl.snapshot.rtpc_params.is_empty();
+    let draft = ctrl.rtpc_draft_mut(ctx);
+    match ctx {
+        RtpcEditorContext::Bus => {
+            if !has_manifest {
+                draft.game_param = state.get_bus_rtpc_game_param().into();
+            }
+            draft.smoothing = state.get_bus_rtpc_smoothing().into();
+            draft.preset_min_x = state.get_bus_rtpc_preset_min_x().into();
+            draft.preset_max_x = state.get_bus_rtpc_preset_max_x().into();
+            draft.preset_min_y = state.get_bus_rtpc_preset_min_y().into();
+            draft.preset_max_y = state.get_bus_rtpc_preset_max_y().into();
+        }
+        RtpcEditorContext::SnapshotBus => {
+            if !has_manifest {
+                draft.game_param = state.get_snap_rtpc_game_param().into();
+            }
+            draft.smoothing = state.get_snap_rtpc_smoothing().into();
+            draft.preset_min_x = state.get_snap_rtpc_preset_min_x().into();
+            draft.preset_max_x = state.get_snap_rtpc_preset_max_x().into();
+            draft.preset_min_y = state.get_snap_rtpc_preset_min_y().into();
+            draft.preset_max_y = state.get_snap_rtpc_preset_max_y().into();
+        }
+        RtpcEditorContext::Sound => {
+            if !has_manifest {
+                draft.game_param = state.get_sound_rtpc_game_param().into();
+            }
+            draft.smoothing = state.get_sound_rtpc_smoothing().into();
+            draft.preset_min_x = state.get_sound_rtpc_preset_min_x().into();
+            draft.preset_max_x = state.get_sound_rtpc_preset_max_x().into();
+            draft.preset_min_y = state.get_sound_rtpc_preset_min_y().into();
+            draft.preset_max_y = state.get_sound_rtpc_preset_max_y().into();
+        }
+    }
+}
+
+fn pull_rtpc_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
+    pull_rtpc_context_scalars(ui, ctrl, RtpcEditorContext::Bus);
+    pull_rtpc_context_scalars(ui, ctrl, RtpcEditorContext::SnapshotBus);
+    pull_rtpc_context_scalars(ui, ctrl, RtpcEditorContext::Sound);
 }
 
 macro_rules! bind_action {
@@ -2719,6 +2948,239 @@ fn main() -> Result<(), Box<dyn Error>> {
         |c: &mut DesktopController| c.confirm_unsaved_cancel()
     );
 
+    // Inline RTPC binding & curve editor callbacks (0=Bus, 1=SnapshotBus, 2=Sound)
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_rtpc_select_target(move |ctx_idx: i32, target_idx: i32| {
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(ctx) = RtpcEditorContext::from_index(ctx_idx)
+            {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_forms_from_ui(&ui, &mut c);
+                c.select_rtpc_target_index(ctx, target_idx);
+                sync_rtpc_context_to_ui(&ui, &c, ctx);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_rtpc_select_binding(move |ctx_idx: i32, target_idx: i32| {
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(ctx) = RtpcEditorContext::from_index(ctx_idx)
+            {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_forms_from_ui(&ui, &mut c);
+                c.select_rtpc_target_index(ctx, target_idx);
+                sync_rtpc_context_to_ui(&ui, &c, ctx);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_rtpc_pick_game_param(move |ctx_idx: i32, selection: SharedString| {
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(ctx) = RtpcEditorContext::from_index(ctx_idx)
+            {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_rtpc_context_scalars(&ui, &mut c, ctx);
+                c.pick_rtpc_game_param(ctx, selection.as_str());
+                sync_rtpc_context_to_ui(&ui, &c, ctx);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_rtpc_pick_send_target(move |ctx_idx: i32, selection: SharedString| {
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(ctx) = RtpcEditorContext::from_index(ctx_idx)
+            {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_rtpc_context_scalars(&ui, &mut c, ctx);
+                c.pick_rtpc_send_target(ctx, selection.as_str());
+                sync_rtpc_context_to_ui(&ui, &c, ctx);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_rtpc_set_curve_mode(move |ctx_idx: i32, mode_idx: i32| {
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(ctx) = RtpcEditorContext::from_index(ctx_idx)
+            {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_rtpc_context_scalars(&ui, &mut c, ctx);
+                c.set_rtpc_curve_mode(ctx, mode_idx);
+                sync_rtpc_context_to_ui(&ui, &c, ctx);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_rtpc_set_preset_type(move |ctx_idx: i32, preset_idx: i32| {
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(ctx) = RtpcEditorContext::from_index(ctx_idx)
+            {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_rtpc_context_scalars(&ui, &mut c, ctx);
+                c.set_rtpc_preset_type(ctx, preset_idx);
+                sync_rtpc_preview_only_to_ui(&ui, &c, ctx);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_rtpc_draft_edited(move |ctx_idx: i32| {
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(ctx) = RtpcEditorContext::from_index(ctx_idx)
+            {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_rtpc_context_scalars(&ui, &mut c, ctx);
+                sync_rtpc_preview_only_to_ui(&ui, &c, ctx);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_rtpc_point_x_edited(move |ctx_idx: i32, point_idx: i32, value: SharedString| {
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(ctx) = RtpcEditorContext::from_index(ctx_idx)
+                && let Ok(idx) = usize::try_from(point_idx)
+            {
+                let mut c = ctrl_ref.borrow_mut();
+                c.edit_rtpc_point_x(ctx, idx, value.into());
+                sync_rtpc_preview_only_to_ui(&ui, &c, ctx);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_rtpc_point_y_edited(move |ctx_idx: i32, point_idx: i32, value: SharedString| {
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(ctx) = RtpcEditorContext::from_index(ctx_idx)
+                && let Ok(idx) = usize::try_from(point_idx)
+            {
+                let mut c = ctrl_ref.borrow_mut();
+                c.edit_rtpc_point_y(ctx, idx, value.into());
+                sync_rtpc_preview_only_to_ui(&ui, &c, ctx);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_rtpc_add_point(move |ctx_idx: i32| {
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(ctx) = RtpcEditorContext::from_index(ctx_idx)
+            {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_rtpc_context_scalars(&ui, &mut c, ctx);
+                c.add_rtpc_point(ctx);
+                sync_rtpc_context_to_ui(&ui, &c, ctx);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_rtpc_remove_point(move |ctx_idx: i32, point_idx: i32| {
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(ctx) = RtpcEditorContext::from_index(ctx_idx)
+                && let Ok(idx) = usize::try_from(point_idx)
+            {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_rtpc_context_scalars(&ui, &mut c, ctx);
+                c.remove_rtpc_point(ctx, idx);
+                sync_rtpc_context_to_ui(&ui, &c, ctx);
+                if c.status_is_error {
+                    let state = ui.global::<AppState>();
+                    state.set_status_banner(c.status_banner.clone().into());
+                    state.set_status_is_error(true);
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_rtpc_probe_moved(move |ctx_idx: i32, u: f32| {
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(ctx) = RtpcEditorContext::from_index(ctx_idx)
+            {
+                let mut c = ctrl_ref.borrow_mut();
+                c.update_rtpc_probe(ctx, f64::from(u));
+                sync_rtpc_preview_only_to_ui(&ui, &c, ctx);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_rtpc_probe_cleared(move |ctx_idx: i32| {
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(ctx) = RtpcEditorContext::from_index(ctx_idx)
+            {
+                let mut c = ctrl_ref.borrow_mut();
+                c.clear_rtpc_probe(ctx);
+                sync_rtpc_preview_only_to_ui(&ui, &c, ctx);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_rtpc_canvas_resized(move |ctx_idx: i32, width: i32, height: i32| {
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(ctx) = RtpcEditorContext::from_index(ctx_idx)
+                && width > 0
+                && height > 0
+            {
+                let dpr = window_scale_factor(&ui);
+                let mut c = ctrl_ref.borrow_mut();
+                let dpr_changed = c.set_rtpc_canvas_dpr_all(dpr);
+                if c.set_rtpc_canvas_size(ctx, width as u32, height as u32, dpr) || dpr_changed {
+                    sync_rtpc_preview_only_to_ui(&ui, &c, ctx);
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_rtpc_save_binding(move |ctx_idx: i32| {
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(ctx) = RtpcEditorContext::from_index(ctx_idx)
+            {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_forms_from_ui(&ui, &mut c);
+                c.save_rtpc_binding(ctx);
+                sync_state_to_ui(&ui, &c);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_rtpc_remove_binding(move |ctx_idx: i32, target_idx: i32| {
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(ctx) = RtpcEditorContext::from_index(ctx_idx)
+            {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_forms_from_ui(&ui, &mut c);
+                c.remove_rtpc_binding_index(ctx, target_idx);
+                sync_state_to_ui(&ui, &c);
+            }
+        });
+    }
+
     {
         let ui_weak = ui.as_weak();
         let ctrl_ref = Rc::clone(&ctrl);
@@ -2735,6 +3197,16 @@ fn main() -> Result<(), Box<dyn Error>> {
                     sync_state_to_ui(&ui, &c);
                 }
                 slint::CloseRequestResponse::KeepWindowShown
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let state = ui.global::<AppState>();
+                state.set_rtpc_layout_sync_tick(state.get_rtpc_layout_sync_tick().wrapping_add(1));
             }
         });
     }

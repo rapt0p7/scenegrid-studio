@@ -138,7 +138,7 @@ component MixerChannelStrip inherits Rectangle {
     }
 
     width: 132px;
-    height: 332px;
+    height: 336px;
     horizontal-stretch: 0;
     vertical-stretch: 0;
     background: root.channel.is-selected ? Theme.bg-selected-subtle : Theme.bg-surface;
@@ -194,27 +194,40 @@ component MixerChannelStrip inherits Rectangle {
             }
         }
 
-        // 2. Sound count subheader
-        Rectangle {
-            height: 14px;
+        // 2. Sound count subheader + optional RTPC badge
+        HorizontalLayout {
+            height: Theme.badge-height;
+            vertical-stretch: 0;
+            spacing: 4px;
+            cross-axis-alignment: center;
 
-            count-touch := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.select-bus(root.channel.bus-id); }
-            }
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                height: Theme.badge-height;
 
-            HorizontalLayout {
-                cross-axis-alignment: center;
+                count-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.select-bus(root.channel.bus-id); }
+                }
 
                 Text {
+                    width: 100%;
+                    height: 100%;
                     text: root.channel.sound-count == 1 ? "1 snd" : "\{root.channel.sound-count} snd";
                     color: Theme.text-muted;
                     font-family: Theme.font-mono;
                     font-size: Theme.font-xs;
                     vertical-alignment: center;
-                    horizontal-stretch: 1;
                     overflow: elide;
                 }
+            }
+
+            if root.channel.has-rtpc : BadgePill {
+                label: root.channel.rtpc-is-override ? "RTPC OVR" : "RTPC";
+                fg: root.channel.rtpc-is-override ? Theme.override : Theme.info;
+                bg: root.channel.rtpc-is-override ? Theme.override-subtle : Theme.info-subtle;
+                border: root.channel.rtpc-is-override ? Theme.override-border : Theme.info-border;
             }
         }
 

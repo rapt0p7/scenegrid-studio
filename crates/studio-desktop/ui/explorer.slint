@@ -188,6 +188,13 @@ component TreeEntityItem inherits Rectangle {
             border: Theme.override-border;
         }
 
+        if root.item.has-rtpc : BadgePill {
+            label: "RTPC";
+            fg: Theme.info;
+            bg: Theme.info-subtle;
+            border: Theme.info-border;
+        }
+
         if root.item.subtitle != "" : Text {
             text: root.item.subtitle;
             color: Theme.text-muted;

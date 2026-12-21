@@ -23,11 +23,12 @@ use studio_core::operations::{
     EventActionCondition, EventActionInput, EventActionView, EventView, ExportConfigUpdate,
     HistoryStateView, LayerConfig, LayeredSoundUpsertInput, LeafSoundUpsertInput, OperationError,
     PackagingModeOption, ProjectMetadataUpdate, ProjectSnapshotView, RenameEntityOutcome,
-    RtpcParamUpsertInput, RtpcParamView, ScattererSoundUpsertInput, SnapshotBusOverrideInput,
+    RtpcBinding, RtpcBindings, RtpcCurve, RtpcCurvePresetType, RtpcParamUpsertInput, RtpcParamView,
+    RtpcPoint2D, RtpcTargetProperty, ScattererSoundUpsertInput, SnapshotBusOverrideInput,
     SnapshotBusOverrideView, SnapshotFilterOverride, SnapshotSendOverride, SnapshotView,
     SoundDuckingConfig, SoundKind, SoundView, SpatialConfig, SpatialDistanceModel,
     SpatialPanningModel, SpatialSetting, SwitchSoundUpsertInput, WavAssetUpsertInput,
-    diagnostics_to_views,
+    diagnostics_to_views, evaluate_rtpc_curve,
 };
 
 pub const TAB_BUSES: i32 = 0;
@@ -132,6 +133,272 @@ pub const PICKER_NONE_LABEL: &str = "(none)";
 pub const PICKER_MISSING_PREFIX: &str = "(missing) ";
 const DUCKING_SIDECHAIN_SUFFIX: &str = " [SC]";
 
+pub const RTPC_CONTEXT_BUS: i32 = 0;
+pub const RTPC_CONTEXT_SNAPSHOT_BUS: i32 = 1;
+pub const RTPC_CONTEXT_SOUND: i32 = 2;
+
+pub const RTPC_TARGET_GAIN_INDEX: i32 = 0;
+pub const RTPC_TARGET_FILTER_FREQ_INDEX: i32 = 1;
+pub const RTPC_TARGET_PAN_INDEX: i32 = 2;
+pub const RTPC_TARGET_PITCH_INDEX: i32 = 3;
+pub const RTPC_TARGET_SEND_LEVEL_INDEX: i32 = 4;
+
+pub const RTPC_CURVE_MODE_PRESET: i32 = 0;
+pub const RTPC_CURVE_MODE_POINTS: i32 = 1;
+
+pub const RTPC_PRESET_LINEAR_INDEX: i32 = 0;
+pub const RTPC_PRESET_LOG_INDEX: i32 = 1;
+pub const RTPC_PRESET_EXP_INDEX: i32 = 2;
+pub const RTPC_PRESET_SCURVE_INDEX: i32 = 3;
+
+const RTPC_CURVE_SAMPLE_SEGMENTS: usize = 48;
+const RTPC_PRESET_SEED_POINT_COUNT: usize = 5;
+const RTPC_VIEWBOX_MIN: f64 = 4.0;
+const RTPC_VIEWBOX_SPAN: f64 = 92.0;
+
+const RTPC_CANVAS_DEFAULT_LOGICAL_WIDTH: u32 = 720;
+const RTPC_CANVAS_DEFAULT_LOGICAL_HEIGHT: u32 = 138;
+const RTPC_CANVAS_MIN_LOGICAL_WIDTH: u32 = 160;
+const RTPC_CANVAS_MAX_LOGICAL_WIDTH: u32 = 4096;
+const RTPC_CANVAS_MIN_LOGICAL_HEIGHT: u32 = 80;
+const RTPC_CANVAS_MAX_LOGICAL_HEIGHT: u32 = 600;
+const RTPC_CANVAS_MIN_DPR: f64 = 1.0;
+const RTPC_CANVAS_MAX_DPR: f64 = 3.0;
+const RTPC_CANVAS_MAX_BUFFER_DIM: f64 = 3840.0;
+const RTPC_CANVAS_PAD_X_LOGICAL: f64 = 12.0;
+const RTPC_CANVAS_PAD_Y_LOGICAL: f64 = 10.0;
+const RTPC_AA_WIDTH_PX: f64 = 1.25;
+
+// RGB palette matching centralized tokens in crates/studio-desktop/ui/theme.slint.
+const RTPC_COLOR_BG_INPUT: [u8; 3] = [14, 14, 13];
+const RTPC_COLOR_BG_BOARD: [u8; 3] = [11, 11, 10];
+const RTPC_COLOR_BORDER_SUBTLE: [u8; 3] = [34, 34, 32];
+const RTPC_COLOR_BORDER_DEFAULT: [u8; 3] = [42, 42, 39];
+const RTPC_COLOR_BORDER_WIRE: [u8; 3] = [82, 82, 77];
+const RTPC_COLOR_ACCENT: [u8; 3] = [255, 106, 26];
+const RTPC_COLOR_ACCENT_BORDER: [u8; 3] = [154, 62, 13];
+const RTPC_COLOR_INFO: [u8; 3] = [63, 169, 245];
+const RTPC_COLOR_INK_WHITE: [u8; 3] = [255, 255, 255];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RtpcEditorContext {
+    Bus,
+    SnapshotBus,
+    Sound,
+}
+
+impl RtpcEditorContext {
+    pub const fn from_index(index: i32) -> Option<Self> {
+        match index {
+            RTPC_CONTEXT_BUS => Some(Self::Bus),
+            RTPC_CONTEXT_SNAPSHOT_BUS => Some(Self::SnapshotBus),
+            RTPC_CONTEXT_SOUND => Some(Self::Sound),
+            _ => None,
+        }
+    }
+}
+
+pub const fn rtpc_target_from_index(index: i32) -> Option<RtpcTargetProperty> {
+    match index {
+        RTPC_TARGET_GAIN_INDEX => Some(RtpcTargetProperty::Gain),
+        RTPC_TARGET_FILTER_FREQ_INDEX => Some(RtpcTargetProperty::FilterFrequency),
+        RTPC_TARGET_PAN_INDEX => Some(RtpcTargetProperty::Pan),
+        RTPC_TARGET_PITCH_INDEX => Some(RtpcTargetProperty::Pitch),
+        RTPC_TARGET_SEND_LEVEL_INDEX => Some(RtpcTargetProperty::SendLevel),
+        _ => None,
+    }
+}
+
+pub const fn index_from_rtpc_target(target: RtpcTargetProperty) -> i32 {
+    match target {
+        RtpcTargetProperty::Gain => RTPC_TARGET_GAIN_INDEX,
+        RtpcTargetProperty::FilterFrequency => RTPC_TARGET_FILTER_FREQ_INDEX,
+        RtpcTargetProperty::Pan => RTPC_TARGET_PAN_INDEX,
+        RtpcTargetProperty::Pitch => RTPC_TARGET_PITCH_INDEX,
+        RtpcTargetProperty::SendLevel => RTPC_TARGET_SEND_LEVEL_INDEX,
+    }
+}
+
+pub const fn rtpc_preset_from_index(index: i32) -> Option<RtpcCurvePresetType> {
+    match index {
+        RTPC_PRESET_LINEAR_INDEX => Some(RtpcCurvePresetType::Linear),
+        RTPC_PRESET_LOG_INDEX => Some(RtpcCurvePresetType::Logarithmic),
+        RTPC_PRESET_EXP_INDEX => Some(RtpcCurvePresetType::Exponential),
+        RTPC_PRESET_SCURVE_INDEX => Some(RtpcCurvePresetType::SCurve),
+        _ => None,
+    }
+}
+
+pub const fn index_from_rtpc_preset(preset: RtpcCurvePresetType) -> i32 {
+    match preset {
+        RtpcCurvePresetType::Linear => RTPC_PRESET_LINEAR_INDEX,
+        RtpcCurvePresetType::Logarithmic => RTPC_PRESET_LOG_INDEX,
+        RtpcCurvePresetType::Exponential => RTPC_PRESET_EXP_INDEX,
+        RtpcCurvePresetType::SCurve => RTPC_PRESET_SCURVE_INDEX,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RtpcPointDraft {
+    pub x: String,
+    pub y: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RtpcBindingEditorState {
+    pub target_index: i32,
+    pub game_param: String,
+    pub send_target_bus: String,
+    pub smoothing: String,
+    pub curve_mode_index: i32,
+    pub preset_type_index: i32,
+    pub preset_min_x: String,
+    pub preset_max_x: String,
+    pub preset_min_y: String,
+    pub preset_max_y: String,
+    pub points: Vec<RtpcPointDraft>,
+    pub points_are_unedited_default: bool,
+    pub probe_u: Option<f64>,
+    pub canvas_width: u32,
+    pub canvas_height: u32,
+    pub canvas_dpr: f64,
+}
+
+impl Default for RtpcBindingEditorState {
+    fn default() -> Self {
+        Self::default_for_target(RtpcTargetProperty::Gain)
+    }
+}
+
+impl RtpcBindingEditorState {
+    pub fn default_for_target(target: RtpcTargetProperty) -> Self {
+        Self {
+            target_index: index_from_rtpc_target(target),
+            game_param: String::new(),
+            send_target_bus: String::new(),
+            smoothing: String::new(),
+            curve_mode_index: RTPC_CURVE_MODE_PRESET,
+            preset_type_index: RTPC_PRESET_LINEAR_INDEX,
+            preset_min_x: "0".to_string(),
+            preset_max_x: "1".to_string(),
+            preset_min_y: "0".to_string(),
+            preset_max_y: "1".to_string(),
+            points: default_rtpc_points(),
+            points_are_unedited_default: true,
+            probe_u: None,
+            canvas_width: RTPC_CANVAS_DEFAULT_LOGICAL_WIDTH,
+            canvas_height: RTPC_CANVAS_DEFAULT_LOGICAL_HEIGHT,
+            canvas_dpr: 1.0,
+        }
+    }
+
+    pub fn from_binding(target: RtpcTargetProperty, binding: &RtpcBinding) -> Self {
+        let mut state = Self::default_for_target(target);
+        state.game_param = binding.game_param.clone();
+        state.send_target_bus = binding.send_target_bus.clone().unwrap_or_default();
+        state.smoothing = format_opt_f64(binding.smoothing);
+        match &binding.curve {
+            RtpcCurve::Preset {
+                curve_type,
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+            } => {
+                state.curve_mode_index = RTPC_CURVE_MODE_PRESET;
+                state.preset_type_index = index_from_rtpc_preset(*curve_type);
+                state.preset_min_x = format_rtpc_number(*min_x);
+                state.preset_max_x = format_rtpc_number(*max_x);
+                state.preset_min_y = format_rtpc_number(*min_y);
+                state.preset_max_y = format_rtpc_number(*max_y);
+                state.points = default_rtpc_points();
+                state.points_are_unedited_default = true;
+            }
+            RtpcCurve::Points(pts) => {
+                state.curve_mode_index = RTPC_CURVE_MODE_POINTS;
+                state.points = pts
+                    .iter()
+                    .map(|p| RtpcPointDraft {
+                        x: format_rtpc_number(p.x),
+                        y: format_rtpc_number(p.y),
+                    })
+                    .collect();
+                state.points_are_unedited_default = false;
+            }
+        }
+        state
+    }
+}
+
+fn default_rtpc_points() -> Vec<RtpcPointDraft> {
+    vec![
+        RtpcPointDraft {
+            x: "0".to_string(),
+            y: "0".to_string(),
+        },
+        RtpcPointDraft {
+            x: "1".to_string(),
+            y: "1".to_string(),
+        },
+    ]
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RtpcBindingRowView {
+    pub target_key: String,
+    pub target_index: i32,
+    pub game_param: String,
+    pub curve_summary: String,
+    pub send_target_bus: String,
+    pub smoothing_label: String,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RtpcCurveImageBuffer {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RtpcCurveMarkerView {
+    pub x_pct: f32,
+    pub y_pct: f32,
+    pub px: f64,
+    pub py: f64,
+    pub is_control_point: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RtpcCurvePreviewView {
+    pub valid: bool,
+    pub error_message: String,
+    pub svg_commands: String,
+    pub x_range_label: String,
+    pub y_range_label: String,
+    pub y_max_label: String,
+    pub y_min_label: String,
+    pub markers: Vec<RtpcCurveMarkerView>,
+    pub image: Option<RtpcCurveImageBuffer>,
+    pub probe_active: bool,
+    pub probe_x_pct: f32,
+    pub probe_y_pct: f32,
+    pub probe_label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RtpcSectionMetaView {
+    pub enabled: bool,
+    pub guard_message: String,
+    pub context_note: String,
+    pub context_note_is_warning: bool,
+    pub binding_count: i32,
+    pub editing_existing: bool,
+    pub target_quirk_hint: String,
+    pub curve_mode_index: i32,
+}
+
 /// Precomputed combo-box model and selection state for a single-entity reference picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReferencePickerOptions {
@@ -153,6 +420,9 @@ pub struct MixerChannelView {
     pub filter_detail: String,
     pub sidechain_enabled: bool,
     pub is_overridden: bool,
+    pub has_rtpc: bool,
+    pub rtpc_is_override: bool,
+    pub rtpc_badge: String,
     pub sends_summary: String,
     pub sound_count: i32,
 }
@@ -1072,6 +1342,9 @@ pub struct DesktopController {
     pub snapshot_form: SnapshotFormState,
     pub event_form: EventFormState,
     pub rtpc_form: RtpcParamFormState,
+    pub bus_rtpc_draft: RtpcBindingEditorState,
+    pub snapshot_rtpc_draft: RtpcBindingEditorState,
+    pub sound_rtpc_draft: RtpcBindingEditorState,
     pub asset_form: AssetFormState,
     pub batch_import: BatchWavImportState,
     pub bus_rename_input: String,
@@ -1154,6 +1427,9 @@ impl DesktopController {
             snapshot_form: default_snapshot_form(),
             event_form: EventFormState::default(),
             rtpc_form: RtpcParamFormState::default(),
+            bus_rtpc_draft: RtpcBindingEditorState::default(),
+            snapshot_rtpc_draft: RtpcBindingEditorState::default(),
+            sound_rtpc_draft: RtpcBindingEditorState::default(),
             asset_form: AssetFormState::default(),
             batch_import: BatchWavImportState::default(),
             bus_rename_input: String::new(),
@@ -1925,6 +2201,7 @@ impl DesktopController {
     pub fn reset_bus_form(&mut self) {
         self.bus_form = default_bus_form();
         self.bus_rename_input.clear();
+        self.bus_rtpc_draft = RtpcBindingEditorState::default();
     }
 
     pub fn set_bus_filter_type_index(&mut self, index: i32) {
@@ -2015,6 +2292,7 @@ impl DesktopController {
             Ok(()) => {
                 self.bus_form.id = trimmed_id;
                 self.finish_mutation("Saved bus configuration.");
+                self.sync_rtpc_draft_for_context(RtpcEditorContext::Bus, None);
             }
             Err(err) => self.handle_operation_error(err),
         }
@@ -2056,6 +2334,7 @@ impl DesktopController {
                     self.bus_form.filter_reverb_decay = format_opt_f64(*reverb_decay);
                 }
             }
+            self.sync_rtpc_draft_for_context(RtpcEditorContext::Bus, None);
         }
     }
 
@@ -2074,6 +2353,7 @@ impl DesktopController {
                             send_gain: "0.5".to_string(),
                             ..BusFormState::default()
                         };
+                        self.bus_rtpc_draft = RtpcBindingEditorState::default();
                     }
                 }
             }
@@ -2102,6 +2382,7 @@ impl DesktopController {
     pub fn reset_sound_form(&mut self) {
         self.sound_form = default_sound_form();
         self.sound_rename_input.clear();
+        self.sound_rtpc_draft = RtpcBindingEditorState::default();
     }
 
     pub fn active_sound_kind(&self) -> Option<SoundKind> {
@@ -2203,6 +2484,7 @@ impl DesktopController {
                 self.sound_form.layered_rate_draft = "1.0".to_string();
             }
         }
+        self.sound_rtpc_draft = RtpcBindingEditorState::default();
     }
 
     fn clear_container_source_draft(&mut self) {
@@ -2892,6 +3174,7 @@ impl DesktopController {
             Ok(()) => {
                 self.sound_form.id = trimmed_id.to_string();
                 self.finish_mutation("Saved leaf sound configuration.");
+                self.sync_rtpc_draft_for_context(RtpcEditorContext::Sound, None);
             }
             Err(err) => self.handle_operation_error(err),
         }
@@ -3268,6 +3551,7 @@ impl DesktopController {
                 self.sound_form.scatterer_max_polyphony.clear();
             }
             self.clear_scatterer_source_draft();
+            self.sync_rtpc_draft_for_context(RtpcEditorContext::Sound, None);
         }
     }
 
@@ -3336,6 +3620,7 @@ impl DesktopController {
     pub fn reset_snapshot_form(&mut self) {
         self.snapshot_form = default_snapshot_form();
         self.snapshot_rename_input.clear();
+        self.snapshot_rtpc_draft = RtpcBindingEditorState::default();
     }
 
     pub fn active_snapshot_id(&self) -> Option<&str> {
@@ -3435,6 +3720,7 @@ impl DesktopController {
         } else {
             self.clear_snapshot_send_draft();
         }
+        self.sync_rtpc_draft_for_context(RtpcEditorContext::SnapshotBus, None);
         true
     }
 
@@ -3510,6 +3796,7 @@ impl DesktopController {
                 self.finish_mutation(format!(
                     "Saved bus override '{bus_id}' in snapshot '{snapshot_id}'."
                 ));
+                self.sync_rtpc_draft_for_context(RtpcEditorContext::SnapshotBus, None);
             }
             Err(err) => self.handle_operation_error(err),
         }
@@ -3546,6 +3833,7 @@ impl DesktopController {
                 self.snapshot_form.bus_id.clear();
                 self.clear_snapshot_filter_draft();
                 self.clear_snapshot_send_draft();
+                self.snapshot_rtpc_draft = RtpcBindingEditorState::default();
             }
         }
     }
@@ -3734,6 +4022,7 @@ impl DesktopController {
                         self.snapshot_form.bus_id.clear();
                         self.clear_snapshot_filter_draft();
                         self.clear_snapshot_send_draft();
+                        self.snapshot_rtpc_draft = RtpcBindingEditorState::default();
                     }
                 }
             }
@@ -4936,6 +5225,7 @@ impl DesktopController {
             send_gain: "0.5".to_string(),
             ..BusFormState::default()
         };
+        self.bus_rtpc_draft = RtpcBindingEditorState::default();
         self.set_status_info("Ready to author a new bus.");
     }
 
@@ -5323,7 +5613,19 @@ impl DesktopController {
                         self.explorer_filter.clear();
                     }
                     self.select_bus(entity_id);
-                    self.set_status_info(format!("Jumped to bus '{entity_id}' ({}).", diag.code));
+                    if let Some(target) = parse_rtpc_target_from_field_path(field_path) {
+                        self.select_rtpc_target(RtpcEditorContext::Bus, target);
+                        self.set_status_info(format!(
+                            "Jumped to bus '{entity_id}' rtpc.{} ({}).",
+                            target.as_str(),
+                            diag.code
+                        ));
+                    } else {
+                        self.set_status_info(format!(
+                            "Jumped to bus '{entity_id}' ({}).",
+                            diag.code
+                        ));
+                    }
                 } else {
                     self.set_status_info(format!(
                         "Switched to Buses tab; bus '{entity_id}' is not in the current project ({}).",
@@ -5344,7 +5646,19 @@ impl DesktopController {
                         self.explorer_filter.clear();
                     }
                     self.select_sound(entity_id);
-                    self.set_status_info(format!("Jumped to sound '{entity_id}' ({}).", diag.code));
+                    if let Some(target) = parse_rtpc_target_from_field_path(field_path) {
+                        self.select_rtpc_target(RtpcEditorContext::Sound, target);
+                        self.set_status_info(format!(
+                            "Jumped to sound '{entity_id}' rtpc.{} ({}).",
+                            target.as_str(),
+                            diag.code
+                        ));
+                    } else {
+                        self.set_status_info(format!(
+                            "Jumped to sound '{entity_id}' ({}).",
+                            diag.code
+                        ));
+                    }
                 } else {
                     self.set_status_info(format!(
                         "Switched to Sounds tab; sound '{entity_id}' is not in the current project ({}).",
@@ -5404,6 +5718,13 @@ impl DesktopController {
                             self.populate_snapshot_send_draft(send_target, send_ov);
                             self.set_status_info(format!(
                                 "Jumped to snapshot '{entity_id}' bus override '{bus_id}' -> '{send_target}' ({}).",
+                                diag.code
+                            ));
+                        } else if let Some(target) = parse_rtpc_target_from_field_path(field_path) {
+                            self.select_rtpc_target(RtpcEditorContext::SnapshotBus, target);
+                            self.set_status_info(format!(
+                                "Jumped to snapshot '{entity_id}' bus override '{bus_id}' rtpc.{} ({}).",
+                                target.as_str(),
                                 diag.code
                             ));
                         } else {
@@ -5657,6 +5978,10 @@ impl DesktopController {
         self.global_voice_limit_input = format_opt_display(s.global_voice_limit);
         self.seed_input = format_opt_display(s.seed);
 
+        let prev_bus_rtpc_target = rtpc_target_from_index(self.bus_rtpc_draft.target_index);
+        let prev_snap_rtpc_target = rtpc_target_from_index(self.snapshot_rtpc_draft.target_index);
+        let prev_sound_rtpc_target = rtpc_target_from_index(self.sound_rtpc_draft.target_index);
+
         let prev_bus_id = self.bus_form.id.trim().to_string();
         if !prev_bus_id.is_empty() && self.snapshot.buses.iter().any(|b| b.id == prev_bus_id) {
             self.select_bus(&prev_bus_id);
@@ -5764,6 +6089,9 @@ impl DesktopController {
         } else {
             self.asset_form = AssetFormState::default();
         }
+        self.sync_rtpc_draft_for_context(RtpcEditorContext::Bus, prev_bus_rtpc_target);
+        self.sync_rtpc_draft_for_context(RtpcEditorContext::SnapshotBus, prev_snap_rtpc_target);
+        self.sync_rtpc_draft_for_context(RtpcEditorContext::Sound, prev_sound_rtpc_target);
         self.clear_rename_inputs();
     }
 
@@ -5996,6 +6324,11 @@ impl DesktopController {
                 ));
             }
             Ok(outcome) => {
+                let prev_bus_rtpc_target = rtpc_target_from_index(self.bus_rtpc_draft.target_index);
+                let prev_snap_rtpc_target =
+                    rtpc_target_from_index(self.snapshot_rtpc_draft.target_index);
+                let prev_sound_rtpc_target =
+                    rtpc_target_from_index(self.sound_rtpc_draft.target_index);
                 let prev_sound_id = self.active_sound_id().map(ToString::to_string);
                 let prev_snap_id = self.active_snapshot_id().map(ToString::to_string);
                 let prev_snap_bus_id = self.snapshot_form.bus_id.trim().to_string();
@@ -6046,8 +6379,23 @@ impl DesktopController {
                     }
                 }
                 if self.batch_import.bus_id.trim() == old_id {
-                    self.batch_import.bus_id = outcome.new_id;
+                    self.batch_import.bus_id = outcome.new_id.clone();
                 }
+                for draft in [
+                    &mut self.bus_rtpc_draft,
+                    &mut self.snapshot_rtpc_draft,
+                    &mut self.sound_rtpc_draft,
+                ] {
+                    if draft.send_target_bus.trim() == old_id {
+                        draft.send_target_bus = outcome.new_id.clone();
+                    }
+                }
+                self.sync_rtpc_draft_for_context(RtpcEditorContext::Bus, prev_bus_rtpc_target);
+                self.sync_rtpc_draft_for_context(
+                    RtpcEditorContext::SnapshotBus,
+                    prev_snap_rtpc_target,
+                );
+                self.sync_rtpc_draft_for_context(RtpcEditorContext::Sound, prev_sound_rtpc_target);
             }
             Err(err) => self.handle_operation_error(err),
         }
@@ -6239,6 +6587,11 @@ impl DesktopController {
                 ));
             }
             Ok(outcome) => {
+                let prev_bus_rtpc_target = rtpc_target_from_index(self.bus_rtpc_draft.target_index);
+                let prev_snap_rtpc_target =
+                    rtpc_target_from_index(self.snapshot_rtpc_draft.target_index);
+                let prev_sound_rtpc_target =
+                    rtpc_target_from_index(self.sound_rtpc_draft.target_index);
                 let prev_sound_id = self.active_sound_id().map(ToString::to_string);
 
                 self.finish_mutation(format_rename_banner("RTPC param", &outcome));
@@ -6274,9 +6627,24 @@ impl DesktopController {
                         self.event_form.rtpc_param = outcome.new_id.clone();
                     }
                     if self.event_form.condition_param.trim() == old_id {
-                        self.event_form.condition_param = outcome.new_id;
+                        self.event_form.condition_param = outcome.new_id.clone();
                     }
                 }
+                for draft in [
+                    &mut self.bus_rtpc_draft,
+                    &mut self.snapshot_rtpc_draft,
+                    &mut self.sound_rtpc_draft,
+                ] {
+                    if draft.game_param.trim() == old_id {
+                        draft.game_param = outcome.new_id.clone();
+                    }
+                }
+                self.sync_rtpc_draft_for_context(RtpcEditorContext::Bus, prev_bus_rtpc_target);
+                self.sync_rtpc_draft_for_context(
+                    RtpcEditorContext::SnapshotBus,
+                    prev_snap_rtpc_target,
+                );
+                self.sync_rtpc_draft_for_context(RtpcEditorContext::Sound, prev_sound_rtpc_target);
             }
             Err(err) => self.handle_operation_error(err),
         }
@@ -6421,6 +6789,7 @@ impl DesktopController {
         {
             self.select_snapshot_bus_override(&snap_id, &decoded);
         }
+        self.sync_rtpc_draft_for_context(RtpcEditorContext::SnapshotBus, None);
     }
 
     pub fn snapshot_send_target_picker(&self) -> ReferencePickerOptions {
@@ -6509,6 +6878,644 @@ impl DesktopController {
     pub fn pick_event_condition_param(&mut self, selection: &str) {
         let rtpc_ids = self.available_rtpc_param_ids();
         self.event_form.condition_param = decode_reference_picker_selection(selection, &rtpc_ids);
+    }
+
+    // ------------------------------------------------------------------
+    // Inline RTPC Binding & Curve Editor (Milestone 7.3)
+    // ------------------------------------------------------------------
+
+    pub fn rtpc_draft(&self, ctx: RtpcEditorContext) -> &RtpcBindingEditorState {
+        match ctx {
+            RtpcEditorContext::Bus => &self.bus_rtpc_draft,
+            RtpcEditorContext::SnapshotBus => &self.snapshot_rtpc_draft,
+            RtpcEditorContext::Sound => &self.sound_rtpc_draft,
+        }
+    }
+
+    pub fn rtpc_draft_mut(&mut self, ctx: RtpcEditorContext) -> &mut RtpcBindingEditorState {
+        match ctx {
+            RtpcEditorContext::Bus => &mut self.bus_rtpc_draft,
+            RtpcEditorContext::SnapshotBus => &mut self.snapshot_rtpc_draft,
+            RtpcEditorContext::Sound => &mut self.sound_rtpc_draft,
+        }
+    }
+
+    fn active_rtpc_bindings(&self, ctx: RtpcEditorContext) -> Option<&RtpcBindings> {
+        match ctx {
+            RtpcEditorContext::Bus => {
+                let bus_id = self.active_bus_id()?;
+                self.snapshot
+                    .buses
+                    .iter()
+                    .find(|b| b.id == bus_id)
+                    .map(|b| &b.rtpc)
+            }
+            RtpcEditorContext::SnapshotBus => {
+                let snap_id = self.active_snapshot_id()?;
+                let bus_id = self.snapshot_form.bus_id.trim();
+                self.existing_snapshot_bus_override(snap_id, bus_id)
+                    .map(|bo| &bo.rtpc)
+            }
+            RtpcEditorContext::Sound => {
+                let sound_id = self.active_sound_id()?;
+                let sound = self.snapshot.sounds.iter().find(|s| s.id == sound_id)?;
+                if matches!(
+                    sound.kind,
+                    SoundKind::Leaf
+                        | SoundKind::Container
+                        | SoundKind::Switch
+                        | SoundKind::Scatterer
+                ) {
+                    Some(&sound.rtpc)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    pub fn rtpc_section_meta(&self, ctx: RtpcEditorContext) -> RtpcSectionMetaView {
+        let draft = self.rtpc_draft(ctx);
+        let target = rtpc_target_from_index(draft.target_index).unwrap_or(RtpcTargetProperty::Gain);
+        let curve_mode_index = draft.curve_mode_index;
+
+        match ctx {
+            RtpcEditorContext::Bus => {
+                if self.active_bus_id().is_none() {
+                    return RtpcSectionMetaView {
+                        enabled: false,
+                        guard_message: "Save this bus first to attach RTPC bindings.".to_string(),
+                        context_note: String::new(),
+                        context_note_is_warning: false,
+                        binding_count: 0,
+                        editing_existing: false,
+                        target_quirk_hint: String::new(),
+                        curve_mode_index,
+                    };
+                }
+                let bindings = self.active_rtpc_bindings(ctx);
+                let count = bindings.map_or(0, |b| b.len() as i32);
+                let editing_existing = bindings.is_some_and(|b| b.contains_key(&target));
+                RtpcSectionMetaView {
+                    enabled: true,
+                    guard_message: String::new(),
+                    context_note: String::new(),
+                    context_note_is_warning: false,
+                    binding_count: count,
+                    editing_existing,
+                    target_quirk_hint: rtpc_target_quirk_hint(ctx, target).to_string(),
+                    curve_mode_index,
+                }
+            }
+            RtpcEditorContext::SnapshotBus => {
+                if self.active_snapshot_id().is_none() {
+                    return RtpcSectionMetaView {
+                        enabled: false,
+                        guard_message: "Save this snapshot first to attach RTPC bindings."
+                            .to_string(),
+                        context_note: String::new(),
+                        context_note_is_warning: false,
+                        binding_count: 0,
+                        editing_existing: false,
+                        target_quirk_hint: String::new(),
+                        curve_mode_index,
+                    };
+                }
+                let Some(bindings) = self.active_rtpc_bindings(ctx) else {
+                    return RtpcSectionMetaView {
+                        enabled: false,
+                        guard_message: "Save this bus override first to attach RTPC bindings."
+                            .to_string(),
+                        context_note: String::new(),
+                        context_note_is_warning: false,
+                        binding_count: 0,
+                        editing_existing: false,
+                        target_quirk_hint: String::new(),
+                        curve_mode_index,
+                    };
+                };
+                RtpcSectionMetaView {
+                    enabled: true,
+                    guard_message: String::new(),
+                    context_note: "Note: instant snapshot transitions (duration <= 0) skip bus RTPC binding at runtime.".to_string(),
+                    context_note_is_warning: false,
+                    binding_count: bindings.len() as i32,
+                    editing_existing: bindings.contains_key(&target),
+                    target_quirk_hint: rtpc_target_quirk_hint(ctx, target).to_string(),
+                    curve_mode_index,
+                }
+            }
+            RtpcEditorContext::Sound => {
+                let active_kind = self.active_sound_kind();
+                if active_kind == Some(SoundKind::Layered)
+                    || (self.active_sound_id().is_none()
+                        && self.sound_form.kind_index == SOUND_KIND_LAYERED_INDEX)
+                {
+                    return RtpcSectionMetaView {
+                        enabled: false,
+                        guard_message: "Layered sounds do not support inline RTPC bindings."
+                            .to_string(),
+                        context_note: String::new(),
+                        context_note_is_warning: false,
+                        binding_count: 0,
+                        editing_existing: false,
+                        target_quirk_hint: String::new(),
+                        curve_mode_index,
+                    };
+                }
+                if active_kind == Some(SoundKind::SmartLoop) {
+                    return RtpcSectionMetaView {
+                        enabled: false,
+                        guard_message: self.selected_deferred_sound_notice(),
+                        context_note: String::new(),
+                        context_note_is_warning: false,
+                        binding_count: 0,
+                        editing_existing: false,
+                        target_quirk_hint: String::new(),
+                        curve_mode_index,
+                    };
+                }
+                if self.active_sound_id().is_none() {
+                    return RtpcSectionMetaView {
+                        enabled: false,
+                        guard_message: "Save this sound first to attach RTPC bindings.".to_string(),
+                        context_note: String::new(),
+                        context_note_is_warning: false,
+                        binding_count: 0,
+                        editing_existing: false,
+                        target_quirk_hint: String::new(),
+                        curve_mode_index,
+                    };
+                }
+                let bindings = self.active_rtpc_bindings(ctx);
+                let count = bindings.map_or(0, |b| b.len() as i32);
+                let editing_existing = bindings.is_some_and(|b| b.contains_key(&target));
+                let (context_note, context_note_is_warning) = if active_kind
+                    == Some(SoundKind::Scatterer)
+                {
+                    (
+                            "Warning: Scatterer RTPC bindings are accepted by schema/export but ignored at runtime."
+                                .to_string(),
+                            true,
+                        )
+                } else {
+                    (String::new(), false)
+                };
+                RtpcSectionMetaView {
+                    enabled: true,
+                    guard_message: String::new(),
+                    context_note,
+                    context_note_is_warning,
+                    binding_count: count,
+                    editing_existing,
+                    target_quirk_hint: rtpc_target_quirk_hint(ctx, target).to_string(),
+                    curve_mode_index,
+                }
+            }
+        }
+    }
+
+    pub fn rtpc_binding_rows(&self, ctx: RtpcEditorContext) -> Vec<RtpcBindingRowView> {
+        let selected_target = rtpc_target_from_index(self.rtpc_draft(ctx).target_index)
+            .unwrap_or(RtpcTargetProperty::Gain);
+        let Some(bindings) = self.active_rtpc_bindings(ctx) else {
+            return Vec::new();
+        };
+        bindings
+            .iter()
+            .map(|(target, binding)| RtpcBindingRowView {
+                target_key: target.as_str().to_string(),
+                target_index: index_from_rtpc_target(*target),
+                game_param: binding.game_param.clone(),
+                curve_summary: format_rtpc_curve_summary(&binding.curve),
+                send_target_bus: binding.send_target_bus.clone().unwrap_or_default(),
+                smoothing_label: binding
+                    .smoothing
+                    .map_or_default(|ms| format!("{} ms", format_rtpc_number(ms))),
+                selected: *target == selected_target,
+            })
+            .collect()
+    }
+
+    pub fn rtpc_game_param_picker(&self, ctx: RtpcEditorContext) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_rtpc_param_ids(),
+            &self.rtpc_draft(ctx).game_param,
+            false,
+        )
+    }
+
+    pub fn rtpc_send_target_picker(&self, ctx: RtpcEditorContext) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_bus_ids(),
+            &self.rtpc_draft(ctx).send_target_bus,
+            false,
+        )
+    }
+
+    #[cfg(test)]
+    pub fn rtpc_curve_preview(&self, ctx: RtpcEditorContext) -> RtpcCurvePreviewView {
+        let draft = self.rtpc_draft(ctx);
+        compute_rtpc_curve_preview_with_dpr(draft, draft.canvas_dpr)
+    }
+
+    pub fn rtpc_curve_preview_with_dpr(
+        &self,
+        ctx: RtpcEditorContext,
+        dpr: f64,
+    ) -> RtpcCurvePreviewView {
+        compute_rtpc_curve_preview_with_dpr(self.rtpc_draft(ctx), dpr)
+    }
+
+    fn sync_rtpc_draft_for_context(
+        &mut self,
+        ctx: RtpcEditorContext,
+        preferred_target: Option<RtpcTargetProperty>,
+    ) {
+        let prev = self.rtpc_draft(ctx);
+        let prev_w = prev.canvas_width;
+        let prev_h = prev.canvas_height;
+        let prev_dpr = prev.canvas_dpr;
+        let current_target =
+            rtpc_target_from_index(prev.target_index).unwrap_or(RtpcTargetProperty::Gain);
+        let mut next_state = match self.active_rtpc_bindings(ctx) {
+            None => RtpcBindingEditorState::default(),
+            Some(bindings) => {
+                let target = if let Some(pref) = preferred_target {
+                    pref
+                } else if bindings.contains_key(&current_target) {
+                    current_target
+                } else if let Some(first) = bindings.keys().next().copied() {
+                    first
+                } else {
+                    RtpcTargetProperty::Gain
+                };
+                match bindings.get(&target) {
+                    Some(binding) => RtpcBindingEditorState::from_binding(target, binding),
+                    None => RtpcBindingEditorState::default_for_target(target),
+                }
+            }
+        };
+        next_state.canvas_width = prev_w;
+        next_state.canvas_height = prev_h;
+        next_state.canvas_dpr = prev_dpr;
+        *self.rtpc_draft_mut(ctx) = next_state;
+    }
+
+    pub fn select_rtpc_target(&mut self, ctx: RtpcEditorContext, target: RtpcTargetProperty) {
+        let prev = self.rtpc_draft(ctx);
+        let prev_w = prev.canvas_width;
+        let prev_h = prev.canvas_height;
+        let prev_dpr = prev.canvas_dpr;
+        let mut next_state = match self.active_rtpc_bindings(ctx).and_then(|b| b.get(&target)) {
+            Some(binding) => RtpcBindingEditorState::from_binding(target, binding),
+            None => RtpcBindingEditorState::default_for_target(target),
+        };
+        next_state.canvas_width = prev_w;
+        next_state.canvas_height = prev_h;
+        next_state.canvas_dpr = prev_dpr;
+        *self.rtpc_draft_mut(ctx) = next_state;
+    }
+
+    pub fn select_rtpc_target_index(&mut self, ctx: RtpcEditorContext, index: i32) {
+        if let Some(target) = rtpc_target_from_index(index) {
+            self.select_rtpc_target(ctx, target);
+        }
+    }
+
+    pub fn pick_rtpc_game_param(&mut self, ctx: RtpcEditorContext, selection: &str) {
+        let rtpc_ids = self.available_rtpc_param_ids();
+        self.rtpc_draft_mut(ctx).game_param =
+            decode_reference_picker_selection(selection, &rtpc_ids);
+    }
+
+    pub fn pick_rtpc_send_target(&mut self, ctx: RtpcEditorContext, selection: &str) {
+        let bus_ids = self.available_bus_ids();
+        self.rtpc_draft_mut(ctx).send_target_bus =
+            decode_reference_picker_selection(selection, &bus_ids);
+    }
+
+    pub fn set_rtpc_curve_mode(&mut self, ctx: RtpcEditorContext, mode_index: i32) {
+        let normalized = if mode_index == RTPC_CURVE_MODE_POINTS {
+            RTPC_CURVE_MODE_POINTS
+        } else {
+            RTPC_CURVE_MODE_PRESET
+        };
+        let draft = self.rtpc_draft_mut(ctx);
+        if normalized == RTPC_CURVE_MODE_POINTS
+            && draft.curve_mode_index != RTPC_CURVE_MODE_POINTS
+            && draft.points_are_unedited_default
+            && let Ok(preset) = parse_rtpc_draft_curve(draft)
+            && let RtpcCurve::Preset { min_x, max_x, .. } = preset
+        {
+            let mut seeded = Vec::with_capacity(RTPC_PRESET_SEED_POINT_COUNT);
+            let denom = (RTPC_PRESET_SEED_POINT_COUNT - 1) as f64;
+            let mut all_ok = true;
+            for i in 0..RTPC_PRESET_SEED_POINT_COUNT {
+                let x = min_x + ((i as f64) / denom) * (max_x - min_x);
+                if let Some(y) = evaluate_rtpc_curve(&preset, x)
+                    && y.is_finite()
+                {
+                    seeded.push(RtpcPointDraft {
+                        x: format_rtpc_number(x),
+                        y: format_rtpc_number(y),
+                    });
+                } else {
+                    all_ok = false;
+                    break;
+                }
+            }
+            if all_ok && seeded.len() >= 2 {
+                draft.points = seeded;
+            }
+        }
+        draft.curve_mode_index = normalized;
+        draft.probe_u = None;
+    }
+
+    pub fn set_rtpc_preset_type(&mut self, ctx: RtpcEditorContext, preset_index: i32) {
+        if rtpc_preset_from_index(preset_index).is_some() {
+            self.rtpc_draft_mut(ctx).preset_type_index = preset_index;
+        }
+    }
+
+    pub fn edit_rtpc_point_x(&mut self, ctx: RtpcEditorContext, index: usize, value: String) {
+        let draft = self.rtpc_draft_mut(ctx);
+        if let Some(pt) = draft.points.get_mut(index) {
+            pt.x = value;
+            draft.points_are_unedited_default = false;
+        }
+    }
+
+    pub fn edit_rtpc_point_y(&mut self, ctx: RtpcEditorContext, index: usize, value: String) {
+        let draft = self.rtpc_draft_mut(ctx);
+        if let Some(pt) = draft.points.get_mut(index) {
+            pt.y = value;
+            draft.points_are_unedited_default = false;
+        }
+    }
+
+    pub fn add_rtpc_point(&mut self, ctx: RtpcEditorContext) {
+        let draft = self.rtpc_draft_mut(ctx);
+        let parsed_xs: Vec<f64> = draft
+            .points
+            .iter()
+            .filter_map(|p| p.x.trim().parse::<f64>().ok().filter(|v| v.is_finite()))
+            .collect();
+        let next_x = match parsed_xs.as_slice() {
+            [] => 0.0,
+            [only] => only + 1.0,
+            [.., prev, last] => {
+                let step = last - prev;
+                if step.is_finite() && step > 0.0 {
+                    last + step
+                } else {
+                    last + 1.0
+                }
+            }
+        };
+        let next_y = draft
+            .points
+            .last()
+            .map_or_else(|| "1".to_string(), |p| p.y.clone());
+        draft.points.push(RtpcPointDraft {
+            x: format_rtpc_number(next_x),
+            y: next_y,
+        });
+        draft.points_are_unedited_default = false;
+    }
+
+    pub fn remove_rtpc_point(&mut self, ctx: RtpcEditorContext, index: usize) {
+        let draft = self.rtpc_draft_mut(ctx);
+        if draft.points.len() <= 2 {
+            self.set_error_banner("Points curve requires at least 2 control points.");
+            return;
+        }
+        if index < draft.points.len() {
+            draft.points.remove(index);
+            draft.points_are_unedited_default = false;
+        }
+    }
+
+    pub fn update_rtpc_probe(&mut self, ctx: RtpcEditorContext, u: f64) {
+        if u.is_finite() {
+            self.rtpc_draft_mut(ctx).probe_u = Some(u.clamp(0.0, 1.0));
+        }
+    }
+
+    pub fn clear_rtpc_probe(&mut self, ctx: RtpcEditorContext) {
+        self.rtpc_draft_mut(ctx).probe_u = None;
+    }
+
+    pub fn set_rtpc_canvas_size(
+        &mut self,
+        ctx: RtpcEditorContext,
+        width: u32,
+        height: u32,
+        dpr: f64,
+    ) -> bool {
+        let clamped_w = width.clamp(RTPC_CANVAS_MIN_LOGICAL_WIDTH, RTPC_CANVAS_MAX_LOGICAL_WIDTH);
+        let clamped_h = height.clamp(
+            RTPC_CANVAS_MIN_LOGICAL_HEIGHT,
+            RTPC_CANVAS_MAX_LOGICAL_HEIGHT,
+        );
+        let clamped_dpr = if dpr.is_finite() {
+            dpr.clamp(RTPC_CANVAS_MIN_DPR, RTPC_CANVAS_MAX_DPR)
+        } else {
+            1.0
+        };
+        let draft = self.rtpc_draft_mut(ctx);
+        if clamped_w != draft.canvas_width
+            || clamped_h != draft.canvas_height
+            || (clamped_dpr - draft.canvas_dpr).abs() > 1e-3
+        {
+            draft.canvas_width = clamped_w;
+            draft.canvas_height = clamped_h;
+            draft.canvas_dpr = clamped_dpr;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_rtpc_canvas_dpr_all(&mut self, dpr: f64) -> bool {
+        let clamped_dpr = if dpr.is_finite() {
+            dpr.clamp(RTPC_CANVAS_MIN_DPR, RTPC_CANVAS_MAX_DPR)
+        } else {
+            1.0
+        };
+        let mut changed = false;
+        for draft in [
+            &mut self.bus_rtpc_draft,
+            &mut self.snapshot_rtpc_draft,
+            &mut self.sound_rtpc_draft,
+        ] {
+            if (clamped_dpr - draft.canvas_dpr).abs() > 1e-3 {
+                draft.canvas_dpr = clamped_dpr;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn save_rtpc_binding(&mut self, ctx: RtpcEditorContext) {
+        let meta = self.rtpc_section_meta(ctx);
+        if !meta.enabled {
+            self.set_error_banner(meta.guard_message);
+            return;
+        }
+        let draft = self.rtpc_draft(ctx).clone();
+        let Some(target) = rtpc_target_from_index(draft.target_index) else {
+            self.set_error_banner(format!(
+                "Invalid RTPC target property index {}.",
+                draft.target_index
+            ));
+            return;
+        };
+        let game_param = draft.game_param.trim().to_string();
+        if game_param.is_empty() {
+            self.set_error_banner("Select or enter a Game Parameter ID before saving.");
+            return;
+        }
+        let smoothing = match parse_optional_f64(&draft.smoothing, "RTPC smoothing (ms)") {
+            Ok(Some(v)) if v < 0.0 => {
+                self.set_error_banner("RTPC smoothing (ms) must be >= 0.");
+                return;
+            }
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let send_target_bus = if target == RtpcTargetProperty::SendLevel {
+            let trimmed = draft.send_target_bus.trim().to_string();
+            if trimmed.is_empty() {
+                self.set_error_banner("Select a Send Target Bus for sendLevel RTPC bindings.");
+                return;
+            }
+            Some(trimmed)
+        } else {
+            None
+        };
+        let curve = match parse_rtpc_draft_curve(&draft) {
+            Ok(c) => c,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let mut binding = RtpcBinding::new(game_param, curve);
+        if let Some(bus_target) = send_target_bus {
+            binding = binding.with_send_target_bus(bus_target);
+        }
+        if let Some(ms) = smoothing {
+            binding = binding.with_smoothing(ms);
+        }
+
+        let (result, banner) = match ctx {
+            RtpcEditorContext::Bus => {
+                let bus_id = self.active_bus_id().unwrap_or_default().to_string();
+                let res = self.core.upsert_bus_rtpc_binding(&bus_id, target, binding);
+                (
+                    res,
+                    format!("Saved rtpc.{} binding on bus '{bus_id}'.", target.as_str()),
+                )
+            }
+            RtpcEditorContext::SnapshotBus => {
+                let snap_id = self.active_snapshot_id().unwrap_or_default().to_string();
+                let bus_id = self.snapshot_form.bus_id.trim().to_string();
+                let res = self
+                    .core
+                    .upsert_snapshot_bus_rtpc_binding(&snap_id, &bus_id, target, binding);
+                (
+                    res,
+                    format!(
+                        "Saved rtpc.{} binding on snapshot '{snap_id}' bus '{bus_id}'.",
+                        target.as_str()
+                    ),
+                )
+            }
+            RtpcEditorContext::Sound => {
+                let sound_id = self.active_sound_id().unwrap_or_default().to_string();
+                let res = self
+                    .core
+                    .upsert_sound_rtpc_binding(&sound_id, target, binding);
+                (
+                    res,
+                    format!(
+                        "Saved rtpc.{} binding on sound '{sound_id}'.",
+                        target.as_str()
+                    ),
+                )
+            }
+        };
+        match result {
+            Ok(()) => {
+                self.finish_mutation(banner);
+                self.sync_rtpc_draft_for_context(ctx, Some(target));
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn remove_rtpc_binding(&mut self, ctx: RtpcEditorContext, target: RtpcTargetProperty) {
+        let meta = self.rtpc_section_meta(ctx);
+        if !meta.enabled {
+            self.set_error_banner(meta.guard_message);
+            return;
+        }
+        let (result, banner) = match ctx {
+            RtpcEditorContext::Bus => {
+                let bus_id = self.active_bus_id().unwrap_or_default().to_string();
+                let res = self.core.remove_bus_rtpc_binding(&bus_id, target);
+                (
+                    res,
+                    format!(
+                        "Removed rtpc.{} binding from bus '{bus_id}'.",
+                        target.as_str()
+                    ),
+                )
+            }
+            RtpcEditorContext::SnapshotBus => {
+                let snap_id = self.active_snapshot_id().unwrap_or_default().to_string();
+                let bus_id = self.snapshot_form.bus_id.trim().to_string();
+                let res = self
+                    .core
+                    .remove_snapshot_bus_rtpc_binding(&snap_id, &bus_id, target);
+                (
+                    res,
+                    format!(
+                        "Removed rtpc.{} binding from snapshot '{snap_id}' bus '{bus_id}'.",
+                        target.as_str()
+                    ),
+                )
+            }
+            RtpcEditorContext::Sound => {
+                let sound_id = self.active_sound_id().unwrap_or_default().to_string();
+                let res = self.core.remove_sound_rtpc_binding(&sound_id, target);
+                (
+                    res,
+                    format!(
+                        "Removed rtpc.{} binding from sound '{sound_id}'.",
+                        target.as_str()
+                    ),
+                )
+            }
+        };
+        match result {
+            Ok(_) => {
+                self.finish_mutation(banner);
+                self.sync_rtpc_draft_for_context(ctx, None);
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn remove_rtpc_binding_index(&mut self, ctx: RtpcEditorContext, target_index: i32) {
+        if let Some(target) = rtpc_target_from_index(target_index) {
+            self.remove_rtpc_binding(ctx, target);
+        }
     }
 
     pub fn ducking_bus_picker_options(&self) -> Vec<String> {
@@ -6777,6 +7784,16 @@ impl DesktopController {
                         },
                     };
 
+                let rtpc_is_override = bus_override.is_some_and(|bo| !bo.rtpc.is_empty());
+                let has_rtpc = rtpc_is_override || !bus.rtpc.is_empty();
+                let rtpc_badge = if rtpc_is_override {
+                    "RTPC OVR".to_string()
+                } else if has_rtpc {
+                    "RTPC".to_string()
+                } else {
+                    String::new()
+                };
+
                 MixerChannelView {
                     bus_id: bus.id.clone(),
                     is_selected: bus.id == selected_bus_id,
@@ -6788,6 +7805,9 @@ impl DesktopController {
                     filter_detail,
                     sidechain_enabled: bus.sidechain.is_some_and(|sc| sc.enabled),
                     is_overridden,
+                    has_rtpc,
+                    rtpc_is_override,
+                    rtpc_badge,
                     sends_summary: resolve_mixer_sends_summary(bus, bus_override),
                     sound_count: sound_counts.get(bus.id.as_str()).copied().unwrap_or(0),
                 }
@@ -7167,6 +8187,7 @@ fn matches_bus_filter(bus: &BusView, needle_lower: &str) -> bool {
         })
         || contains_case_insensitive(&filter_summary, needle_lower)
         || contains_case_insensitive(sidechain_summary, needle_lower)
+        || matches_rtpc_bindings_filter(&bus.rtpc, needle_lower)
 }
 
 fn sound_kind_filter_token(kind: SoundKind) -> &'static str {
@@ -7230,6 +8251,7 @@ fn matches_sound_filter(sound: &SoundView, needle_lower: &str) -> bool {
         || matches_switch
         || matches_scatterer
         || (!m3_summary.is_empty() && contains_case_insensitive(&m3_summary, needle_lower))
+        || matches_rtpc_bindings_filter(&sound.rtpc, needle_lower)
 }
 
 fn matches_bank_filter(bank: &BankView, needle_lower: &str) -> bool {
@@ -7248,6 +8270,23 @@ fn matches_snapshot_filter(snap: &SnapshotView, needle_lower: &str) -> bool {
     let summary = format_snapshot_row_summary(snap);
     contains_case_insensitive(&snap.id, needle_lower)
         || contains_case_insensitive(&summary, needle_lower)
+        || snap
+            .bus_overrides
+            .iter()
+            .any(|bo| matches_rtpc_bindings_filter(&bo.rtpc, needle_lower))
+}
+
+fn matches_rtpc_bindings_filter(bindings: &RtpcBindings, needle_lower: &str) -> bool {
+    !bindings.is_empty()
+        && ("rtpc".contains(needle_lower)
+            || bindings.iter().any(|(target, binding)| {
+                contains_case_insensitive(target.as_str(), needle_lower)
+                    || contains_case_insensitive(&binding.game_param, needle_lower)
+                    || binding
+                        .send_target_bus
+                        .as_deref()
+                        .is_some_and(|bus| contains_case_insensitive(bus, needle_lower))
+            }))
 }
 
 fn matches_event_filter(evt: &EventView, needle_lower: &str) -> bool {
@@ -7351,6 +8390,789 @@ fn parse_event_action_index_from_field_path(field_path: &str, event_id: &str) ->
     };
     let (idx_str, _) = after_bracket.split_once(']')?;
     idx_str.parse::<usize>().ok()
+}
+
+fn parse_rtpc_target_from_field_path(field_path: &str) -> Option<RtpcTargetProperty> {
+    let (_, tail) = field_path.rsplit_once(".rtpc.")?;
+    let segment = tail.split('.').next()?;
+    RtpcTargetProperty::parse(segment)
+}
+
+pub fn format_rtpc_number(value: f64) -> String {
+    if !value.is_finite() {
+        return value.to_string();
+    }
+    let normalized = if value.abs() < 1e-12 { 0.0 } else { value };
+    let rounded = (normalized * 10_000.0).round() / 10_000.0;
+    let rounded = if rounded.abs() < 1e-12 { 0.0 } else { rounded };
+    let formatted = format!("{rounded:.4}");
+    let trimmed = formatted.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() || trimmed == "-0" {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn format_rtpc_curve_summary(curve: &RtpcCurve) -> String {
+    match curve {
+        RtpcCurve::Preset {
+            curve_type,
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+        } => format!(
+            "{} [{}..{}] -> [{}..{}]",
+            curve_type.as_str(),
+            format_rtpc_number(*min_x),
+            format_rtpc_number(*max_x),
+            format_rtpc_number(*min_y),
+            format_rtpc_number(*max_y),
+        ),
+        RtpcCurve::Points(points) => {
+            if points.len() < 2 || points.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+                return format!("{} pts (invalid)", points.len());
+            }
+            let (mut x_min, mut x_max) = (points[0].x, points[0].x);
+            let (mut y_min, mut y_max) = (points[0].y, points[0].y);
+            for pt in &points[1..] {
+                x_min = x_min.min(pt.x);
+                x_max = x_max.max(pt.x);
+                y_min = y_min.min(pt.y);
+                y_max = y_max.max(pt.y);
+            }
+            format!(
+                "{} pts [{}..{}] -> [{}..{}]",
+                points.len(),
+                format_rtpc_number(x_min),
+                format_rtpc_number(x_max),
+                format_rtpc_number(y_min),
+                format_rtpc_number(y_max),
+            )
+        }
+    }
+}
+
+pub fn parse_rtpc_draft_curve(draft: &RtpcBindingEditorState) -> Result<RtpcCurve, String> {
+    if draft.curve_mode_index == RTPC_CURVE_MODE_POINTS {
+        if draft.points.len() < 2 {
+            return Err("Points curve requires at least 2 control points.".to_string());
+        }
+        let mut parsed = Vec::with_capacity(draft.points.len());
+        for (idx, pt) in draft.points.iter().enumerate() {
+            let x = parse_required_f64(&pt.x, &format!("Point #{} X", idx + 1))?;
+            let y = parse_required_f64(&pt.y, &format!("Point #{} Y", idx + 1))?;
+            parsed.push(RtpcPoint2D::new(x, y));
+        }
+        for [a, b] in parsed.array_windows::<2>() {
+            if a.x >= b.x {
+                return Err(format!(
+                    "Points must have strictly increasing X values ({} >= {}).",
+                    format_rtpc_number(a.x),
+                    format_rtpc_number(b.x),
+                ));
+            }
+        }
+        Ok(RtpcCurve::points(parsed))
+    } else {
+        let curve_type = rtpc_preset_from_index(draft.preset_type_index).ok_or_else(|| {
+            format!(
+                "Invalid preset curve type index {}.",
+                draft.preset_type_index
+            )
+        })?;
+        let min_x = parse_required_f64(&draft.preset_min_x, "Preset Min X")?;
+        let max_x = parse_required_f64(&draft.preset_max_x, "Preset Max X")?;
+        let min_y = parse_required_f64(&draft.preset_min_y, "Preset Min Y")?;
+        let max_y = parse_required_f64(&draft.preset_max_y, "Preset Max Y")?;
+        if min_x >= max_x {
+            return Err(format!(
+                "Preset Min X ({}) must be strictly less than Max X ({}).",
+                format_rtpc_number(min_x),
+                format_rtpc_number(max_x),
+            ));
+        }
+        Ok(RtpcCurve::preset(curve_type, min_x, max_x, min_y, max_y))
+    }
+}
+
+fn invalid_rtpc_curve_preview(message: String) -> RtpcCurvePreviewView {
+    RtpcCurvePreviewView {
+        valid: false,
+        error_message: message,
+        svg_commands: String::new(),
+        x_range_label: "X: —".to_string(),
+        y_range_label: "Y: —".to_string(),
+        y_max_label: "—".to_string(),
+        y_min_label: "—".to_string(),
+        markers: Vec::new(),
+        image: None,
+        probe_active: false,
+        probe_x_pct: 0.0,
+        probe_y_pct: 0.0,
+        probe_label: String::new(),
+    }
+}
+
+#[inline]
+fn srgb_u8_to_linear(c: u8) -> f32 {
+    let s = f32::from(c) / 255.0;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[inline]
+fn srgb_rgb_to_linear(rgb: [u8; 3]) -> [f32; 3] {
+    [
+        srgb_u8_to_linear(rgb[0]),
+        srgb_u8_to_linear(rgb[1]),
+        srgb_u8_to_linear(rgb[2]),
+    ]
+}
+
+#[inline]
+fn linear_to_srgb_u8(lin: f32) -> u8 {
+    let c = lin.clamp(0.0, 1.0);
+    let s = if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+#[inline]
+fn smoothstep_aa(dist: f64, radius: f64, aa_width: f64) -> f32 {
+    let t = ((radius + aa_width * 0.5 - dist) / aa_width).clamp(0.0, 1.0);
+    (t * t * (3.0 - 2.0 * t)) as f32
+}
+
+struct LinearCanvas {
+    pixels: Vec<[f32; 3]>,
+    width: u32,
+    height: u32,
+}
+
+impl LinearCanvas {
+    fn new(width: u32, height: u32, bg_srgb: [u8; 3]) -> Self {
+        let bg_lin = srgb_rgb_to_linear(bg_srgb);
+        Self {
+            pixels: vec![bg_lin; (width as usize) * (height as usize)],
+            width,
+            height,
+        }
+    }
+
+    #[inline]
+    fn blend_pixel(&mut self, pixel_idx: usize, color_lin: [f32; 3], alpha: f32) {
+        let a = alpha.clamp(0.0, 1.0);
+        if a <= 0.0 {
+            return;
+        }
+        let inv = 1.0 - a;
+        let dst = &mut self.pixels[pixel_idx];
+        dst[0] = dst[0] * inv + color_lin[0] * a;
+        dst[1] = dst[1] * inv + color_lin[1] * a;
+        dst[2] = dst[2] * inv + color_lin[2] * a;
+    }
+
+    fn draw_aa_disc(&mut self, cx: f64, cy: f64, radius: f64, color_lin: [f32; 3], opacity: f32) {
+        let pad = radius + RTPC_AA_WIDTH_PX * 0.5 + 1.0;
+        let x0 = (cx - pad).floor().max(0.0) as u32;
+        let x1 = ((cx + pad).ceil().max(0.0) as u32).min(self.width.saturating_sub(1));
+        let y0 = (cy - pad).floor().max(0.0) as u32;
+        let y1 = ((cy + pad).ceil().max(0.0) as u32).min(self.height.saturating_sub(1));
+        let w = self.width as usize;
+        for iy in y0..=y1 {
+            let dy = (iy as f64 + 0.5) - cy;
+            let row = iy as usize * w;
+            for ix in x0..=x1 {
+                let dx = (ix as f64 + 0.5) - cx;
+                let dist = dx.hypot(dy);
+                let cov = smoothstep_aa(dist, radius, RTPC_AA_WIDTH_PX) * opacity;
+                if cov > 0.0 {
+                    self.blend_pixel(row + ix as usize, color_lin, cov);
+                }
+            }
+        }
+    }
+
+    fn draw_aa_hline(
+        &mut self,
+        x_start: f64,
+        x_end: f64,
+        y_center: f64,
+        half_thickness: f64,
+        color_lin: [f32; 3],
+        opacity: f32,
+    ) {
+        let x0 = x_start.floor().max(0.0) as u32;
+        let x1 = (x_end.ceil().max(0.0) as u32).min(self.width.saturating_sub(1));
+        let pad_y = half_thickness + RTPC_AA_WIDTH_PX * 0.5 + 1.0;
+        let y0 = (y_center - pad_y).floor().max(0.0) as u32;
+        let y1 = ((y_center + pad_y).ceil().max(0.0) as u32).min(self.height.saturating_sub(1));
+        let w = self.width as usize;
+        for iy in y0..=y1 {
+            let dy = ((iy as f64 + 0.5) - y_center).abs();
+            let cov_y = smoothstep_aa(dy, half_thickness, RTPC_AA_WIDTH_PX);
+            if cov_y <= 0.0 {
+                continue;
+            }
+            let row = iy as usize * w;
+            for ix in x0..=x1 {
+                let px = ix as f64 + 0.5;
+                let cov_x = (px - (x_start - 0.5))
+                    .min((x_end + 0.5) - px)
+                    .clamp(0.0, 1.0) as f32;
+                let cov = cov_x * cov_y * opacity;
+                if cov > 0.0 {
+                    self.blend_pixel(row + ix as usize, color_lin, cov);
+                }
+            }
+        }
+    }
+
+    fn draw_aa_vline(
+        &mut self,
+        x_center: f64,
+        y_start: f64,
+        y_end: f64,
+        half_thickness: f64,
+        color_lin: [f32; 3],
+        opacity: f32,
+    ) {
+        let pad_x = half_thickness + RTPC_AA_WIDTH_PX * 0.5 + 1.0;
+        let x0 = (x_center - pad_x).floor().max(0.0) as u32;
+        let x1 = ((x_center + pad_x).ceil().max(0.0) as u32).min(self.width.saturating_sub(1));
+        let y0 = y_start.floor().max(0.0) as u32;
+        let y1 = (y_end.ceil().max(0.0) as u32).min(self.height.saturating_sub(1));
+        let w = self.width as usize;
+        for iy in y0..=y1 {
+            let py = iy as f64 + 0.5;
+            let cov_y = (py - (y_start - 0.5))
+                .min((y_end + 0.5) - py)
+                .clamp(0.0, 1.0) as f32;
+            if cov_y <= 0.0 {
+                continue;
+            }
+            let row = iy as usize * w;
+            for ix in x0..=x1 {
+                let dx = ((ix as f64 + 0.5) - x_center).abs();
+                let cov_x = smoothstep_aa(dx, half_thickness, RTPC_AA_WIDTH_PX);
+                let cov = cov_x * cov_y * opacity;
+                if cov > 0.0 {
+                    self.blend_pixel(row + ix as usize, color_lin, cov);
+                }
+            }
+        }
+    }
+
+    fn into_rgba_buffer(self) -> RtpcCurveImageBuffer {
+        let mut rgba = Vec::with_capacity(self.pixels.len() * 4);
+        for px in self.pixels {
+            rgba.extend_from_slice(&[
+                linear_to_srgb_u8(px[0]),
+                linear_to_srgb_u8(px[1]),
+                linear_to_srgb_u8(px[2]),
+                255,
+            ]);
+        }
+        RtpcCurveImageBuffer {
+            width: self.width,
+            height: self.height,
+            rgba,
+        }
+    }
+}
+
+fn distance_point_to_segment(px: f64, py: f64, x0: f64, y0: f64, x1: f64, y1: f64) -> f64 {
+    let vx = x1 - x0;
+    let vy = y1 - y0;
+    let len_sq = vx * vx + vy * vy;
+    if len_sq <= 1e-12 {
+        return (px - x0).hypot(py - y0);
+    }
+    let t = (((px - x0) * vx + (py - y0) * vy) / len_sq).clamp(0.0, 1.0);
+    let proj_x = x0 + t * vx;
+    let proj_y = y0 + t * vy;
+    (px - proj_x).hypot(py - proj_y)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "self-contained RGBA curve rasterizer keeps all geometry parameters explicit in one place"
+)]
+fn render_rtpc_curve_rgba(
+    buf_w: u32,
+    buf_h: u32,
+    scale: f64,
+    plot_left: f64,
+    plot_right: f64,
+    plot_top: f64,
+    plot_bottom: f64,
+    polyline_px: &[(f64, f64)],
+    markers_px: &[(f64, f64, bool)],
+    probe_px: Option<(f64, f64)>,
+) -> RtpcCurveImageBuffer {
+    let pixel_count = (buf_w as usize) * (buf_h as usize);
+    let mut canvas = LinearCanvas::new(buf_w, buf_h, RTPC_COLOR_BG_INPUT);
+
+    let bg_board_lin = srgb_rgb_to_linear(RTPC_COLOR_BG_BOARD);
+    let bg_input_lin = srgb_rgb_to_linear(RTPC_COLOR_BG_INPUT);
+    let border_subtle_lin = srgb_rgb_to_linear(RTPC_COLOR_BORDER_SUBTLE);
+    let border_default_lin = srgb_rgb_to_linear(RTPC_COLOR_BORDER_DEFAULT);
+    let border_wire_lin = srgb_rgb_to_linear(RTPC_COLOR_BORDER_WIRE);
+    let accent_lin = srgb_rgb_to_linear(RTPC_COLOR_ACCENT);
+    let accent_border_lin = srgb_rgb_to_linear(RTPC_COLOR_ACCENT_BORDER);
+    let info_lin = srgb_rgb_to_linear(RTPC_COLOR_INFO);
+    let ink_white_lin = srgb_rgb_to_linear(RTPC_COLOR_INK_WHITE);
+
+    let plot_w = (plot_right - plot_left).max(1.0);
+    let plot_h = (plot_bottom - plot_top).max(1.0);
+    // Crisp 1-physical-px grid lines (half-thickness 0.5px) inside plot bounds.
+    let grid_half_w = 0.5;
+
+    for (idx, frac) in [0.0_f64, 0.25, 0.5, 0.75, 1.0].into_iter().enumerate() {
+        let color_lin = if idx == 2 {
+            border_default_lin
+        } else {
+            border_subtle_lin
+        };
+        let gy = plot_top + frac * plot_h;
+        let gx = plot_left + frac * plot_w;
+        canvas.draw_aa_hline(plot_left, plot_right, gy, grid_half_w, color_lin, 1.0);
+        canvas.draw_aa_vline(gx, plot_top, plot_bottom, grid_half_w, color_lin, 1.0);
+    }
+
+    // Subtle vertical gradient fill under the curve down to plot_bottom.
+    if polyline_px.len() >= 2 {
+        let col_start = plot_left.floor().max(0.0) as u32;
+        let col_end = (plot_right.ceil().max(0.0) as u32).min(buf_w.saturating_sub(1));
+        let row_start = plot_top.floor().max(0.0) as u32;
+        let row_end = (plot_bottom.ceil().max(0.0) as u32).min(buf_h.saturating_sub(1));
+        let mut seg_idx = 0usize;
+        let w = buf_w as usize;
+
+        for ix in col_start..=col_end {
+            let x = ix as f64 + 0.5;
+            if x < plot_left - 0.5 || x > plot_right + 0.5 {
+                continue;
+            }
+            while seg_idx + 2 < polyline_px.len() && polyline_px[seg_idx + 1].0 < x {
+                seg_idx += 1;
+            }
+            let (x0, y0) = polyline_px[seg_idx];
+            let (x1, y1) = polyline_px[seg_idx + 1];
+            let curve_y = if (x1 - x0).abs() <= 1e-12 {
+                y0.min(y1)
+            } else {
+                let t = ((x - x0) / (x1 - x0)).clamp(0.0, 1.0);
+                y0 + t * (y1 - y0)
+            };
+            let fill_top = curve_y.clamp(plot_top, plot_bottom);
+            for iy in row_start..=row_end {
+                let y = iy as f64 + 0.5;
+                if y < fill_top - 0.5 || y > plot_bottom + 0.5 {
+                    continue;
+                }
+                let cov = (y - (fill_top - 0.5))
+                    .min((plot_bottom + 0.5) - y)
+                    .clamp(0.0, 1.0);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let v_t = ((plot_bottom - y) / plot_h).clamp(0.0, 1.0);
+                let alpha = ((0.015 + 0.095 * v_t) * cov) as f32;
+                canvas.blend_pixel(iy as usize * w + ix as usize, accent_lin, alpha);
+            }
+        }
+    }
+
+    // Unified single-pass minimum-distance field stroke (eliminates joint artifacts & aliasing).
+    let mut min_dist = vec![f32::INFINITY; pixel_count];
+    let stroke_half_w = 1.0 * scale;
+    let margin = stroke_half_w + RTPC_AA_WIDTH_PX * 0.5 + 1.0;
+    let w = buf_w as usize;
+    for &[p0, p1] in polyline_px.array_windows::<2>() {
+        let min_x = p0.0.min(p1.0) - margin;
+        let max_x = p0.0.max(p1.0) + margin;
+        let min_y = p0.1.min(p1.1) - margin;
+        let max_y = p0.1.max(p1.1) + margin;
+        let ix0 = min_x.floor().max(0.0) as u32;
+        let ix1 = (max_x.ceil().max(0.0) as u32).min(buf_w.saturating_sub(1));
+        let iy0 = min_y.floor().max(0.0) as u32;
+        let iy1 = (max_y.ceil().max(0.0) as u32).min(buf_h.saturating_sub(1));
+        for iy in iy0..=iy1 {
+            let py = iy as f64 + 0.5;
+            let row = iy as usize * w;
+            for ix in ix0..=ix1 {
+                let px = ix as f64 + 0.5;
+                let dist = distance_point_to_segment(px, py, p0.0, p0.1, p1.0, p1.1) as f32;
+                let slot = &mut min_dist[row + ix as usize];
+                if dist < *slot {
+                    *slot = dist;
+                }
+            }
+        }
+    }
+    for (pixel_idx, &d_min) in min_dist.iter().enumerate() {
+        if d_min.is_finite() {
+            let cov = smoothstep_aa(f64::from(d_min), stroke_half_w, RTPC_AA_WIDTH_PX);
+            if cov > 0.0 {
+                canvas.blend_pixel(pixel_idx, accent_lin, cov);
+            }
+        }
+    }
+
+    // True circular smoothstep-AA markers centered on exact floating-point vertex coordinates.
+    for &(mx, my, is_control_point) in markers_px {
+        if is_control_point {
+            canvas.draw_aa_disc(mx, my, 5.0 * scale, bg_board_lin, 1.0);
+            canvas.draw_aa_disc(mx, my, 4.0 * scale, accent_lin, 1.0);
+            canvas.draw_aa_disc(mx, my, 1.8 * scale, bg_input_lin, 1.0);
+        } else {
+            canvas.draw_aa_disc(mx, my, 4.5 * scale, bg_board_lin, 1.0);
+            canvas.draw_aa_disc(mx, my, 3.5 * scale, info_lin, 1.0);
+            canvas.draw_aa_disc(mx, my, 1.5 * scale, bg_input_lin, 1.0);
+        }
+    }
+
+    // Non-mutating hover/scrub probe crosshair + dot.
+    if let Some((px, py)) = probe_px {
+        canvas.draw_aa_vline(
+            px,
+            plot_top,
+            plot_bottom,
+            0.55 * scale,
+            accent_border_lin,
+            0.75,
+        );
+        canvas.draw_aa_hline(
+            plot_left,
+            plot_right,
+            py,
+            0.55 * scale,
+            border_wire_lin,
+            0.45,
+        );
+        canvas.draw_aa_disc(px, py, 5.8 * scale, bg_board_lin, 1.0);
+        canvas.draw_aa_disc(px, py, 4.8 * scale, accent_lin, 1.0);
+        canvas.draw_aa_disc(px, py, 2.4 * scale, ink_white_lin, 1.0);
+    }
+
+    canvas.into_rgba_buffer()
+}
+
+#[cfg(test)]
+pub fn compute_rtpc_curve_preview(draft: &RtpcBindingEditorState) -> RtpcCurvePreviewView {
+    compute_rtpc_curve_preview_with_dpr(draft, draft.canvas_dpr)
+}
+
+pub fn compute_rtpc_curve_preview_with_dpr(
+    draft: &RtpcBindingEditorState,
+    dpr_override: f64,
+) -> RtpcCurvePreviewView {
+    let curve = match parse_rtpc_draft_curve(draft) {
+        Ok(c) => c,
+        Err(msg) => return invalid_rtpc_curve_preview(msg),
+    };
+
+    let (x_min, x_max) = match &curve {
+        RtpcCurve::Preset { min_x, max_x, .. } => (*min_x, *max_x),
+        RtpcCurve::Points(pts) => (pts[0].x, pts[pts.len() - 1].x),
+    };
+    let x_span = x_max - x_min;
+    if !x_span.is_finite() || x_span <= 0.0 {
+        return invalid_rtpc_curve_preview(
+            "Curve X range must be finite and positive.".to_string(),
+        );
+    }
+
+    let mut samples = Vec::with_capacity(RTPC_CURVE_SAMPLE_SEGMENTS + 1);
+    for i in 0..=RTPC_CURVE_SAMPLE_SEGMENTS {
+        let t = (i as f64) / (RTPC_CURVE_SAMPLE_SEGMENTS as f64);
+        let x = x_min + t * x_span;
+        let Some(y) = evaluate_rtpc_curve(&curve, x) else {
+            return invalid_rtpc_curve_preview(
+                "Unable to evaluate RTPC curve across the X range.".to_string(),
+            );
+        };
+        if !y.is_finite() {
+            return invalid_rtpc_curve_preview(
+                "RTPC curve produced a non-finite Y value.".to_string(),
+            );
+        }
+        samples.push((x, y));
+    }
+
+    let mut y_lo = samples[0].1;
+    let mut y_hi = samples[0].1;
+    for &(_, y) in &samples[1..] {
+        y_lo = y_lo.min(y);
+        y_hi = y_hi.max(y);
+    }
+    match &curve {
+        RtpcCurve::Preset { min_y, max_y, .. } => {
+            y_lo = y_lo.min(*min_y).min(*max_y);
+            y_hi = y_hi.max(*min_y).max(*max_y);
+        }
+        RtpcCurve::Points(pts) => {
+            for pt in pts {
+                y_lo = y_lo.min(pt.y);
+                y_hi = y_hi.max(pt.y);
+            }
+        }
+    }
+
+    let is_flat = (y_hi - y_lo).abs() <= 1e-12;
+    let map_x = |x: f64| -> f64 { RTPC_VIEWBOX_MIN + ((x - x_min) / x_span) * RTPC_VIEWBOX_SPAN };
+    let map_y = |y: f64| -> f64 {
+        if is_flat {
+            50.0
+        } else {
+            (RTPC_VIEWBOX_MIN + RTPC_VIEWBOX_SPAN)
+                - ((y - y_lo) / (y_hi - y_lo)) * RTPC_VIEWBOX_SPAN
+        }
+    };
+
+    let mut svg_commands = String::with_capacity(samples.len() * 16);
+    for (idx, &(x, y)) in samples.iter().enumerate() {
+        let sx = map_x(x);
+        let sy = map_y(y);
+        if !sx.is_finite() || !sy.is_finite() {
+            return invalid_rtpc_curve_preview(
+                "RTPC curve coordinates overflowed preview bounds.".to_string(),
+            );
+        }
+        if idx == 0 {
+            let _ = write!(svg_commands, "M {sx:.2} {sy:.2}");
+        } else {
+            let _ = write!(svg_commands, " L {sx:.2} {sy:.2}");
+        }
+    }
+
+    // Exact 1:1 physical pixel coordinate system (uniform safety cap preserves aspect ratio).
+    let logical_w = f64::from(
+        draft
+            .canvas_width
+            .clamp(RTPC_CANVAS_MIN_LOGICAL_WIDTH, RTPC_CANVAS_MAX_LOGICAL_WIDTH),
+    );
+    let logical_h = f64::from(draft.canvas_height.clamp(
+        RTPC_CANVAS_MIN_LOGICAL_HEIGHT,
+        RTPC_CANVAS_MAX_LOGICAL_HEIGHT,
+    ));
+    let dpr = if dpr_override.is_finite() {
+        dpr_override.clamp(RTPC_CANVAS_MIN_DPR, RTPC_CANVAS_MAX_DPR)
+    } else {
+        1.0
+    };
+    let raw_w = logical_w * dpr;
+    let raw_h = logical_h * dpr;
+    let max_raw = raw_w.max(raw_h);
+    let uniform_cap = if max_raw > RTPC_CANVAS_MAX_BUFFER_DIM {
+        RTPC_CANVAS_MAX_BUFFER_DIM / max_raw
+    } else {
+        1.0
+    };
+    let scale = dpr * uniform_cap;
+    let buf_w = (logical_w * scale).round().max(1.0) as u32;
+    let buf_h = (logical_h * scale).round().max(1.0) as u32;
+    let pad_x = RTPC_CANVAS_PAD_X_LOGICAL * scale;
+    let pad_y = RTPC_CANVAS_PAD_Y_LOGICAL * scale;
+    let plot_left = pad_x;
+    let plot_right = (f64::from(buf_w) - pad_x).max(plot_left + 1.0);
+    let plot_top = pad_y;
+    let plot_bottom = (f64::from(buf_h) - pad_y).max(plot_top + 1.0);
+    let plot_w = plot_right - plot_left;
+    let plot_h = plot_bottom - plot_top;
+
+    let map_px = |x: f64| -> f64 { plot_left + ((x - x_min) / x_span) * plot_w };
+    let map_py = |y: f64| -> f64 {
+        if is_flat {
+            plot_top + 0.5 * plot_h
+        } else {
+            plot_bottom - ((y - y_lo) / (y_hi - y_lo)) * plot_h
+        }
+    };
+
+    let preset_segments = ((buf_w / 2) as usize).clamp(160, 640);
+    let polyline_px: Vec<(f64, f64)> = match &curve {
+        RtpcCurve::Preset { .. } => {
+            let mut pts = Vec::with_capacity(preset_segments + 1);
+            for i in 0..=preset_segments {
+                let t = (i as f64) / (preset_segments as f64);
+                let x = x_min + t * x_span;
+                let Some(y) = evaluate_rtpc_curve(&curve, x) else {
+                    return invalid_rtpc_curve_preview(
+                        "Unable to evaluate RTPC curve across the X range.".to_string(),
+                    );
+                };
+                if !y.is_finite() {
+                    return invalid_rtpc_curve_preview(
+                        "RTPC curve produced a non-finite Y value.".to_string(),
+                    );
+                }
+                pts.push((map_px(x), map_py(y)));
+            }
+            pts
+        }
+        RtpcCurve::Points(pts) => {
+            let mut verts = Vec::with_capacity(pts.len());
+            for pt in pts {
+                let Some(y) = evaluate_rtpc_curve(&curve, pt.x) else {
+                    return invalid_rtpc_curve_preview(
+                        "Unable to evaluate RTPC curve at a control point.".to_string(),
+                    );
+                };
+                if !y.is_finite() {
+                    return invalid_rtpc_curve_preview(
+                        "RTPC curve produced a non-finite Y value.".to_string(),
+                    );
+                }
+                verts.push((map_px(pt.x), map_py(y)));
+            }
+            verts
+        }
+    };
+
+    let (markers, markers_px): (Vec<RtpcCurveMarkerView>, Vec<(f64, f64, bool)>) = match &curve {
+        RtpcCurve::Points(pts) => {
+            let mut views = Vec::with_capacity(pts.len());
+            let mut raw = Vec::with_capacity(pts.len());
+            for &(mx, my) in &polyline_px {
+                views.push(RtpcCurveMarkerView {
+                    x_pct: (mx / f64::from(buf_w)) as f32,
+                    y_pct: (my / f64::from(buf_h)) as f32,
+                    px: mx,
+                    py: my,
+                    is_control_point: true,
+                });
+                raw.push((mx, my, true));
+            }
+            (views, raw)
+        }
+        RtpcCurve::Preset { .. } => {
+            let first_px = polyline_px[0];
+            let last_px = polyline_px[polyline_px.len() - 1];
+            let views = vec![
+                RtpcCurveMarkerView {
+                    x_pct: (first_px.0 / f64::from(buf_w)) as f32,
+                    y_pct: (first_px.1 / f64::from(buf_h)) as f32,
+                    px: first_px.0,
+                    py: first_px.1,
+                    is_control_point: false,
+                },
+                RtpcCurveMarkerView {
+                    x_pct: (last_px.0 / f64::from(buf_w)) as f32,
+                    y_pct: (last_px.1 / f64::from(buf_h)) as f32,
+                    px: last_px.0,
+                    py: last_px.1,
+                    is_control_point: false,
+                },
+            ];
+            let raw = vec![
+                (first_px.0, first_px.1, false),
+                (last_px.0, last_px.1, false),
+            ];
+            (views, raw)
+        }
+    };
+
+    let (probe_active, probe_x_pct, probe_y_pct, probe_label, probe_px) = if let Some(u) =
+        draft.probe_u
+        && u.is_finite()
+    {
+        let u_clamped = u.clamp(0.0, 1.0);
+        let px = x_min + u_clamped * x_span;
+        if let Some(py) = evaluate_rtpc_curve(&curve, px)
+            && py.is_finite()
+        {
+            let pbx = map_px(px);
+            let pby = map_py(py);
+            (
+                true,
+                (pbx / f64::from(buf_w)) as f32,
+                (pby / f64::from(buf_h)) as f32,
+                format!(
+                    "x={} -> y={}",
+                    format_rtpc_number(px),
+                    format_rtpc_number(py)
+                ),
+                Some((pbx, pby)),
+            )
+        } else {
+            (false, 0.0, 0.0, String::new(), None)
+        }
+    } else {
+        (false, 0.0, 0.0, String::new(), None)
+    };
+
+    let image = Some(render_rtpc_curve_rgba(
+        buf_w,
+        buf_h,
+        scale,
+        plot_left,
+        plot_right,
+        plot_top,
+        plot_bottom,
+        &polyline_px,
+        &markers_px,
+        probe_px,
+    ));
+
+    RtpcCurvePreviewView {
+        valid: true,
+        error_message: String::new(),
+        svg_commands,
+        x_range_label: format!(
+            "X: {}..{}",
+            format_rtpc_number(x_min),
+            format_rtpc_number(x_max)
+        ),
+        y_range_label: format!(
+            "Y: {}..{}",
+            format_rtpc_number(y_lo),
+            format_rtpc_number(y_hi)
+        ),
+        y_max_label: format_rtpc_number(y_hi),
+        y_min_label: format_rtpc_number(y_lo),
+        markers,
+        image,
+        probe_active,
+        probe_x_pct,
+        probe_y_pct,
+        probe_label,
+    }
+}
+
+fn rtpc_target_quirk_hint(ctx: RtpcEditorContext, target: RtpcTargetProperty) -> &'static str {
+    match ctx {
+        RtpcEditorContext::Bus | RtpcEditorContext::SnapshotBus => match target {
+            RtpcTargetProperty::Pan | RtpcTargetProperty::Pitch => {
+                "Runtime quirk: on buses, pan and pitch RTPC targets are no-ops in SceneGrid Console."
+            }
+            RtpcTargetProperty::SendLevel => {
+                "Runtime note: sendLevel modulates an existing non-zero static send to sendTargetBus."
+            }
+            RtpcTargetProperty::Gain | RtpcTargetProperty::FilterFrequency => "",
+        },
+        RtpcEditorContext::Sound => match target {
+            RtpcTargetProperty::FilterFrequency => {
+                "Runtime quirk: config-driven sound voices have no filter; filterFrequency is ignored at runtime."
+            }
+            RtpcTargetProperty::SendLevel => {
+                "Runtime quirk: sound instances ignore sendLevel RTPC bindings at runtime."
+            }
+            RtpcTargetProperty::Pan => {
+                "Runtime note: sound pan RTPC requires hasPanner=true without 3D spatial enabled."
+            }
+            RtpcTargetProperty::Gain | RtpcTargetProperty::Pitch => "",
+        },
+    }
 }
 
 pub fn sanitize_path_input(raw: &str) -> String {
@@ -18795,5 +20617,1010 @@ mod tests {
                 "sound '{sid}' lost inline rtpc binding"
             );
         }
+    }
+
+    #[test]
+    fn bus_rtpc_authoring_curve_preview_and_undo_redo() {
+        let mut ctrl = DesktopController::new();
+        // Unsaved new bus guard.
+        ctrl.start_new_bus();
+        let new_meta = ctrl.rtpc_section_meta(RtpcEditorContext::Bus);
+        assert!(!new_meta.enabled);
+        assert_eq!(
+            new_meta.guard_message,
+            "Save this bus first to attach RTPC bindings."
+        );
+
+        // Create master + reverb buses and declare RTPC param.
+        ctrl.bus_form.id = "master".to_string();
+        ctrl.bus_form.gain = "1.0".to_string();
+        ctrl.save_bus();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.start_new_bus();
+        ctrl.bus_form.id = "reverb".to_string();
+        ctrl.bus_form.gain = "1.0".to_string();
+        ctrl.save_bus();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.rtpc_form = RtpcParamFormState {
+            id: "intensity".to_string(),
+            default_value: "0.0".to_string(),
+            attack: "10".to_string(),
+            release: "20".to_string(),
+        };
+        ctrl.save_rtpc_param();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Select master and author Preset s-curve with smoothing.
+        ctrl.select_bus("master");
+        let meta = ctrl.rtpc_section_meta(RtpcEditorContext::Bus);
+        assert!(meta.enabled);
+        assert!(!meta.editing_existing);
+        assert_eq!(meta.binding_count, 0);
+
+        ctrl.select_rtpc_target(RtpcEditorContext::Bus, RtpcTargetProperty::Gain);
+        ctrl.pick_rtpc_game_param(RtpcEditorContext::Bus, "intensity");
+        ctrl.set_rtpc_preset_type(RtpcEditorContext::Bus, RTPC_PRESET_SCURVE_INDEX);
+        ctrl.bus_rtpc_draft.preset_min_x = "0".to_string();
+        ctrl.bus_rtpc_draft.preset_max_x = "100".to_string();
+        ctrl.bus_rtpc_draft.preset_min_y = "0.2".to_string();
+        ctrl.bus_rtpc_draft.preset_max_y = "1".to_string();
+        ctrl.bus_rtpc_draft.smoothing = "25".to_string();
+
+        // Normal preview + hover probe must NOT dirty project or push undo.
+        let rev_before_probe = ctrl.history_state().current_revision;
+        let depth_before_probe = ctrl.history_state().undo_depth;
+        ctrl.update_rtpc_probe(RtpcEditorContext::Bus, 0.5);
+        let probe_preview = ctrl.rtpc_curve_preview(RtpcEditorContext::Bus);
+        assert!(probe_preview.valid);
+        assert!(probe_preview.svg_commands.starts_with("M "));
+        assert!(!probe_preview.svg_commands.contains("NaN"));
+        assert!(probe_preview.probe_active);
+        let expected_mid = evaluate_rtpc_curve(
+            &RtpcCurve::preset(RtpcCurvePresetType::SCurve, 0.0, 100.0, 0.2, 1.0),
+            50.0,
+        )
+        .unwrap();
+        assert_eq!(
+            probe_preview.probe_label,
+            format!("x=50 -> y={}", format_rtpc_number(expected_mid))
+        );
+        assert_eq!(ctrl.history_state().current_revision, rev_before_probe);
+        assert_eq!(ctrl.history_state().undo_depth, depth_before_probe);
+        ctrl.clear_rtpc_probe(RtpcEditorContext::Bus);
+        assert!(!ctrl.rtpc_curve_preview(RtpcEditorContext::Bus).probe_active);
+
+        // Save Preset binding (1 atomic undo step).
+        ctrl.save_rtpc_binding(RtpcEditorContext::Bus);
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.history_state().undo_depth, depth_before_probe + 1);
+        let rows = ctrl.rtpc_binding_rows(RtpcEditorContext::Bus);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].target_key, "gain");
+        assert_eq!(rows[0].curve_summary, "s-curve [0..100] -> [0.2..1]");
+        assert_eq!(rows[0].smoothing_label, "25 ms");
+        assert!(
+            ctrl.rtpc_section_meta(RtpcEditorContext::Bus)
+                .editing_existing
+        );
+
+        // Inverted curve (minY > maxY) and flat curve (minY == maxY -> centered at y=50.00).
+        let mut inverted = ctrl.bus_rtpc_draft.clone();
+        inverted.preset_min_y = "1".to_string();
+        inverted.preset_max_y = "0".to_string();
+        let inv_preview = compute_rtpc_curve_preview(&inverted);
+        assert!(inv_preview.valid);
+        assert!(inv_preview.svg_commands.starts_with("M 4.00 4.00"));
+        assert!(!inv_preview.svg_commands.contains("NaN"));
+
+        let mut flat = ctrl.bus_rtpc_draft.clone();
+        flat.preset_min_y = "0.5".to_string();
+        flat.preset_max_y = "0.5".to_string();
+        let flat_preview = compute_rtpc_curve_preview(&flat);
+        assert!(flat_preview.valid);
+        assert!(flat_preview.svg_commands.starts_with("M 4.00 50.00"));
+        assert!(flat_preview.svg_commands.contains("L 96.00 50.00"));
+
+        // Invalid curve (minX >= maxX).
+        let mut bad_preset = ctrl.bus_rtpc_draft.clone();
+        bad_preset.preset_min_x = "10".to_string();
+        bad_preset.preset_max_x = "5".to_string();
+        let bad_preview = compute_rtpc_curve_preview(&bad_preset);
+        assert!(!bad_preview.valid);
+        assert!(bad_preview.svg_commands.is_empty());
+        assert!(!bad_preview.error_message.is_empty());
+
+        // Switch Preset -> Points: seeds 5 points via evaluate_rtpc_curve.
+        ctrl.set_rtpc_curve_mode(RtpcEditorContext::Bus, RTPC_CURVE_MODE_POINTS);
+        assert_eq!(ctrl.bus_rtpc_draft.points.len(), 5);
+        assert_eq!(ctrl.bus_rtpc_draft.points[0].x, "0");
+        assert_eq!(ctrl.bus_rtpc_draft.points[2].x, "50");
+        assert_eq!(
+            ctrl.bus_rtpc_draft.points[2].y,
+            format_rtpc_number(expected_mid)
+        );
+        assert_eq!(ctrl.bus_rtpc_draft.points[4].x, "100");
+
+        // Non-increasing points -> invalid preview.
+        ctrl.edit_rtpc_point_x(RtpcEditorContext::Bus, 2, "20".to_string());
+        let bad_pts_preview = ctrl.rtpc_curve_preview(RtpcEditorContext::Bus);
+        assert!(!bad_pts_preview.valid);
+        assert!(bad_pts_preview.svg_commands.is_empty());
+
+        // Restore valid strictly increasing X, add & remove point, enforce min 2 points.
+        ctrl.edit_rtpc_point_x(RtpcEditorContext::Bus, 2, "50".to_string());
+        ctrl.add_rtpc_point(RtpcEditorContext::Bus);
+        assert_eq!(ctrl.bus_rtpc_draft.points.len(), 6);
+        assert_eq!(ctrl.bus_rtpc_draft.points[5].x, "125");
+        ctrl.remove_rtpc_point(RtpcEditorContext::Bus, 5);
+        assert_eq!(ctrl.bus_rtpc_draft.points.len(), 5);
+        ctrl.remove_rtpc_point(RtpcEditorContext::Bus, 4);
+        ctrl.remove_rtpc_point(RtpcEditorContext::Bus, 3);
+        ctrl.remove_rtpc_point(RtpcEditorContext::Bus, 2);
+        assert_eq!(ctrl.bus_rtpc_draft.points.len(), 2);
+        ctrl.remove_rtpc_point(RtpcEditorContext::Bus, 0);
+        assert_eq!(ctrl.bus_rtpc_draft.points.len(), 2);
+        assert!(ctrl.status_is_error);
+
+        // Save Points binding onto sendLevel with sendTargetBus.
+        ctrl.select_rtpc_target(RtpcEditorContext::Bus, RtpcTargetProperty::SendLevel);
+        assert!(
+            ctrl.rtpc_section_meta(RtpcEditorContext::Bus)
+                .target_quirk_hint
+                .contains("sendTargetBus")
+        );
+        ctrl.pick_rtpc_game_param(RtpcEditorContext::Bus, "intensity");
+        ctrl.pick_rtpc_send_target(RtpcEditorContext::Bus, "reverb");
+        ctrl.set_rtpc_curve_mode(RtpcEditorContext::Bus, RTPC_CURVE_MODE_POINTS);
+        ctrl.edit_rtpc_point_y(RtpcEditorContext::Bus, 0, "0.1".to_string());
+        ctrl.save_rtpc_binding(RtpcEditorContext::Bus);
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        let rows = ctrl.rtpc_binding_rows(RtpcEditorContext::Bus);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].target_key, "gain");
+        assert_eq!(rows[1].target_key, "sendLevel");
+        assert_eq!(rows[1].send_target_bus, "reverb");
+
+        // Remove sendLevel binding -> Undo -> Redo.
+        ctrl.remove_rtpc_binding(RtpcEditorContext::Bus, RtpcTargetProperty::SendLevel);
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.rtpc_binding_rows(RtpcEditorContext::Bus).len(), 1);
+
+        ctrl.undo();
+        assert_eq!(ctrl.rtpc_binding_rows(RtpcEditorContext::Bus).len(), 2);
+        ctrl.redo();
+        assert_eq!(ctrl.rtpc_binding_rows(RtpcEditorContext::Bus).len(), 1);
+
+        // Undo the gain upsert as well -> back to 0 bindings.
+        ctrl.undo(); // undo remove sendLevel -> 2
+        ctrl.undo(); // undo save sendLevel -> 1
+        ctrl.undo(); // undo save gain -> 0
+        assert_eq!(ctrl.rtpc_binding_rows(RtpcEditorContext::Bus).len(), 0);
+        ctrl.redo();
+        assert_eq!(ctrl.rtpc_binding_rows(RtpcEditorContext::Bus).len(), 1);
+    }
+
+    #[test]
+    fn snapshot_bus_override_rtpc_mixer_badges_and_multiplicative_veto_jump() {
+        let mut ctrl = DesktopController::new();
+        ctrl.bus_form.id = "sfx".to_string();
+        ctrl.bus_form.gain = "1.0".to_string();
+        ctrl.save_bus();
+        ctrl.rtpc_form = RtpcParamFormState {
+            id: "tension".to_string(),
+            default_value: "0".to_string(),
+            attack: String::new(),
+            release: String::new(),
+        };
+        ctrl.save_rtpc_param();
+
+        // Guard: unsaved snapshot.
+        ctrl.start_new_snapshot();
+        assert!(
+            !ctrl
+                .rtpc_section_meta(RtpcEditorContext::SnapshotBus)
+                .enabled
+        );
+        assert_eq!(
+            ctrl.rtpc_section_meta(RtpcEditorContext::SnapshotBus)
+                .guard_message,
+            "Save this snapshot first to attach RTPC bindings."
+        );
+
+        // Add base bus RTPC gain binding.
+        ctrl.select_bus("sfx");
+        ctrl.pick_rtpc_game_param(RtpcEditorContext::Bus, "tension");
+        ctrl.save_rtpc_binding(RtpcEditorContext::Bus);
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        let base_channels = ctrl.mixer_channels();
+        let sfx_base = base_channels.iter().find(|c| c.bus_id == "sfx").unwrap();
+        assert_eq!(sfx_base.rtpc_badge, "RTPC");
+
+        // Save snapshot bus override with gain 0.5 (triggers MultiplicativeVetoesRule warning).
+        ctrl.start_new_snapshot();
+        ctrl.snapshot_form.id = "combat".to_string();
+        ctrl.snapshot_form.bus_id = "sfx".to_string();
+        ctrl.snapshot_form.gain = "0.5".to_string();
+        ctrl.save_snapshot_bus_override();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        let snap_meta = ctrl.rtpc_section_meta(RtpcEditorContext::SnapshotBus);
+        assert!(snap_meta.enabled);
+        assert!(snap_meta.context_note.contains("duration <= 0"));
+        assert!(!snap_meta.context_note_is_warning);
+
+        // Author Snapshot Bus Override RTPC binding.
+        ctrl.pick_rtpc_game_param(RtpcEditorContext::SnapshotBus, "tension");
+        ctrl.snapshot_rtpc_draft.preset_min_y = "0.3".to_string();
+        ctrl.save_rtpc_binding(RtpcEditorContext::SnapshotBus);
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Visual Mixer preview badge flips to RTPC OVR.
+        ctrl.set_mixer_preview_snapshot("combat");
+        let ovr_channels = ctrl.mixer_channels();
+        let sfx_ovr = ovr_channels.iter().find(|c| c.bus_id == "sfx").unwrap();
+        assert_eq!(sfx_ovr.rtpc_badge, "RTPC OVR");
+
+        // Guard when picking a bus with no override yet inside existing snapshot.
+        ctrl.bus_form.id = "music".to_string();
+        ctrl.bus_form.gain = "1.0".to_string();
+        ctrl.save_bus();
+        ctrl.pick_snapshot_bus_id("music");
+        let missing_ov_meta = ctrl.rtpc_section_meta(RtpcEditorContext::SnapshotBus);
+        assert!(!missing_ov_meta.enabled);
+        assert_eq!(
+            missing_ov_meta.guard_message,
+            "Save this bus override first to attach RTPC bindings."
+        );
+
+        // Diagnostic jump on MultiplicativeVetoesRule warning returns to combat/sfx.
+        let veto_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| d.code == "rtpc_multiplicative_veto")
+            .expect("expected rtpc_multiplicative_veto warning");
+        ctrl.active_tab = TAB_BUSES;
+        ctrl.navigate_to_diagnostic(veto_idx);
+        assert_eq!(ctrl.active_tab, TAB_SNAPSHOTS);
+        assert_eq!(ctrl.active_snapshot_id(), Some("combat"));
+        assert_eq!(ctrl.snapshot_form.bus_id, "sfx");
+        assert!(
+            ctrl.rtpc_section_meta(RtpcEditorContext::SnapshotBus)
+                .enabled
+        );
+    }
+
+    #[test]
+    fn sound_rtpc_authoring_across_all_kinds_and_guards() {
+        let mut ctrl = DesktopController::new();
+        ctrl.bus_form.id = "master".to_string();
+        ctrl.bus_form.gain = "1.0".to_string();
+        ctrl.save_bus();
+        ctrl.bank_form.id = "core".to_string();
+        ctrl.save_bank();
+
+        // Unsaved + New Sound guard.
+        ctrl.start_new_sound();
+        assert!(!ctrl.rtpc_section_meta(RtpcEditorContext::Sound).enabled);
+        assert_eq!(
+            ctrl.rtpc_section_meta(RtpcEditorContext::Sound)
+                .guard_message,
+            "Save this sound first to attach RTPC bindings."
+        );
+
+        // Unsaved Layered sound shows unsupported message.
+        ctrl.set_sound_kind_index(SOUND_KIND_LAYERED_INDEX);
+        assert!(!ctrl.rtpc_section_meta(RtpcEditorContext::Sound).enabled);
+        assert_eq!(
+            ctrl.rtpc_section_meta(RtpcEditorContext::Sound)
+                .guard_message,
+            "Layered sounds do not support inline RTPC bindings."
+        );
+
+        // Leaf sound works with free-text fallback when rtpcManifest is empty.
+        ctrl.set_sound_kind_index(SOUND_KIND_LEAF_INDEX);
+        ctrl.sound_form.id = "hit".to_string();
+        ctrl.sound_form.bus_id = "master".to_string();
+        ctrl.sound_form.bank_id = "core".to_string();
+        ctrl.sound_form.source_path = "hit.wav".to_string();
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert!(ctrl.rtpc_section_meta(RtpcEditorContext::Sound).enabled);
+        assert!(ctrl.available_rtpc_param_ids().is_empty());
+        ctrl.sound_rtpc_draft.game_param = "adhoc_speed".to_string();
+        ctrl.save_rtpc_binding(RtpcEditorContext::Sound);
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(
+            ctrl.rtpc_binding_rows(RtpcEditorContext::Sound)[0].game_param,
+            "adhoc_speed"
+        );
+
+        // Populating rtpcManifest switches picker to list declared params + marks undeclared missing.
+        ctrl.rtpc_form = RtpcParamFormState {
+            id: "surface".to_string(),
+            default_value: "0".to_string(),
+            attack: String::new(),
+            release: String::new(),
+        };
+        ctrl.save_rtpc_param();
+        let picker = ctrl.rtpc_game_param_picker(RtpcEditorContext::Sound);
+        assert!(picker.is_missing);
+        assert_eq!(picker.options[0], "(missing) adhoc_speed");
+
+        // Container & Switch enabled; Layered blocked; Scatterer enabled with warning note.
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_CONTAINER_INDEX);
+        ctrl.sound_form.id = "hit_cnt".to_string();
+        ctrl.sound_form.container_sources = vec![ContainerSourceItem::SoundId("hit".to_string())];
+        ctrl.save_sound();
+        assert!(ctrl.rtpc_section_meta(RtpcEditorContext::Sound).enabled);
+        ctrl.pick_rtpc_game_param(RtpcEditorContext::Sound, "surface");
+        ctrl.save_rtpc_binding(RtpcEditorContext::Sound);
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_SWITCH_INDEX);
+        ctrl.sound_form.id = "hit_sw".to_string();
+        ctrl.sound_form.switch_group = "surface".to_string();
+        ctrl.sound_form
+            .switch_entries
+            .insert("stone".to_string(), "hit".to_string());
+        ctrl.save_sound();
+        assert!(ctrl.rtpc_section_meta(RtpcEditorContext::Sound).enabled);
+        ctrl.pick_rtpc_game_param(RtpcEditorContext::Sound, "surface");
+        ctrl.save_rtpc_binding(RtpcEditorContext::Sound);
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_SCATTERER_INDEX);
+        ctrl.sound_form.id = "hit_sct".to_string();
+        ctrl.sound_form.scatterer_sources = vec![ContainerSourceItem::SoundId("hit".to_string())];
+        ctrl.save_sound();
+        let sct_meta = ctrl.rtpc_section_meta(RtpcEditorContext::Sound);
+        assert!(sct_meta.enabled);
+        assert!(sct_meta.context_note_is_warning);
+        assert!(sct_meta.context_note.contains("ignored at runtime"));
+        ctrl.pick_rtpc_game_param(RtpcEditorContext::Sound, "surface");
+        ctrl.save_rtpc_binding(RtpcEditorContext::Sound);
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_LAYERED_INDEX);
+        ctrl.sound_form.id = "hit_lyr".to_string();
+        ctrl.sound_form.bus_id = "master".to_string();
+        ctrl.sound_form.bank_id = "core".to_string();
+        ctrl.sound_form.layered_layers = vec![LayerConfig {
+            src: "hit".to_string(),
+            delay: 0.0,
+            volume: 1.0,
+            rate: 1.0,
+        }];
+        ctrl.save_sound();
+        let lyr_meta = ctrl.rtpc_section_meta(RtpcEditorContext::Sound);
+        assert!(!lyr_meta.enabled);
+        assert_eq!(
+            lyr_meta.guard_message,
+            "Layered sounds do not support inline RTPC bindings."
+        );
+
+        // SmartLoop stays read-only guarded.
+        let mut smart_loop = studio_core::scenegrid::model::SoundConfig::leaf("master", "loop_sl");
+        smart_loop.kind = SoundKind::SmartLoop;
+        ctrl.core.add_sound("loop_sl", smart_loop).unwrap();
+        ctrl.refresh_snapshot("loaded", false);
+        ctrl.select_sound("loop_sl");
+        let sl_meta = ctrl.rtpc_section_meta(RtpcEditorContext::Sound);
+        assert!(!sl_meta.enabled);
+        assert!(sl_meta.guard_message.contains("SmartLoop"));
+    }
+
+    #[test]
+    fn rtpc_safe_rename_and_diagnostic_jump_synchronization() {
+        let mut ctrl = DesktopController::new();
+        ctrl.bus_form.id = "sfx".to_string();
+        ctrl.bus_form.gain = "1.0".to_string();
+        ctrl.save_bus();
+        ctrl.start_new_bus();
+        ctrl.bus_form.id = "reverb".to_string();
+        ctrl.bus_form.gain = "1.0".to_string();
+        ctrl.save_bus();
+        ctrl.bank_form.id = "core".to_string();
+        ctrl.save_bank();
+        ctrl.rtpc_form = RtpcParamFormState {
+            id: "speed".to_string(),
+            default_value: "0".to_string(),
+            attack: String::new(),
+            release: String::new(),
+        };
+        ctrl.save_rtpc_param();
+
+        // Bind bus rtpc.sendLevel -> reverb (quirk warning since no static send) + bus rtpc.pan (no-op warning).
+        ctrl.select_bus("sfx");
+        ctrl.select_rtpc_target(RtpcEditorContext::Bus, RtpcTargetProperty::SendLevel);
+        ctrl.pick_rtpc_game_param(RtpcEditorContext::Bus, "speed");
+        ctrl.pick_rtpc_send_target(RtpcEditorContext::Bus, "reverb");
+        ctrl.save_rtpc_binding(RtpcEditorContext::Bus);
+        ctrl.select_rtpc_target(RtpcEditorContext::Bus, RtpcTargetProperty::Pan);
+        ctrl.pick_rtpc_game_param(RtpcEditorContext::Bus, "speed");
+        ctrl.save_rtpc_binding(RtpcEditorContext::Bus);
+
+        // Bind snapshot bus override rtpc.pitch (no-op warning).
+        ctrl.start_new_snapshot();
+        ctrl.snapshot_form.id = "menu".to_string();
+        ctrl.snapshot_form.bus_id = "sfx".to_string();
+        ctrl.snapshot_form.gain = "1.0".to_string();
+        ctrl.save_snapshot_bus_override();
+        ctrl.select_rtpc_target(RtpcEditorContext::SnapshotBus, RtpcTargetProperty::Pitch);
+        ctrl.pick_rtpc_game_param(RtpcEditorContext::SnapshotBus, "speed");
+        ctrl.save_rtpc_binding(RtpcEditorContext::SnapshotBus);
+
+        // Bind leaf sound rtpc.filterFrequency (unsupported quirk warning).
+        ctrl.start_new_sound();
+        ctrl.sound_form.id = "engine".to_string();
+        ctrl.sound_form.bus_id = "sfx".to_string();
+        ctrl.sound_form.bank_id = "core".to_string();
+        ctrl.sound_form.source_path = "engine.wav".to_string();
+        ctrl.save_sound();
+        ctrl.select_rtpc_target(
+            RtpcEditorContext::Sound,
+            RtpcTargetProperty::FilterFrequency,
+        );
+        ctrl.pick_rtpc_game_param(RtpcEditorContext::Sound, "speed");
+        ctrl.save_rtpc_binding(RtpcEditorContext::Sound);
+
+        // Rename RTPC param 'speed' -> 'velocity': all 3 editors stay in sync.
+        ctrl.select_rtpc_param("speed");
+        ctrl.rename_selected_rtpc("velocity");
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.bus_rtpc_draft.game_param, "velocity");
+        assert_eq!(ctrl.snapshot_rtpc_draft.game_param, "velocity");
+        assert_eq!(ctrl.sound_rtpc_draft.game_param, "velocity");
+
+        // Rename bus 'reverb' -> 'hall': bus sendLevel draft updates seamlessly.
+        ctrl.select_rtpc_target(RtpcEditorContext::Bus, RtpcTargetProperty::SendLevel);
+        ctrl.select_bus("reverb");
+        ctrl.rename_selected_bus("hall");
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        ctrl.select_bus("sfx");
+        ctrl.select_rtpc_target(RtpcEditorContext::Bus, RtpcTargetProperty::SendLevel);
+        assert_eq!(ctrl.bus_rtpc_draft.send_target_bus, "hall");
+
+        // Jump to bus .rtpc.pan diagnostic.
+        let bus_pan_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| {
+                d.entity_type == "bus"
+                    && d.entity_id == "sfx"
+                    && d.field_path.ends_with(".rtpc.pan")
+            })
+            .expect("expected bus pan quirk diagnostic");
+        ctrl.mixer_subview_mode = MIXER_SUBVIEW_CONSOLE;
+        ctrl.active_tab = TAB_EXPORT;
+        ctrl.navigate_to_diagnostic(bus_pan_idx);
+        assert_eq!(ctrl.active_tab, TAB_BUSES);
+        assert_eq!(ctrl.mixer_subview_mode, MIXER_SUBVIEW_INSPECTOR);
+        assert_eq!(ctrl.active_bus_id(), Some("sfx"));
+        assert_eq!(
+            rtpc_target_from_index(ctrl.bus_rtpc_draft.target_index),
+            Some(RtpcTargetProperty::Pan)
+        );
+
+        // Jump to snapshot .rtpc.pitch diagnostic.
+        let snap_pitch_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| {
+                d.entity_type == "snapshot"
+                    && d.entity_id == "menu"
+                    && d.field_path.ends_with(".rtpc.pitch")
+            })
+            .expect("expected snapshot pitch quirk diagnostic");
+        ctrl.navigate_to_diagnostic(snap_pitch_idx);
+        assert_eq!(ctrl.active_tab, TAB_SNAPSHOTS);
+        assert_eq!(ctrl.active_snapshot_id(), Some("menu"));
+        assert_eq!(ctrl.snapshot_form.bus_id, "sfx");
+        assert_eq!(
+            rtpc_target_from_index(ctrl.snapshot_rtpc_draft.target_index),
+            Some(RtpcTargetProperty::Pitch)
+        );
+
+        // Jump to sound .rtpc.filterFrequency diagnostic.
+        let sound_ff_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| {
+                d.entity_type == "sound"
+                    && d.entity_id == "engine"
+                    && d.field_path.ends_with(".rtpc.filterFrequency")
+            })
+            .expect("expected sound filterFrequency quirk diagnostic");
+        ctrl.navigate_to_diagnostic(sound_ff_idx);
+        assert_eq!(ctrl.active_tab, TAB_SOUNDS);
+        assert_eq!(ctrl.active_sound_id(), Some("engine"));
+        assert_eq!(
+            rtpc_target_from_index(ctrl.sound_rtpc_draft.target_index),
+            Some(RtpcTargetProperty::FilterFrequency)
+        );
+    }
+
+    #[test]
+    fn rtpc_curve_rgba_rendering_antialiasing_and_exact_marker_alignment() {
+        let pixel_at = |buf: &RtpcCurveImageBuffer, x: usize, y: usize| -> [u8; 4] {
+            let idx = (y * buf.width as usize + x) * 4;
+            [
+                buf.rgba[idx],
+                buf.rgba[idx + 1],
+                buf.rgba[idx + 2],
+                buf.rgba[idx + 3],
+            ]
+        };
+
+        // 1. Preset S-curve (normal 0..100 -> 0.2..1.0): non-empty, smooth AA pixels, exact endpoints
+        let mut draft = RtpcBindingEditorState::default_for_target(RtpcTargetProperty::Gain);
+        draft.preset_type_index = RTPC_PRESET_SCURVE_INDEX;
+        draft.preset_min_x = "0".to_string();
+        draft.preset_max_x = "100".to_string();
+        draft.preset_min_y = "0.2".to_string();
+        draft.preset_max_y = "1.0".to_string();
+        let preview = compute_rtpc_curve_preview(&draft);
+        assert!(preview.valid);
+        let buf = preview.image.as_ref().expect("expected RGBA curve buffer");
+        assert_eq!(buf.rgba.len(), buf.width as usize * buf.height as usize * 4);
+        assert_eq!(preview.markers.len(), 2);
+
+        let has_aa_accent_pixel = buf.rgba.as_chunks::<4>().0.iter().any(|px| {
+            px[0] > RTPC_COLOR_BG_INPUT[0] + 20
+                && px[0] < RTPC_COLOR_ACCENT[0] - 20
+                && px[1] > RTPC_COLOR_BG_INPUT[1] + 5
+                && px[1] < RTPC_COLOR_ACCENT[1]
+        });
+        assert!(
+            has_aa_accent_pixel,
+            "expected anti-aliased intermediate pixels between bg-input and accent"
+        );
+
+        for mk in &preview.markers {
+            assert!(!mk.is_control_point);
+            assert!((f64::from(mk.x_pct) - mk.px / f64::from(buf.width)).abs() < 1e-5);
+            assert!((f64::from(mk.y_pct) - mk.py / f64::from(buf.height)).abs() < 1e-5);
+        }
+        assert!(preview.markers[0].py > preview.markers[1].py);
+
+        // 2. Inverted preset (minY > maxY): left endpoint at top, right endpoint at bottom
+        draft.preset_min_y = "1".to_string();
+        draft.preset_max_y = "0".to_string();
+        let inv = compute_rtpc_curve_preview(&draft);
+        assert!(inv.valid);
+        assert!(inv.image.is_some());
+        assert!(inv.markers[0].y_pct < 0.2);
+        assert!(inv.markers[1].y_pct > 0.8);
+
+        // 3. Flat preset (minY == maxY): centered vertically at height / 2
+        draft.preset_min_y = "0.5".to_string();
+        draft.preset_max_y = "0.5".to_string();
+        let flat = compute_rtpc_curve_preview(&draft);
+        assert!(flat.valid);
+        let flat_buf = flat.image.as_ref().expect("expected flat curve buffer");
+        let mid_y = f64::from(flat_buf.height) * 0.5;
+        for mk in &flat.markers {
+            assert!((mk.py - mid_y).abs() < 1e-6);
+        }
+        let mid_x = (flat_buf.width / 2) as usize;
+        let mid_row_hi = (flat_buf.height / 2) as usize;
+        let mid_row_lo = mid_row_hi - 1;
+        let mid_px = pixel_at(flat_buf, mid_x, mid_row_hi);
+        let mid_px_above = pixel_at(flat_buf, mid_x, mid_row_lo);
+        // Line sits symmetrically at y = height * 0.5 (distance 0.5px from both adjacent pixel centers).
+        for ch in 0..3 {
+            assert!(
+                mid_px[ch].abs_diff(RTPC_COLOR_ACCENT[ch]) <= 4,
+                "expected smoothstep-AA accent at flat center: got {:?}, expected ~{:?}",
+                [mid_px[0], mid_px[1], mid_px[2]],
+                RTPC_COLOR_ACCENT
+            );
+            assert!(
+                mid_px[ch].abs_diff(mid_px_above[ch]) <= 1,
+                "flat center stroke should be vertically symmetric: below={:?} above={:?}",
+                [mid_px[0], mid_px[1], mid_px[2]],
+                [mid_px_above[0], mid_px_above[1], mid_px_above[2]],
+            );
+        }
+
+        // 4. Points mode (4 points) + active hover probe at u = 0.5
+        let mut pts_draft = RtpcBindingEditorState::default_for_target(RtpcTargetProperty::Gain);
+        pts_draft.curve_mode_index = RTPC_CURVE_MODE_POINTS;
+        pts_draft.points = vec![
+            RtpcPointDraft {
+                x: "0".to_string(),
+                y: "0".to_string(),
+            },
+            RtpcPointDraft {
+                x: "25".to_string(),
+                y: "0.8".to_string(),
+            },
+            RtpcPointDraft {
+                x: "60".to_string(),
+                y: "0.2".to_string(),
+            },
+            RtpcPointDraft {
+                x: "100".to_string(),
+                y: "1".to_string(),
+            },
+        ];
+        pts_draft.points_are_unedited_default = false;
+        pts_draft.probe_u = Some(0.5);
+        let pts_preview = compute_rtpc_curve_preview(&pts_draft);
+        assert!(pts_preview.valid);
+        assert!(pts_preview.probe_active);
+        let pts_buf = pts_preview
+            .image
+            .as_ref()
+            .expect("expected points curve buffer");
+        assert_eq!(pts_preview.markers.len(), 4);
+
+        // Each marker's core pixel matches dark BG_INPUT while its surrounding ring is ACCENT.
+        let scale = pts_draft
+            .canvas_dpr
+            .clamp(RTPC_CANVAS_MIN_DPR, RTPC_CANVAS_MAX_DPR);
+        for mk in &pts_preview.markers {
+            assert!(mk.is_control_point);
+            let cx = mk.px.floor() as usize;
+            let cy = mk.py.floor() as usize;
+            let core = pixel_at(pts_buf, cx, cy);
+            assert_eq!([core[0], core[1], core[2]], RTPC_COLOR_BG_INPUT);
+            let ring_x = (mk.px + 2.9 * scale).floor() as usize;
+            let ring = pixel_at(pts_buf, ring_x, cy);
+            assert_eq!([ring[0], ring[1], ring[2]], RTPC_COLOR_ACCENT);
+        }
+
+        // Probe white core dot sits at the exact probe pixel coordinate.
+        let probe_x =
+            (f64::from(pts_preview.probe_x_pct) * f64::from(pts_buf.width)).floor() as usize;
+        let probe_y =
+            (f64::from(pts_preview.probe_y_pct) * f64::from(pts_buf.height)).floor() as usize;
+        let probe_px = pixel_at(pts_buf, probe_x, probe_y);
+        assert_eq!(
+            [probe_px[0], probe_px[1], probe_px[2]],
+            RTPC_COLOR_INK_WHITE
+        );
+
+        // 5. Invalid curves clear the image safely without panicking.
+        let mut bad_preset = RtpcBindingEditorState::default_for_target(RtpcTargetProperty::Gain);
+        bad_preset.preset_min_x = "10".to_string();
+        bad_preset.preset_max_x = "10".to_string();
+        let bad_preset_prev = compute_rtpc_curve_preview(&bad_preset);
+        assert!(!bad_preset_prev.valid);
+        assert!(bad_preset_prev.image.is_none());
+        assert!(bad_preset_prev.svg_commands.is_empty());
+        assert!(!bad_preset_prev.error_message.is_empty());
+
+        let mut bad_pts = RtpcBindingEditorState::default_for_target(RtpcTargetProperty::Gain);
+        bad_pts.curve_mode_index = RTPC_CURVE_MODE_POINTS;
+        bad_pts.points = vec![
+            RtpcPointDraft {
+                x: "5".to_string(),
+                y: "0".to_string(),
+            },
+            RtpcPointDraft {
+                x: "5".to_string(),
+                y: "1".to_string(),
+            },
+        ];
+        let bad_pts_prev = compute_rtpc_curve_preview(&bad_pts);
+        assert!(!bad_pts_prev.valid);
+        assert!(bad_pts_prev.image.is_none());
+        assert!(!bad_pts_prev.error_message.is_empty());
+
+        // 6. Canvas resize clamping, 1px threshold, DPR tracking, and preservation across target switches.
+        let mut ctrl = DesktopController::new();
+        assert!(!ctrl.set_rtpc_canvas_size(RtpcEditorContext::Bus, 720, 138, 1.0));
+        assert!(ctrl.set_rtpc_canvas_size(RtpcEditorContext::Bus, 721, 138, 1.0));
+        assert!(ctrl.set_rtpc_canvas_size(RtpcEditorContext::Bus, 600, 140, 1.5));
+        ctrl.select_rtpc_target(RtpcEditorContext::Bus, RtpcTargetProperty::Pan);
+        assert_eq!(ctrl.bus_rtpc_draft.canvas_width, 600);
+        assert_eq!(ctrl.bus_rtpc_draft.canvas_height, 140);
+        assert!((ctrl.bus_rtpc_draft.canvas_dpr - 1.5).abs() < 1e-6);
+        assert!(ctrl.set_rtpc_canvas_size(RtpcEditorContext::Bus, 9999, 10, 5.0));
+        assert_eq!(
+            ctrl.bus_rtpc_draft.canvas_width,
+            RTPC_CANVAS_MAX_LOGICAL_WIDTH
+        );
+        assert_eq!(
+            ctrl.bus_rtpc_draft.canvas_height,
+            RTPC_CANVAS_MIN_LOGICAL_HEIGHT
+        );
+        assert!((ctrl.bus_rtpc_draft.canvas_dpr - RTPC_CANVAS_MAX_DPR).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rtpc_curve_circular_markers_and_exact_aspect_across_sizes_and_dpr() {
+        let pixel_at = |buf: &RtpcCurveImageBuffer, x: usize, y: usize| -> [u8; 3] {
+            let idx = (y * buf.width as usize + x) * 4;
+            [buf.rgba[idx], buf.rgba[idx + 1], buf.rgba[idx + 2]]
+        };
+        let is_orange_ring =
+            |rgb: [u8; 3]| -> bool { rgb[0] > 140 && rgb[0] > rgb[2].saturating_mul(2) };
+
+        let cases: &[(u32, u32, f64)] = &[
+            (760, 140, 1.0),
+            (760, 140, 1.25),
+            (760, 140, 1.5),
+            (760, 140, 2.0),
+            (420, 120, 1.0),
+            (420, 120, 1.5),
+            (420, 120, 2.0),
+            (2500, 140, 2.0), // exercises uniform safety cap
+        ];
+
+        for &(lw, lh, dpr) in cases {
+            // Compute local X delta giving an exact 45° diagonal through (50, 0.5) so all
+            // four cardinal axes (N/S/E/W) around the middle control point stay unobstructed.
+            let plot_w = (f64::from(lw) - 2.0 * RTPC_CANVAS_PAD_X_LOGICAL).max(1.0);
+            let plot_h = (f64::from(lh) - 2.0 * RTPC_CANVAS_PAD_Y_LOGICAL).max(1.0);
+            let dx = ((0.5 * plot_h) / plot_w * 100.0).clamp(2.0, 45.0);
+
+            let mut draft = RtpcBindingEditorState::default_for_target(RtpcTargetProperty::Gain);
+            draft.canvas_width = lw;
+            draft.canvas_height = lh;
+            draft.canvas_dpr = dpr;
+            draft.curve_mode_index = RTPC_CURVE_MODE_POINTS;
+            draft.points_are_unedited_default = false;
+            draft.points = vec![
+                RtpcPointDraft {
+                    x: "0".to_string(),
+                    y: "0".to_string(),
+                },
+                RtpcPointDraft {
+                    x: format!("{:.4}", 50.0 - dx),
+                    y: "0".to_string(),
+                },
+                RtpcPointDraft {
+                    x: "50".to_string(),
+                    y: "0.5".to_string(),
+                },
+                RtpcPointDraft {
+                    x: format!("{:.4}", 50.0 + dx),
+                    y: "1".to_string(),
+                },
+                RtpcPointDraft {
+                    x: "100".to_string(),
+                    y: "1".to_string(),
+                },
+            ];
+
+            let preview = compute_rtpc_curve_preview(&draft);
+            assert!(preview.valid, "invalid preview for {lw}x{lh}@{dpr}");
+            let buf = preview.image.as_ref().expect("expected RGBA image buffer");
+
+            // 1. Exact aspect ratio preserved within 1 pixel.
+            let expected_h_from_w = f64::from(buf.width) * (f64::from(lh) / f64::from(lw));
+            assert!(
+                (f64::from(buf.height) - expected_h_from_w).abs() <= 1.0,
+                "aspect mismatch for {lw}x{lh}@{dpr}: buf={}x{}, expected_h={expected_h_from_w:.2}",
+                buf.width,
+                buf.height
+            );
+
+            // 2. Interior marker at (50, 0.5) has equal horizontal and vertical diameter (true circle).
+            let mid = &preview.markers[2];
+            let scale = f64::from(buf.width) / f64::from(lw);
+            let scan_r = (6.0 * scale).ceil() as isize;
+            let cx = mid.px.round() as isize;
+            let cy = mid.py.round() as isize;
+
+            let mut min_x = isize::MAX;
+            let mut max_x = isize::MIN;
+            for offset in -scan_r..=scan_r {
+                let x = cx + offset;
+                if x >= 0
+                    && x < buf.width as isize
+                    && is_orange_ring(pixel_at(buf, x as usize, cy.max(0) as usize))
+                {
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                }
+            }
+
+            let mut min_y = isize::MAX;
+            let mut max_y = isize::MIN;
+            for offset in -scan_r..=scan_r {
+                let y = cy + offset;
+                if y >= 0
+                    && y < buf.height as isize
+                    && is_orange_ring(pixel_at(buf, cx.max(0) as usize, y as usize))
+                {
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+
+            assert!(
+                min_x <= max_x && min_y <= max_y,
+                "missing orange ring pixels at {lw}x{lh}@{dpr}"
+            );
+            let diam_x = max_x - min_x + 1;
+            let diam_y = max_y - min_y + 1;
+            assert!(
+                (diam_x - diam_y).abs() <= 1,
+                "marker is oval at {lw}x{lh}@{dpr}: diam_x={diam_x}, diam_y={diam_y}"
+            );
+
+            // 3. Ring outer bounding box centroid matches exact (mx, my) within 0.5px.
+            let centroid_x = (min_x as f64 + max_x as f64) * 0.5 + 0.5;
+            let centroid_y = (min_y as f64 + max_y as f64) * 0.5 + 0.5;
+            assert!(
+                (centroid_x - mid.px).abs() <= 0.5 && (centroid_y - mid.py).abs() <= 0.5,
+                "marker centroid drifted at {lw}x{lh}@{dpr}: ({centroid_x:.2},{centroid_y:.2}) vs ({:.2},{:.2})",
+                mid.px,
+                mid.py
+            );
+        }
+    }
+
+    #[test]
+    fn rtpc_curve_linear_light_aa_and_joint_free_stroke() {
+        let mut draft = RtpcBindingEditorState::default_for_target(RtpcTargetProperty::Gain);
+        draft.canvas_width = 760;
+        draft.canvas_height = 140;
+        draft.canvas_dpr = 1.5;
+        draft.preset_type_index = RTPC_PRESET_SCURVE_INDEX;
+        draft.preset_min_x = "0".to_string();
+        draft.preset_max_x = "100".to_string();
+        draft.preset_min_y = "0".to_string();
+        draft.preset_max_y = "1".to_string();
+
+        let preview = compute_rtpc_curve_preview(&draft);
+        assert!(preview.valid);
+        let buf = preview.image.as_ref().expect("expected RGBA image buffer");
+        assert_eq!(buf.width, 1140);
+        assert_eq!(buf.height, 210);
+
+        // Collect distinct red-channel steps along the stroke edge and assert no hot double-blends.
+        let mut distinct_mid_reds = BTreeSet::new();
+        for px in buf.rgba.as_chunks::<4>().0 {
+            assert!(
+                px[0] <= RTPC_COLOR_ACCENT[0],
+                "pixel exceeded accent red channel (double-blend hot pixel): {:?}",
+                px
+            );
+            if px[0] > RTPC_COLOR_BG_INPUT[0] + 45
+                && px[0] < RTPC_COLOR_ACCENT[0] - 15
+                && px[2] < 35
+            {
+                distinct_mid_reds.insert(px[0]);
+            }
+        }
+        assert!(
+            distinct_mid_reds.len() >= 4,
+            "expected at least 4 smooth intermediate AA levels, got {}",
+            distinct_mid_reds.len()
+        );
+
+        // Sanity-check linear-light 50% blend produces a perceptually brighter mid-tone than sRGB.
+        let bg_lin = srgb_u8_to_linear(RTPC_COLOR_BG_INPUT[0]);
+        let fg_lin = srgb_u8_to_linear(RTPC_COLOR_ACCENT[0]);
+        let lin_mid = linear_to_srgb_u8(bg_lin * 0.5 + fg_lin * 0.5);
+        let srgb_mid = ((f64::from(RTPC_COLOR_BG_INPUT[0]) + f64::from(RTPC_COLOR_ACCENT[0])) * 0.5)
+            .round() as u8;
+        assert!(
+            lin_mid > srgb_mid,
+            "linear-light mid-tone ({lin_mid}) should be brighter than gamma-encoded sRGB mid-tone ({srgb_mid})"
+        );
+    }
+
+    #[test]
+    fn mixer_console_rtpc_and_rtpc_ovr_badge_states() {
+        let mut ctrl = DesktopController::new();
+
+        // Create sfx bus, music bus, intensity RTPC param, and menu snapshot.
+        ctrl.bus_form.id = "sfx".to_string();
+        ctrl.bus_form.gain = "1.0".to_string();
+        ctrl.save_bus();
+        ctrl.bus_form.id = "music".to_string();
+        ctrl.bus_form.gain = "1.0".to_string();
+        ctrl.save_bus();
+
+        ctrl.rtpc_form.id = "intensity".to_string();
+        ctrl.rtpc_form.default_value = "0".to_string();
+        ctrl.save_rtpc_param();
+
+        ctrl.snapshot_form.id = "menu".to_string();
+        ctrl.snapshot_form.bus_id = "sfx".to_string();
+        ctrl.snapshot_form.gain = "0.5".to_string();
+        ctrl.save_snapshot_bus_override();
+
+        // State 1: Bus without RTPC, no snapshot preview -> no badge
+        ctrl.set_mixer_subview_mode(MIXER_SUBVIEW_CONSOLE);
+        let sfx = ctrl
+            .mixer_channels()
+            .into_iter()
+            .find(|c| c.bus_id == "sfx")
+            .expect("sfx channel");
+        assert!(!sfx.has_rtpc);
+        assert!(!sfx.rtpc_is_override);
+        assert_eq!(sfx.rtpc_badge, "");
+
+        // State 2: Bus with base RTPC, no snapshot preview -> "RTPC" immediately after save
+        ctrl.select_bus("sfx");
+        ctrl.select_rtpc_target(RtpcEditorContext::Bus, RtpcTargetProperty::Gain);
+        ctrl.bus_rtpc_draft.game_param = "intensity".to_string();
+        ctrl.save_rtpc_binding(RtpcEditorContext::Bus);
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.select_bus("music");
+        ctrl.select_rtpc_target(RtpcEditorContext::Bus, RtpcTargetProperty::Gain);
+        ctrl.bus_rtpc_draft.game_param = "intensity".to_string();
+        ctrl.save_rtpc_binding(RtpcEditorContext::Bus);
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.set_mixer_subview_mode(MIXER_SUBVIEW_CONSOLE);
+        let channels = ctrl.mixer_channels();
+        let sfx = channels.iter().find(|c| c.bus_id == "sfx").expect("sfx");
+        assert!(sfx.has_rtpc);
+        assert!(!sfx.rtpc_is_override);
+        assert_eq!(sfx.rtpc_badge, "RTPC");
+        let music = channels
+            .iter()
+            .find(|c| c.bus_id == "music")
+            .expect("music");
+        assert!(music.has_rtpc);
+        assert!(!music.rtpc_is_override);
+        assert_eq!(music.rtpc_badge, "RTPC");
+
+        // State 4 (checked before adding override RTPC): snapshot preview where snapshot has
+        // gain-only override on sfx and no override on music -> both still show base "RTPC".
+        ctrl.set_mixer_preview_snapshot("menu");
+        let channels = ctrl.mixer_channels();
+        let sfx = channels.iter().find(|c| c.bus_id == "sfx").expect("sfx");
+        assert!(sfx.is_overridden);
+        assert!(sfx.has_rtpc);
+        assert!(!sfx.rtpc_is_override);
+        assert_eq!(sfx.rtpc_badge, "RTPC");
+        let music = channels
+            .iter()
+            .find(|c| c.bus_id == "music")
+            .expect("music");
+        assert!(!music.is_overridden);
+        assert!(music.has_rtpc);
+        assert!(!music.rtpc_is_override);
+        assert_eq!(music.rtpc_badge, "RTPC");
+
+        // State 3: Active snapshot preview WITH snapshot bus RTPC override -> "RTPC OVR"
+        ctrl.select_snapshot_bus_override("menu", "sfx");
+        ctrl.select_rtpc_target(RtpcEditorContext::SnapshotBus, RtpcTargetProperty::Gain);
+        ctrl.snapshot_rtpc_draft.game_param = "intensity".to_string();
+        ctrl.save_rtpc_binding(RtpcEditorContext::SnapshotBus);
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        let channels = ctrl.mixer_channels();
+        let sfx = channels.iter().find(|c| c.bus_id == "sfx").expect("sfx");
+        assert!(sfx.has_rtpc);
+        assert!(sfx.rtpc_is_override);
+        assert_eq!(sfx.rtpc_badge, "RTPC OVR");
+        let music = channels
+            .iter()
+            .find(|c| c.bus_id == "music")
+            .expect("music");
+        assert!(music.has_rtpc);
+        assert!(!music.rtpc_is_override);
+        assert_eq!(music.rtpc_badge, "RTPC");
+
+        // Turn off preview and remove base RTPC on sfx -> badge clears cleanly.
+        ctrl.set_mixer_preview_snapshot("");
+        ctrl.select_bus("sfx");
+        ctrl.remove_rtpc_binding(RtpcEditorContext::Bus, RtpcTargetProperty::Gain);
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        let sfx = ctrl
+            .mixer_channels()
+            .into_iter()
+            .find(|c| c.bus_id == "sfx")
+            .expect("sfx");
+        assert!(!sfx.has_rtpc);
+        assert!(!sfx.rtpc_is_override);
+        assert_eq!(sfx.rtpc_badge, "");
     }
 }

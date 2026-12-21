@@ -7,6 +7,7 @@ export struct ExplorerEntityRow {
     has-sidechain: bool,
     has-spatial: bool,
     has-override: bool,
+    has-rtpc: bool,
 }
 
 export struct BusRow {
@@ -17,6 +18,7 @@ export struct BusRow {
     sidechain-summary: string,
     has-filter: bool,
     has-sidechain: bool,
+    has-rtpc: bool,
 }
 
 export struct MixerChannelRow {
@@ -30,6 +32,9 @@ export struct MixerChannelRow {
     filter-detail: string,
     sidechain-enabled: bool,
     is-overridden: bool,
+    has-rtpc: bool,
+    rtpc-is-override: bool,
+    rtpc-badge: string,
     sends-summary: string,
     sound-count: int,
 }
@@ -44,6 +49,7 @@ export struct SoundRow {
     is-loop: bool,
     source-path: string,
     m3-summary: string,
+    has-rtpc: bool,
 }
 
 export struct ContainerSourceRow {
@@ -97,6 +103,7 @@ export struct SnapshotBusOverrideRow {
     sends-summary: string,
     summary: string,
     selected: bool,
+    rtpc-count: int,
 }
 
 export struct SnapshotSendOverrideRow {
@@ -125,6 +132,55 @@ export struct RtpcParamRow {
     attack: string,
     release: string,
     summary: string,
+}
+
+export struct RtpcBindingRow {
+    target-key: string,
+    target-index: int,
+    game-param: string,
+    curve-summary: string,
+    send-target-bus: string,
+    smoothing-label: string,
+    selected: bool,
+}
+
+export struct RtpcPointRow {
+    index: int,
+    x: string,
+    y: string,
+}
+
+export struct RtpcCurveMarker {
+    x-pct: float,
+    y-pct: float,
+    is-control-point: bool,
+}
+
+export struct RtpcSectionMeta {
+    enabled: bool,
+    guard-message: string,
+    context-note: string,
+    context-note-is-warning: bool,
+    binding-count: int,
+    editing-existing: bool,
+    target-quirk-hint: string,
+    game-param-missing: bool,
+    send-target-missing: bool,
+    curve-mode-index: int,
+}
+
+export struct RtpcCurvePreview {
+    valid: bool,
+    error-message: string,
+    svg-commands: string,
+    x-range-label: string,
+    y-range-label: string,
+    y-max-label: string,
+    y-min-label: string,
+    probe-active: bool,
+    probe-x-pct: float,
+    probe-y-pct: float,
+    probe-label: string,
 }
 
 export struct AssetPreviewRow {
@@ -439,6 +495,65 @@ export global AppState {
     in-out property <string> rtpc-form-attack: "";
     in-out property <string> rtpc-form-release: "";
 
+    // Inline RTPC binding & curve editor state (Bus / Snapshot Bus Override / Sound)
+    in property <int> rtpc-layout-sync-tick: 0;
+    in property <RtpcSectionMeta> bus-rtpc-meta;
+    in property <[RtpcBindingRow]> bus-rtpc-bindings: [];
+    in property <RtpcCurvePreview> bus-rtpc-preview;
+    in property <image> bus-rtpc-curve-image;
+    in property <[RtpcCurveMarker]> bus-rtpc-preview-markers: [];
+    in property <[RtpcPointRow]> bus-rtpc-points: [];
+    in-out property <int> bus-rtpc-target-index: 0;
+    in-out property <string> bus-rtpc-game-param: "";
+    in property <[string]> bus-rtpc-game-param-options: [];
+    in-out property <int> bus-rtpc-game-param-index: 0;
+    in property <[string]> bus-rtpc-send-target-options: [];
+    in-out property <int> bus-rtpc-send-target-index: 0;
+    in-out property <string> bus-rtpc-smoothing: "";
+    in-out property <int> bus-rtpc-preset-type-index: 0;
+    in-out property <string> bus-rtpc-preset-min-x: "0";
+    in-out property <string> bus-rtpc-preset-max-x: "1";
+    in-out property <string> bus-rtpc-preset-min-y: "0";
+    in-out property <string> bus-rtpc-preset-max-y: "1";
+
+    in property <RtpcSectionMeta> snap-rtpc-meta;
+    in property <[RtpcBindingRow]> snap-rtpc-bindings: [];
+    in property <RtpcCurvePreview> snap-rtpc-preview;
+    in property <image> snap-rtpc-curve-image;
+    in property <[RtpcCurveMarker]> snap-rtpc-preview-markers: [];
+    in property <[RtpcPointRow]> snap-rtpc-points: [];
+    in-out property <int> snap-rtpc-target-index: 0;
+    in-out property <string> snap-rtpc-game-param: "";
+    in property <[string]> snap-rtpc-game-param-options: [];
+    in-out property <int> snap-rtpc-game-param-index: 0;
+    in property <[string]> snap-rtpc-send-target-options: [];
+    in-out property <int> snap-rtpc-send-target-index: 0;
+    in-out property <string> snap-rtpc-smoothing: "";
+    in-out property <int> snap-rtpc-preset-type-index: 0;
+    in-out property <string> snap-rtpc-preset-min-x: "0";
+    in-out property <string> snap-rtpc-preset-max-x: "1";
+    in-out property <string> snap-rtpc-preset-min-y: "0";
+    in-out property <string> snap-rtpc-preset-max-y: "1";
+
+    in property <RtpcSectionMeta> sound-rtpc-meta;
+    in property <[RtpcBindingRow]> sound-rtpc-bindings: [];
+    in property <RtpcCurvePreview> sound-rtpc-preview;
+    in property <image> sound-rtpc-curve-image;
+    in property <[RtpcCurveMarker]> sound-rtpc-preview-markers: [];
+    in property <[RtpcPointRow]> sound-rtpc-points: [];
+    in-out property <int> sound-rtpc-target-index: 0;
+    in-out property <string> sound-rtpc-game-param: "";
+    in property <[string]> sound-rtpc-game-param-options: [];
+    in-out property <int> sound-rtpc-game-param-index: 0;
+    in property <[string]> sound-rtpc-send-target-options: [];
+    in-out property <int> sound-rtpc-send-target-index: 0;
+    in-out property <string> sound-rtpc-smoothing: "";
+    in-out property <int> sound-rtpc-preset-type-index: 0;
+    in-out property <string> sound-rtpc-preset-min-x: "0";
+    in-out property <string> sound-rtpc-preset-max-x: "1";
+    in-out property <string> sound-rtpc-preset-min-y: "0";
+    in-out property <string> sound-rtpc-preset-max-y: "1";
+
     // Asset reference form & batch import
     in-out property <string> asset-form-stem: "";
     in-out property <string> asset-form-source-path: "";
@@ -605,6 +720,24 @@ export global AppActions {
     callback reset-rtpc-form();
     callback select-rtpc-param(string);
     callback remove-rtpc-param(string);
+
+    // Inline RTPC binding & curve editor actions (context: 0=Bus, 1=SnapshotBus, 2=Sound)
+    callback rtpc-select-target(int, int);
+    callback rtpc-select-binding(int, int);
+    callback rtpc-pick-game-param(int, string);
+    callback rtpc-pick-send-target(int, string);
+    callback rtpc-set-curve-mode(int, int);
+    callback rtpc-set-preset-type(int, int);
+    callback rtpc-draft-edited(int);
+    callback rtpc-point-x-edited(int, int, string);
+    callback rtpc-point-y-edited(int, int, string);
+    callback rtpc-add-point(int);
+    callback rtpc-remove-point(int, int);
+    callback rtpc-probe-moved(int, float);
+    callback rtpc-probe-cleared(int);
+    callback rtpc-canvas-resized(int, int, int);
+    callback rtpc-save-binding(int);
+    callback rtpc-remove-binding(int, int);
 
     callback save-asset();
     callback browse-wav-for-asset();

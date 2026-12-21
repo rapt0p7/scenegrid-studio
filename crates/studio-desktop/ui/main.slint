@@ -20,6 +20,7 @@ import {
 import { ProjectExplorer } from "explorer.slint";
 import { DiagnosticsDock } from "diagnostics_dock.slint";
 import { MixerSubviewToggle, VisualMixerView } from "mixer_view.slint";
+import { RtpcBindingsSection } from "rtpc_editor.slint";
 
 export {
     AppState,
@@ -39,6 +40,11 @@ export {
     EventRow,
     EventActionRow,
     RtpcParamRow,
+    RtpcBindingRow,
+    RtpcPointRow,
+    RtpcCurveMarker,
+    RtpcSectionMeta,
+    RtpcCurvePreview,
     AssetPreviewRow,
     DiagnosticRow,
 } from "types.slint";
@@ -548,6 +554,45 @@ export component MainWindow inherits Window {
                                     Rectangle { horizontal-stretch: 1; }
                                 }
 
+                                RtpcBindingsSection {
+                                    meta: AppState.bus-rtpc-meta;
+                                    bindings: AppState.bus-rtpc-bindings;
+                                    preview: AppState.bus-rtpc-preview;
+                                    curve-image: AppState.bus-rtpc-curve-image;
+                                    layout-sync-tick: AppState.rtpc-layout-sync-tick;
+                                    preview-markers: AppState.bus-rtpc-preview-markers;
+                                    points: AppState.bus-rtpc-points;
+                                    has-rtpc-manifest: AppState.available-rtpc-param-ids.length > 0;
+                                    target-index <=> AppState.bus-rtpc-target-index;
+                                    game-param <=> AppState.bus-rtpc-game-param;
+                                    game-param-options: AppState.bus-rtpc-game-param-options;
+                                    game-param-index <=> AppState.bus-rtpc-game-param-index;
+                                    send-target-options: AppState.bus-rtpc-send-target-options;
+                                    send-target-index <=> AppState.bus-rtpc-send-target-index;
+                                    smoothing <=> AppState.bus-rtpc-smoothing;
+                                    preset-type-index <=> AppState.bus-rtpc-preset-type-index;
+                                    preset-min-x <=> AppState.bus-rtpc-preset-min-x;
+                                    preset-max-x <=> AppState.bus-rtpc-preset-max-x;
+                                    preset-min-y <=> AppState.bus-rtpc-preset-min-y;
+                                    preset-max-y <=> AppState.bus-rtpc-preset-max-y;
+                                    target-selected(idx) => { AppActions.rtpc-select-target(0, idx); }
+                                    binding-selected(idx) => { AppActions.rtpc-select-binding(0, idx); }
+                                    game-param-picked(val) => { AppActions.rtpc-pick-game-param(0, val); }
+                                    send-target-picked(val) => { AppActions.rtpc-pick-send-target(0, val); }
+                                    curve-mode-selected(mode) => { AppActions.rtpc-set-curve-mode(0, mode); }
+                                    preset-type-selected(preset) => { AppActions.rtpc-set-preset-type(0, preset); }
+                                    draft-edited => { AppActions.rtpc-draft-edited(0); }
+                                    point-x-edited(idx, val) => { AppActions.rtpc-point-x-edited(0, idx, val); }
+                                    point-y-edited(idx, val) => { AppActions.rtpc-point-y-edited(0, idx, val); }
+                                    add-point => { AppActions.rtpc-add-point(0); }
+                                    remove-point(idx) => { AppActions.rtpc-remove-point(0, idx); }
+                                    probe-moved(u) => { AppActions.rtpc-probe-moved(0, u); }
+                                    probe-cleared => { AppActions.rtpc-probe-cleared(0); }
+                                    canvas-resized(w, h) => { AppActions.rtpc-canvas-resized(0, w, h); }
+                                    save-binding => { AppActions.rtpc-save-binding(0); }
+                                    remove-binding(idx) => { AppActions.rtpc-remove-binding(0, idx); }
+                                }
+
                                 Text {
                                     text: "Configured Buses";
                                     color: Theme.text-secondary;
@@ -603,6 +648,13 @@ export component MainWindow inherits Window {
                                             fg: Theme.sidechain;
                                             bg: Theme.sidechain-subtle;
                                             border: Theme.sidechain-border;
+                                        }
+
+                                        if row.has-rtpc : BadgePill {
+                                            label: "RTPC";
+                                            fg: Theme.info;
+                                            bg: Theme.info-subtle;
+                                            border: Theme.info-border;
                                         }
 
                                         StudioButton {
@@ -1978,6 +2030,45 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
+                                if AppState.sound-form-deferred-notice == "" : RtpcBindingsSection {
+                                    meta: AppState.sound-rtpc-meta;
+                                    bindings: AppState.sound-rtpc-bindings;
+                                    preview: AppState.sound-rtpc-preview;
+                                    curve-image: AppState.sound-rtpc-curve-image;
+                                    layout-sync-tick: AppState.rtpc-layout-sync-tick;
+                                    preview-markers: AppState.sound-rtpc-preview-markers;
+                                    points: AppState.sound-rtpc-points;
+                                    has-rtpc-manifest: AppState.available-rtpc-param-ids.length > 0;
+                                    target-index <=> AppState.sound-rtpc-target-index;
+                                    game-param <=> AppState.sound-rtpc-game-param;
+                                    game-param-options: AppState.sound-rtpc-game-param-options;
+                                    game-param-index <=> AppState.sound-rtpc-game-param-index;
+                                    send-target-options: AppState.sound-rtpc-send-target-options;
+                                    send-target-index <=> AppState.sound-rtpc-send-target-index;
+                                    smoothing <=> AppState.sound-rtpc-smoothing;
+                                    preset-type-index <=> AppState.sound-rtpc-preset-type-index;
+                                    preset-min-x <=> AppState.sound-rtpc-preset-min-x;
+                                    preset-max-x <=> AppState.sound-rtpc-preset-max-x;
+                                    preset-min-y <=> AppState.sound-rtpc-preset-min-y;
+                                    preset-max-y <=> AppState.sound-rtpc-preset-max-y;
+                                    target-selected(idx) => { AppActions.rtpc-select-target(2, idx); }
+                                    binding-selected(idx) => { AppActions.rtpc-select-binding(2, idx); }
+                                    game-param-picked(val) => { AppActions.rtpc-pick-game-param(2, val); }
+                                    send-target-picked(val) => { AppActions.rtpc-pick-send-target(2, val); }
+                                    curve-mode-selected(mode) => { AppActions.rtpc-set-curve-mode(2, mode); }
+                                    preset-type-selected(preset) => { AppActions.rtpc-set-preset-type(2, preset); }
+                                    draft-edited => { AppActions.rtpc-draft-edited(2); }
+                                    point-x-edited(idx, val) => { AppActions.rtpc-point-x-edited(2, idx, val); }
+                                    point-y-edited(idx, val) => { AppActions.rtpc-point-y-edited(2, idx, val); }
+                                    add-point => { AppActions.rtpc-add-point(2); }
+                                    remove-point(idx) => { AppActions.rtpc-remove-point(2, idx); }
+                                    probe-moved(u) => { AppActions.rtpc-probe-moved(2, u); }
+                                    probe-cleared => { AppActions.rtpc-probe-cleared(2); }
+                                    canvas-resized(w, h) => { AppActions.rtpc-canvas-resized(2, w, h); }
+                                    save-binding => { AppActions.rtpc-save-binding(2); }
+                                    remove-binding(idx) => { AppActions.rtpc-remove-binding(2, idx); }
+                                }
+
                                 Text {
                                     text: "Configured Sounds";
                                     color: Theme.text-secondary;
@@ -2060,6 +2151,13 @@ export component MainWindow inherits Window {
                                                 font-size: Theme.font-sm;
                                                 wrap: word-wrap;
                                             }
+                                        }
+
+                                        if row.has-rtpc : BadgePill {
+                                            label: "RTPC";
+                                            fg: Theme.info;
+                                            bg: Theme.info-subtle;
+                                            border: Theme.info-border;
                                         }
 
                                         StudioButton {
@@ -2377,6 +2475,12 @@ export component MainWindow inherits Window {
                                                     vertical-alignment: center;
                                                     horizontal-stretch: 1;
                                                 }
+                                                if bo.rtpc-count > 0 : BadgePill {
+                                                    label: bo.rtpc-count == 1 ? "RTPC" : "RTPC \{bo.rtpc-count}";
+                                                    fg: Theme.info;
+                                                    bg: Theme.info-subtle;
+                                                    border: Theme.info-border;
+                                                }
                                                 StudioButton {
                                                     label: bo.selected ? "Editing" : "Edit";
                                                     icon: IconSet.Pencil;
@@ -2508,6 +2612,45 @@ export component MainWindow inherits Window {
                                             }
                                         }
                                     }
+                                }
+
+                                RtpcBindingsSection {
+                                    meta: AppState.snap-rtpc-meta;
+                                    bindings: AppState.snap-rtpc-bindings;
+                                    preview: AppState.snap-rtpc-preview;
+                                    curve-image: AppState.snap-rtpc-curve-image;
+                                    layout-sync-tick: AppState.rtpc-layout-sync-tick;
+                                    preview-markers: AppState.snap-rtpc-preview-markers;
+                                    points: AppState.snap-rtpc-points;
+                                    has-rtpc-manifest: AppState.available-rtpc-param-ids.length > 0;
+                                    target-index <=> AppState.snap-rtpc-target-index;
+                                    game-param <=> AppState.snap-rtpc-game-param;
+                                    game-param-options: AppState.snap-rtpc-game-param-options;
+                                    game-param-index <=> AppState.snap-rtpc-game-param-index;
+                                    send-target-options: AppState.snap-rtpc-send-target-options;
+                                    send-target-index <=> AppState.snap-rtpc-send-target-index;
+                                    smoothing <=> AppState.snap-rtpc-smoothing;
+                                    preset-type-index <=> AppState.snap-rtpc-preset-type-index;
+                                    preset-min-x <=> AppState.snap-rtpc-preset-min-x;
+                                    preset-max-x <=> AppState.snap-rtpc-preset-max-x;
+                                    preset-min-y <=> AppState.snap-rtpc-preset-min-y;
+                                    preset-max-y <=> AppState.snap-rtpc-preset-max-y;
+                                    target-selected(idx) => { AppActions.rtpc-select-target(1, idx); }
+                                    binding-selected(idx) => { AppActions.rtpc-select-binding(1, idx); }
+                                    game-param-picked(val) => { AppActions.rtpc-pick-game-param(1, val); }
+                                    send-target-picked(val) => { AppActions.rtpc-pick-send-target(1, val); }
+                                    curve-mode-selected(mode) => { AppActions.rtpc-set-curve-mode(1, mode); }
+                                    preset-type-selected(preset) => { AppActions.rtpc-set-preset-type(1, preset); }
+                                    draft-edited => { AppActions.rtpc-draft-edited(1); }
+                                    point-x-edited(idx, val) => { AppActions.rtpc-point-x-edited(1, idx, val); }
+                                    point-y-edited(idx, val) => { AppActions.rtpc-point-y-edited(1, idx, val); }
+                                    add-point => { AppActions.rtpc-add-point(1); }
+                                    remove-point(idx) => { AppActions.rtpc-remove-point(1, idx); }
+                                    probe-moved(u) => { AppActions.rtpc-probe-moved(1, u); }
+                                    probe-cleared => { AppActions.rtpc-probe-cleared(1); }
+                                    canvas-resized(w, h) => { AppActions.rtpc-canvas-resized(1, w, h); }
+                                    save-binding => { AppActions.rtpc-save-binding(1); }
+                                    remove-binding(idx) => { AppActions.rtpc-remove-binding(1, idx); }
                                 }
 
                                 Text {
