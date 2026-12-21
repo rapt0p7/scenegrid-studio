@@ -1,0 +1,14 @@
+{
+  "engine_loop": {
+    "url": "assets/engine_loop.wav",
+    "priority": "low"
+  },
+  "step_dirt": {
+    "url": "assets/step_dirt.wav",
+    "priority": "low"
+  },
+  "step_metal": {
+    "url": "assets/step_metal.wav",
+    "priority": "low"
+  }
+}

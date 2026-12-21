@@ -1,0 +1,265 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "m7-rtpc-and-curves",
+    "project_paths": {
+      "source_wav_dir": "raw-assets",
+      "export_output_dir": "dist/audio"
+    }
+  },
+  "export_settings": {
+    "packaging_mode": "combined_json",
+    "asset_base_url": "assets",
+    "emit_bank_id": false,
+    "emit_cli_handoff": false,
+    "emit_registry_augmentation": true,
+    "ram_quota_mb": 32.0,
+    "global_voice_limit": 24
+  },
+  "rtpc_manifest": {
+    "intensity": {
+      "default_value": 0.2,
+      "attack": 120.0,
+      "release": 300.0
+    },
+    "rpm": {
+      "default_value": 0.0,
+      "attack": 80.0,
+      "release": 200.0
+    },
+    "surface": {
+      "default_value": 0.0
+    }
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    },
+    "reverb_bus": {
+      "gain": 1.0,
+      "filter": {
+        "type": "reverb",
+        "reverbTime": 2.2,
+        "reverbDecay": 1.6
+      },
+      "sends": {
+        "master": 1.0
+      }
+    },
+    "sfx": {
+      "gain": 1.0,
+      "filter": {
+        "type": "lowpass",
+        "frequency": 4200.0,
+        "Q": 0.8
+      },
+      "sends": {
+        "master": 1.0,
+        "reverb_bus": 0.25
+      },
+      "rtpc": {
+        "gain": {
+          "gameParam": "intensity",
+          "curve": {
+            "type": "s-curve",
+            "minX": 0.0,
+            "maxX": 1.0,
+            "minY": 0.4,
+            "maxY": 1.0
+          },
+          "smoothing": 60.0
+        },
+        "sendLevel": {
+          "gameParam": "intensity",
+          "curve": {
+            "type": "linear",
+            "minX": 0.0,
+            "maxX": 1.0,
+            "minY": 0.2,
+            "maxY": 1.0
+          },
+          "sendTargetBus": "reverb_bus",
+          "smoothing": 40.0
+        }
+      }
+    }
+  },
+  "sounds": {
+    "engine_loop": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "engine_loop",
+      "is_loop": true,
+      "has_panner": true,
+      "rtpc": {
+        "pan": {
+          "gameParam": "intensity",
+          "curve": [
+            {
+              "x": 0.0,
+              "y": -0.5
+            },
+            {
+              "x": 0.5,
+              "y": 0.0
+            },
+            {
+              "x": 1.0,
+              "y": 0.5
+            }
+          ],
+          "smoothing": 35.0
+        },
+        "pitch": {
+          "gameParam": "rpm",
+          "curve": {
+            "type": "exponential",
+            "minX": 0.0,
+            "maxX": 1.0,
+            "minY": 0.75,
+            "maxY": 2.0
+          },
+          "smoothing": 25.0
+        }
+      }
+    },
+    "step_dirt": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "step_dirt"
+    },
+    "step_metal": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "step_metal"
+    },
+    "surface_step": {
+      "kind": "switch",
+      "bus_id": "sfx",
+      "switch": {
+        "switch_group": "surface",
+        "switches": {
+          "0": "step_dirt",
+          "1": "step_metal"
+        },
+        "default_switch": "step_dirt",
+        "hysteresis": 0.1
+      },
+      "rtpc": {
+        "gain": {
+          "gameParam": "intensity",
+          "curve": {
+            "type": "logarithmic",
+            "minX": 0.0,
+            "maxX": 1.0,
+            "minY": 0.5,
+            "maxY": 1.0
+          },
+          "smoothing": 30.0
+        }
+      }
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": [
+        "engine_loop",
+        "step_dirt",
+        "step_metal"
+      ]
+    }
+  },
+  "snapshots": {
+    "combat": {
+      "buses": {
+        "sfx": {
+          "gain": 1.0,
+          "rtpc": {
+            "filterFrequency": {
+              "gameParam": "intensity",
+              "curve": [
+                {
+                  "x": 0.0,
+                  "y": -1800.0
+                },
+                {
+                  "x": 0.5,
+                  "y": -600.0
+                },
+                {
+                  "x": 1.0,
+                  "y": 0.0
+                }
+              ],
+              "smoothing": 75.0
+            }
+          }
+        }
+      }
+    }
+  },
+  "events": {
+    "engage_combat": {
+      "actions": [
+        {
+          "type": "set_rtpc",
+          "param": "intensity",
+          "value": 0.85
+        },
+        {
+          "type": "set_mixer_state",
+          "snapshot_name": "combat",
+          "condition": {
+            "param": "intensity",
+            "operator": ">=",
+            "value": 0.5,
+            "hysteresis": 0.05
+          }
+        },
+        {
+          "type": "play",
+          "target": "engine_loop",
+          "condition": {
+            "param": "rpm",
+            "operator": ">",
+            "value": 0.1,
+            "hysteresis": 0.02
+          }
+        }
+      ]
+    },
+    "play_surface_step": {
+      "actions": [
+        {
+          "type": "play",
+          "target": "surface_step"
+        }
+      ]
+    }
+  },
+  "assets": {
+    "engine_loop": {
+      "stem": "engine_loop",
+      "duration_sec": 0.125,
+      "channels": 1,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/engine_loop.wav"
+    },
+    "step_dirt": {
+      "stem": "step_dirt",
+      "duration_sec": 0.0625,
+      "channels": 1,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/step_dirt.wav"
+    },
+    "step_metal": {
+      "stem": "step_metal",
+      "duration_sec": 0.0625,
+      "channels": 1,
+      "sample_rate": 48000,
+      "source_path": "raw-assets/step_metal.wav"
+    }
+  }
+}

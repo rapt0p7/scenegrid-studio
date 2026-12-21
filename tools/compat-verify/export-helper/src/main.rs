@@ -1,5 +1,5 @@
 //! Generates temporary Combined JSON, Split JSON, and ES/TypeScript Barrel packages
-//! from checked-in Milestone 1, Milestone 3, and Milestone 6 fixtures using `studio_core::StudioCore`.
+//! from checked-in Milestone 1, Milestone 3, Milestone 6, and Milestone 7 fixtures using `studio_core::StudioCore`.
 
 use std::env;
 use std::fs;
@@ -10,13 +10,18 @@ use studio_core::StudioCore;
 use studio_core::operations::WavAssetUpsertInput;
 use studio_core::scenegrid::model::ExportPackagingMode;
 
-const FIXTURES: [&str; 4] = [
+const FIXTURES: [&str; 5] = [
     "minimal-valid",
     "multi-bus-basic",
     "m3-mixing-and-events",
     "m6-composite-sounds",
+    "m7-rtpc-and-curves",
 ];
-const REGISTRY_AUGMENTED_FIXTURES: [&str; 2] = ["m3-mixing-and-events", "m6-composite-sounds"];
+const REGISTRY_AUGMENTED_FIXTURES: [&str; 3] = [
+    "m3-mixing-and-events",
+    "m6-composite-sounds",
+    "m7-rtpc-and-curves",
+];
 
 fn synthesize_pcm16_wav(
     channels: u16,
@@ -169,6 +174,24 @@ fn export_fixture(repo_root: &Path, output_root: &Path, fixture_name: &str) -> R
     let emit_aliases = core
         .project()
         .is_some_and(|project| project.export_settings.emit_cli_handoff);
+    let has_rtpc_manifest = core
+        .project()
+        .is_some_and(|project| !project.rtpc_manifest.is_empty());
+
+    // Ensure standalone ts-barrel/ exports omit SceneGridRegistry augmentation even if a fixture
+    // enables emit_registry_augmentation by default (e.g. m7-rtpc-and-curves).
+    let mut standalone_settings = core
+        .project()
+        .ok_or_else(|| "Active project missing before export".to_string())?
+        .export_settings
+        .clone();
+    if standalone_settings.emit_registry_augmentation {
+        standalone_settings.emit_registry_augmentation = false;
+        core.set_export_settings(standalone_settings)
+            .map_err(|err| {
+                format!("Failed to disable registry augmentation for standalone export of '{fixture_name}': {err}")
+            })?;
+    }
 
     for (mode, subdir) in [
         (ExportPackagingMode::CombinedJson, "combined"),
@@ -196,6 +219,12 @@ fn export_fixture(repo_root: &Path, output_root: &Path, fixture_name: &str) -> R
 
         for expected_file in expected_mode_files(mode) {
             ensure_non_empty_file(&out_dir.join(expected_file))?;
+        }
+        if mode == ExportPackagingMode::SplitJson && has_rtpc_manifest {
+            ensure_non_empty_file(&out_dir.join("rtpc-manifest.json"))?;
+        }
+        if mode == ExportPackagingMode::EsTypeScriptBarrel && has_rtpc_manifest {
+            ensure_non_empty_file(&out_dir.join("RTPCManifest.ts"))?;
         }
         if emit_aliases {
             ensure_non_empty_file(&out_dir.join("aliases.json"))?;
@@ -244,6 +273,9 @@ fn export_fixture(repo_root: &Path, output_root: &Path, fixture_name: &str) -> R
         for expected_file in expected_mode_files(ExportPackagingMode::EsTypeScriptBarrel) {
             ensure_non_empty_file(&out_dir.join(expected_file))?;
         }
+        if has_rtpc_manifest {
+            ensure_non_empty_file(&out_dir.join("RTPCManifest.ts"))?;
+        }
         if emit_aliases {
             ensure_non_empty_file(&out_dir.join("aliases.json"))?;
         }
@@ -259,6 +291,13 @@ fn export_fixture(repo_root: &Path, output_root: &Path, fixture_name: &str) -> R
         {
             return Err(format!(
                 "Registry-augmented index.ts '{}' is missing SceneGridRegistry augmentation",
+                index_path.display()
+            ));
+        }
+        if has_rtpc_manifest && !index_content.contains("GameParamIds: keyof typeof RTPCManifest;")
+        {
+            return Err(format!(
+                "Registry-augmented index.ts '{}' is missing GameParamIds augmentation",
                 index_path.display()
             ));
         }

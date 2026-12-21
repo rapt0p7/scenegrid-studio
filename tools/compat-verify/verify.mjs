@@ -10,7 +10,8 @@ const POSITIVE_FIXTURES = [
     'minimal-valid',
     'multi-bus-basic',
     'm3-mixing-and-events',
-    'm6-composite-sounds'
+    'm6-composite-sounds',
+    'm7-rtpc-and-curves'
 ];
 
 function parseArgs(argv) {

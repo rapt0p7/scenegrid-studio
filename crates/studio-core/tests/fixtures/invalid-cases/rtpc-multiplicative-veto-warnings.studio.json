@@ -1,0 +1,68 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "rtpc-multiplicative-veto-warnings"
+  },
+  "rtpc_manifest": {
+    "intensity": {
+      "default_value": 0.5
+    }
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    },
+    "sfx": {
+      "gain": 0.8,
+      "sends": {
+        "master": 1.0
+      },
+      "rtpc": {
+        "gain": {
+          "gameParam": "intensity",
+          "curve": {
+            "type": "linear",
+            "minX": 0.0,
+            "maxX": 1.0,
+            "minY": 0.0,
+            "maxY": 1.0
+          }
+        }
+      }
+    }
+  },
+  "sounds": {
+    "ping": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "ping"
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": [
+        "ping"
+      ]
+    }
+  },
+  "snapshots": {
+    "combat": {
+      "buses": {
+        "sfx": {
+          "gain": 0.5
+        }
+      }
+    }
+  },
+  "events": {},
+  "assets": {
+    "ping": {
+      "stem": "ping",
+      "duration_sec": 0.0625,
+      "channels": 1,
+      "sample_rate": 48000
+    }
+  }
+}

@@ -7,13 +7,24 @@ SceneGrid Studio keeps pure-Rust builds and `cargo test` free of JavaScript/Node
 
 ## What the External Harness Checks
 
-For each positive fixture (`minimal-valid`, `multi-bus-basic`, `m3-mixing-and-events`, and `m6-composite-sounds`, in both **Combined JSON** and **reassembled Split JSON** forms):
+For each positive fixture (`minimal-valid`, `multi-bus-basic`, `m3-mixing-and-events`, `m6-composite-sounds`, and `m7-rtpc-and-curves`, in both **Combined JSON** and **reassembled Split JSON** forms):
 
 1. Verifies the `--console-dir` checkout is at commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (unless `--allow-unpinned` is passed).
 2. Validates the payload against the upstream Draft-07 JSON Schema at `<console-dir>/packages/mcp-server/generated/schema.json` via `ajv` (loaded from `tools/compat-verify/node_modules` or resolved automatically from `--console-dir/node_modules`).
 3. Executes `@scene-grid/engine`'s `ConsistencyChecker.validate(payload, { isReturnWithReport: true })`.
 4. Reports schema pass/fail, error count, and warning count, exiting non-zero on schema failures, engine validation errors, or (with `--fail-on-warnings`) any warnings.
-5. When `--package-dir <path>` is provided, additionally validates a real exported **Combined JSON** (`scenegrid.config.json`) or **Split JSON** package on disk and checks that every asset file referenced in `manifest[*].url` exists under that directory. *(Note: `--package-dir` reassembles Split JSON from the 7 exported JSON files with `{}`, so optional top-level runtime scalars `ramQuotaMb`, `globalVoiceLimit`, and `seed`—which Split JSON omits by contract—are only verified in Combined JSON packages.)*
+5. When `--package-dir <path>` is provided, additionally validates a real exported **Combined JSON** (`scenegrid.config.json`) or **Split JSON** package on disk and checks that every asset file referenced in `manifest[*].url` exists under that directory. *(Note: `--package-dir` reassembles Split JSON from the exported JSON files—including `rtpc-manifest.json` when present—with `{}`, so optional top-level runtime scalars `ramQuotaMb`, `globalVoiceLimit`, and `seed`—which Split JSON omits by contract—are only verified in Combined JSON packages.)*
+
+### Milestone 7 Golden, Negative & Warning Fixtures
+
+- **Golden fixture:** `crates/studio-core/tests/fixtures/m7-rtpc-and-curves/` validates with 0 errors and 0 warnings across Combined JSON, Split JSON (8 files including `rtpc-manifest.json`), and TS Barrel (9 files including `RTPCManifest.ts` and opt-in `SceneGridRegistry['GameParamIds']`).
+- **Negative error fixtures (`crates/studio-core/tests/fixtures/invalid-cases/`):**
+  - `invalid-rtpc-manifest.studio.json` — `RTPCManifestRule` / identifier errors (empty parameter key, negative `attack` and `release`).
+  - `invalid-rtpc-curves.studio.json` — `RTPCRule` & Studio guard errors (`< 2` points, duplicate `x`, preset `minX >= maxX`, negative `smoothing`, missing/forbidden `sendTargetBus`, unknown `gameParam`, `UnsupportedRtpcTarget` on `SoundKind::Layered`).
+  - `invalid-rtpc-events.studio.json` — unknown `set_rtpc.param`, unknown `condition.param`, negative `condition.hysteresis`, and undeclared `Switch.switchGroup` with non-empty `rtpc_manifest`.
+- **Warning-only fixtures (`crates/studio-core/tests/fixtures/invalid-cases/`, 0 errors):**
+  - `rtpc-multiplicative-veto-warnings.studio.json` — triggers both `MultiplicativeVetoesRule` warnings (`RtpcBusBaseGainBelowUnity` `[Orchestration Rule]` and `RtpcMultiplicativeVeto` `[Multiplicative Veto]`).
+  - `rtpc-runtime-quirk-warnings.studio.json` — triggers all 5 Console `7dfbcb35` RTPC quirk warnings (`BusRtpcNoopTargetQuirk`, `BusRtpcSendLevelWithoutStaticSendQuirk`, `ScattererUnusedRtpcQuirk`, `SoundRtpcUnsupportedTargetQuirk`, `SoundRtpcPanWithoutPannerQuirk`).
 
 ## Running Locally (Manual)
 
@@ -42,6 +53,8 @@ node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on
 node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on-warnings --package-dir /tmp/compat-exports/m3-mixing-and-events/split
 node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on-warnings --package-dir /tmp/compat-exports/m6-composite-sounds/combined
 node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on-warnings --package-dir /tmp/compat-exports/m6-composite-sounds/split
+node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on-warnings --package-dir /tmp/compat-exports/m7-rtpc-and-curves/combined
+node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on-warnings --package-dir /tmp/compat-exports/m7-rtpc-and-curves/split
 ```
 
 *(If validating without `../scenegrid-console/node_modules` populated via `npm ci`, install harness `ajv` with `npm --prefix tools/compat-verify install --no-package-lock`.)*
@@ -52,14 +65,16 @@ node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on
 Use SceneGrid Console's TypeScript compiler to type-check both standalone golden/exported barrels and opt-in `SceneGridRegistry`-augmented barrels (`ts-barrel-registry`):
 
 ```powershell
-# Standalone golden fixture barrels + real exported ES / TypeScript Barrel packages
+# Standalone golden fixture barrels + real exported standalone ES / TypeScript Barrel packages
+# (m7-rtpc-and-curves/expected/ts-barrel/index.ts enables emit_registry_augmentation, so check it via its per-fixture registry tsconfig below)
 & "..\scenegrid-console\node_modules\.bin\tsc.cmd" --noEmit --strict --target ES2022 --module ESNext --moduleResolution bundler --resolveJsonModule --skipLibCheck crates/studio-core/tests/fixtures/minimal-valid/expected/ts-barrel/index.ts crates/studio-core/tests/fixtures/multi-bus-basic/expected/ts-barrel/index.ts crates/studio-core/tests/fixtures/m3-mixing-and-events/expected/ts-barrel/index.ts crates/studio-core/tests/fixtures/m6-composite-sounds/expected/ts-barrel/index.ts path/to/ts-barrel/index.ts
 
 # Opt-in SceneGridRegistry-augmented barrel (`emit_registry_augmentation: true`):
 # Create a separate temporary tsconfig per fixture mapping "@scene-grid/engine" and "@scene-grid/shared"
 # to ../scenegrid-console/packages/{engine,shared}/dist/src/index.d.ts (combining multiple augmented
-# fixtures in one compilation triggers TS2717 on differing SoundIds unions), then run:
+# fixtures in one compilation triggers TS2717 on differing SoundIds/GameParamIds unions), then run:
 & "..\scenegrid-console\node_modules\.bin\tsc.cmd" -p path/to/tsconfig.registry.m6-composite-sounds.json
+& "..\scenegrid-console\node_modules\.bin\tsc.cmd" -p path/to/tsconfig.registry.m7-rtpc-and-curves.json
 ```
 
 ## Running in CI
@@ -68,7 +83,7 @@ Use SceneGrid Console's TypeScript compiler to type-check both standalone golden
 
 1. Checks out `rapt0p7/scenegrid-console` at the exact pinned commit SHA `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` into `.compat-upstream` and asserts `git -C .compat-upstream rev-parse HEAD` matches before running checks.
 2. Runs `npm ci`, builds `@scene-grid/shared` and `@scene-grid/engine`, and verifies `packages/mcp-server/generated/schema.json` and `packages/engine/dist/engine.es.js`.
-3. Runs `node tools/compat-verify/verify.mjs --console-dir .compat-upstream --fail-on-warnings` on all 4 golden fixtures (`minimal-valid`, `multi-bus-basic`, `m3-mixing-and-events`, `m6-composite-sounds`).
-4. Builds and runs [`tools/compat-verify/export-helper`](../tools/compat-verify/export-helper/src/main.rs) into `${RUNNER_TEMP}/compat-exports` and runs `verify.mjs --fail-on-warnings --package-dir` on the freshly exported Combined JSON and Split JSON packages for `minimal-valid`, `multi-bus-basic`, `m3-mixing-and-events`, and `m6-composite-sounds`.
-5. Prints `.compat-upstream/node_modules/.bin/tsc --version`, runs standalone `tsc --noEmit --strict` on the 4 golden and 4 freshly generated standalone TypeScript barrels, and runs a separate `tsc -p "${RUNNER_TEMP}/compat-exports/tsconfig.registry.<fixture>.json"` check for each opt-in `SceneGridRegistry` barrel (`m3-mixing-and-events` and `m6-composite-sounds`) using `.compat-upstream`'s `@scene-grid/engine` and `@scene-grid/shared` declaration files.
-6. Builds `studio-mcp` (`cargo build -p studio-mcp --bin studio-mcp --locked`), exports Combined JSON, Split JSON, standalone TS Barrel, and opt-in `SceneGridRegistry` TS Barrel packages for `m3-mixing-and-events` and `m6-composite-sounds` over stdio JSON-RPC 2.0, verifies `verify.mjs --fail-on-warnings --package-dir` on the MCP-exported Combined and Split packages, and type-checks both MCP-exported TS barrels for each fixture with `tsc --noEmit --strict`.
+3. Runs `node tools/compat-verify/verify.mjs --console-dir .compat-upstream --fail-on-warnings` on all 5 golden fixtures (`minimal-valid`, `multi-bus-basic`, `m3-mixing-and-events`, `m6-composite-sounds`, `m7-rtpc-and-curves`).
+4. Builds and runs [`tools/compat-verify/export-helper`](../tools/compat-verify/export-helper/src/main.rs) into `${RUNNER_TEMP}/compat-exports` and runs `verify.mjs --fail-on-warnings --package-dir` on the freshly exported Combined JSON and Split JSON packages for all 5 fixtures.
+5. Prints `.compat-upstream/node_modules/.bin/tsc --version`, runs standalone `tsc --noEmit --strict` on the 4 standalone golden barrels (`minimal-valid`, `multi-bus-basic`, `m3-mixing-and-events`, `m6-composite-sounds`) and all 5 freshly generated standalone TypeScript barrels (including `m7-rtpc-and-curves/ts-barrel/index.ts`), and runs separate per-fixture `tsc -p` checks for each opt-in `SceneGridRegistry` barrel (`m3-mixing-and-events`, `m6-composite-sounds`, generated `m7-rtpc-and-curves`, and golden `m7-rtpc-and-curves/expected/ts-barrel/index.ts`) using `.compat-upstream`'s `@scene-grid/engine` and `@scene-grid/shared` declaration files.
+6. Builds `studio-mcp` (`cargo build -p studio-mcp --bin studio-mcp --locked`), exports Combined JSON, Split JSON, standalone TS Barrel, and opt-in `SceneGridRegistry` TS Barrel packages for `m3-mixing-and-events`, `m6-composite-sounds`, and `m7-rtpc-and-curves` over stdio JSON-RPC 2.0, verifies `verify.mjs --fail-on-warnings --package-dir` on the MCP-exported Combined and Split packages, type-checks both MCP-exported TS barrels for each fixture with `tsc --noEmit --strict`, and asserts byte-for-byte parity of `m7-rtpc-and-curves` MCP exports against `expected/`.

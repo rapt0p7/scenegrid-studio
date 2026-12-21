@@ -1,0 +1,137 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "invalid-rtpc-curves"
+  },
+  "rtpc_manifest": {
+    "intensity": {
+      "default_value": 0.0
+    }
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    },
+    "sfx": {
+      "gain": 1.0,
+      "sends": {
+        "master": 1.0
+      },
+      "rtpc": {
+        "filterFrequency": {
+          "gameParam": "intensity",
+          "curve": [
+            {
+              "x": 0.0,
+              "y": -500.0
+            },
+            {
+              "x": 0.5,
+              "y": -200.0
+            },
+            {
+              "x": 0.5,
+              "y": 0.0
+            }
+          ]
+        },
+        "gain": {
+          "gameParam": "intensity",
+          "curve": [
+            {
+              "x": 0.0,
+              "y": 1.0
+            }
+          ]
+        },
+        "sendLevel": {
+          "gameParam": "intensity",
+          "curve": {
+            "type": "linear",
+            "minX": 0.0,
+            "maxX": 1.0,
+            "minY": 0.0,
+            "maxY": 1.0
+          }
+        }
+      }
+    }
+  },
+  "sounds": {
+    "bad_layered": {
+      "kind": "layered",
+      "bus_id": "sfx",
+      "layered": {
+        "layers": [
+          {
+            "src": "ping",
+            "delay": 0.0,
+            "volume": 1.0,
+            "rate": 1.0
+          }
+        ]
+      },
+      "rtpc": {
+        "gain": {
+          "gameParam": "intensity",
+          "curve": {
+            "type": "linear",
+            "minX": 0.0,
+            "maxX": 1.0,
+            "minY": 0.0,
+            "maxY": 1.0
+          }
+        }
+      }
+    },
+    "ping": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "ping",
+      "rtpc": {
+        "gain": {
+          "gameParam": "undeclared_param",
+          "curve": {
+            "type": "linear",
+            "minX": 0.0,
+            "maxX": 1.0,
+            "minY": 0.0,
+            "maxY": 1.0
+          },
+          "sendTargetBus": "master"
+        },
+        "pitch": {
+          "gameParam": "intensity",
+          "curve": {
+            "type": "linear",
+            "minX": 1.0,
+            "maxX": 0.0,
+            "minY": 0.5,
+            "maxY": 2.0
+          },
+          "smoothing": -10.0
+        }
+      }
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": [
+        "bad_layered",
+        "ping"
+      ]
+    }
+  },
+  "snapshots": {},
+  "events": {},
+  "assets": {
+    "ping": {
+      "stem": "ping",
+      "duration_sec": 0.0625,
+      "channels": 1,
+      "sample_rate": 48000
+    }
+  }
+}

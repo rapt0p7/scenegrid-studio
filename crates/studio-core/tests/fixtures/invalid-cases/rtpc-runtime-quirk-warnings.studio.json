@@ -1,0 +1,123 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "rtpc-runtime-quirk-warnings"
+  },
+  "rtpc_manifest": {
+    "intensity": {
+      "default_value": 0.0
+    }
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    },
+    "reverb_bus": {
+      "gain": 1.0,
+      "sends": {
+        "master": 1.0
+      }
+    },
+    "sfx": {
+      "gain": 1.0,
+      "sends": {
+        "master": 1.0
+      },
+      "rtpc": {
+        "pitch": {
+          "gameParam": "intensity",
+          "curve": {
+            "type": "linear",
+            "minX": 0.0,
+            "maxX": 1.0,
+            "minY": 0.5,
+            "maxY": 1.5
+          }
+        },
+        "sendLevel": {
+          "gameParam": "intensity",
+          "curve": {
+            "type": "linear",
+            "minX": 0.0,
+            "maxX": 1.0,
+            "minY": 0.0,
+            "maxY": 1.0
+          },
+          "sendTargetBus": "reverb_bus"
+        }
+      }
+    }
+  },
+  "sounds": {
+    "ambient_scatterer": {
+      "kind": "scatterer",
+      "scatterer": {
+        "sources": [
+          "ping"
+        ],
+        "spawn_rate": [
+          500.0,
+          1000.0
+        ]
+      },
+      "rtpc": {
+        "gain": {
+          "gameParam": "intensity",
+          "curve": {
+            "type": "linear",
+            "minX": 0.0,
+            "maxX": 1.0,
+            "minY": 0.0,
+            "maxY": 1.0
+          }
+        }
+      }
+    },
+    "ping": {
+      "kind": "leaf",
+      "bus_id": "sfx",
+      "asset_stem": "ping",
+      "rtpc": {
+        "filterFrequency": {
+          "gameParam": "intensity",
+          "curve": {
+            "type": "linear",
+            "minX": 0.0,
+            "maxX": 1.0,
+            "minY": 200.0,
+            "maxY": 4000.0
+          }
+        },
+        "pan": {
+          "gameParam": "intensity",
+          "curve": {
+            "type": "linear",
+            "minX": 0.0,
+            "maxX": 1.0,
+            "minY": -1.0,
+            "maxY": 1.0
+          }
+        }
+      }
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": [
+        "ping"
+      ]
+    }
+  },
+  "snapshots": {},
+  "events": {},
+  "assets": {
+    "ping": {
+      "stem": "ping",
+      "duration_sec": 0.0625,
+      "channels": 1,
+      "sample_rate": 48000
+    }
+  }
+}

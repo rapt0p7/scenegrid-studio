@@ -1,0 +1,72 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "invalid-rtpc-events"
+  },
+  "rtpc_manifest": {
+    "intensity": {
+      "default_value": 0.0
+    }
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    }
+  },
+  "sounds": {
+    "bad_switch": {
+      "kind": "switch",
+      "bus_id": "master",
+      "switch": {
+        "switch_group": "missing_surface",
+        "switches": {
+          "0": "ping"
+        }
+      }
+    },
+    "ping": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "ping"
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": [
+        "ping"
+      ]
+    }
+  },
+  "snapshots": {},
+  "events": {
+    "bad_rtpc_event": {
+      "actions": [
+        {
+          "type": "set_rtpc",
+          "param": "missing_param",
+          "value": 0.5
+        },
+        {
+          "type": "play",
+          "target": "ping",
+          "condition": {
+            "param": "missing_cond_param",
+            "operator": ">=",
+            "value": 0.5,
+            "hysteresis": -0.1
+          }
+        }
+      ]
+    }
+  },
+  "assets": {
+    "ping": {
+      "stem": "ping",
+      "duration_sec": 0.0625,
+      "channels": 1,
+      "sample_rate": 48000
+    }
+  }
+}
