@@ -151,22 +151,22 @@ fn studio_json_round_trip_preserves_m1_m2_compat_and_all_m3_actions() {
     let mut core = base_event_project();
     populate_all_m3_events(&mut core);
 
-    // Also ensure deferred M8 music actions round-trip losslessly in .studio.json.
-    let deferred_json = r#"{
+    // M8.2a promotes music actions out of deferred state; legacy JSON still deserializes cleanly.
+    let music_json = r#"{
         "type": "start_loop",
         "target": "bgm_main",
         "startRegion": "intro",
         "delay": 15,
         "tags": ["music"]
     }"#;
-    let deferred_action: EventAction = serde_json::from_str(deferred_json).unwrap();
-    assert!(deferred_action.kind.is_deferred());
-    assert_eq!(deferred_action.delay, Some(15.0));
-    assert_eq!(deferred_action.tags, vec!["music".to_string()]);
+    let music_action: EventAction = serde_json::from_str(music_json).unwrap();
+    assert!(!music_action.kind.is_deferred());
+    assert_eq!(music_action.delay, Some(15.0));
+    assert_eq!(music_action.tags, vec!["music".to_string()]);
     core.add_event(
-        "deferred_roundtrip",
+        "music_roundtrip",
         EventConfig {
-            actions: vec![deferred_action],
+            actions: vec![music_action],
         },
     )
     .unwrap();
@@ -298,17 +298,24 @@ fn service_operations_manage_ordered_m1_and_m3_actions_and_reject_invalid_inputs
             target_tags: vec![],
             ..EventActionInput::default()
         },
-        EventActionInput {
-            event_id: "combat".to_string(),
-            action_type: "start_loop".to_string(),
-            ..EventActionInput::default()
-        },
     ] {
         std::assert_matches!(
             core.append_event_action(bad_input),
             Err(OperationError::ValidationFailed(_))
         );
     }
+
+    std::assert_matches!(
+        core.append_event_action(EventActionInput {
+            event_id: "combat".to_string(),
+            action_type: "start_loop".to_string(),
+            ..EventActionInput::default()
+        }),
+        Err(OperationError::InvalidIdentifier {
+            entity_type: EntityType::Sound,
+            ..
+        })
+    );
 
     std::assert_matches!(
         core.append_event_action(EventActionInput {
@@ -513,32 +520,30 @@ fn preflight_validates_action_metadata_references_cycles_deferred_and_quirks() {
     );
     assert!(quirk.export_project().is_ok());
 
-    // 5. All 4 deferred M8 music action types fail preflight with DeferredFeatureUnsupported.
+    // 5. Incomplete M8.2a music action stubs fail preflight with EmptyIdentifier (no longer deferred).
     for action_type in [
         "start_loop",
         "stop_loop",
         "music_transition",
         "play_stinger",
     ] {
-        let mut deferred_proj = base_event_project();
+        let mut music_proj = base_event_project();
         let action: EventAction =
             serde_json::from_str(&format!(r#"{{"type":"{action_type}"}}"#)).unwrap();
-        deferred_proj
+        assert!(!action.kind.is_deferred());
+        music_proj
             .add_event(
-                "deferred_evt",
+                "incomplete_music_evt",
                 EventConfig {
                     actions: vec![action],
                 },
             )
             .unwrap();
-        let rep = deferred_proj.preflight_validate().unwrap();
+        let rep = music_proj.preflight_validate().unwrap();
         assert!(!rep.is_valid());
         assert!(
-            rep.has_code_for_entity(
-                DiagnosticCode::DeferredFeatureUnsupported,
-                EntityType::Event
-            ),
-            "expected DeferredFeatureUnsupported for {action_type}: {rep:?}"
+            rep.has_code_for_entity(DiagnosticCode::EmptyIdentifier, EntityType::Event),
+            "expected EmptyIdentifier for incomplete {action_type}: {rep:?}"
         );
     }
 }

@@ -12,7 +12,7 @@ pub struct McpToolDefinition {
     pub input_schema: Value,
 }
 
-/// Returns the deterministic catalog of all M1–M8.1a MCP tools exposed by `studio-mcp`.
+/// Returns the deterministic catalog of all M1–M8.2a MCP tools exposed by `studio-mcp`.
 pub fn list_tools() -> Vec<McpToolDefinition> {
     vec![
         // Lifecycle & Status (8)
@@ -80,7 +80,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
         ),
         tool(
             "get_project_snapshot",
-            "Returns the full read-only snapshot of the active project (summary, buses, sounds, banks, snapshots, events, rtpc_params, assets, diagnostics).",
+            "Returns the full read-only snapshot of the active project (summary, buses, sounds, banks, snapshots, events, rtpc_params, sequencer, music_fsm, assets, diagnostics).",
             empty_object_schema(),
         ),
         tool(
@@ -526,7 +526,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
                         json!({
                             "type": "object",
                             "additionalProperties": smart_loop_region_schema(),
-                            "description": "Map of RegionId to [startSample, endSample, preEntryMs?, tailMs?] (2-4 elements accepted, always exported as 4-element tuple) or { start_sample, end_sample, pre_entry?, tail? }."
+                            "description": "Map of RegionId to [startSample, endSample, preEntryMs?, tailMs?] (2-4 elements accepted, always exported as 4-element tuple) or { start_sample, end_sample, pre_entry?, tail?, is_transition? }. Mark bridge/transition segments with is_transition: true and keep looping state regions false (Studio-only metadata, never leaked to Console exports)."
                         }),
                     ),
                     (
@@ -558,12 +558,12 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
         ),
         tool(
             "rename_sound",
-            "Atomically renames an existing sound (updating explicit_stem_mapping for Leaf and SmartLoop) and updates every tail, Container.sources, Layered.layers[].src, Switch.switches/defaultSwitch, Scatterer.sources, Scatterer.sync.referenceTrackId, bank membership, and event action reference.",
+            "Atomically renames an existing sound (updating explicit_stem_mapping for Leaf and SmartLoop) and updates every tail, Container.sources, Layered.layers[].src, Switch.switches/defaultSwitch, Scatterer.sources, Scatterer.sync.referenceTrackId, bank membership, musicFSM node soundId/stingerId, and event action reference (including start_loop, stop_loop, music_transition, play_stinger).",
             rename_entity_schema("sound", "SoundId"),
         ),
         tool(
             "rename_smart_loop_region",
-            "Atomically renames a RegionId inside a SmartLoop sound and updates all intra-SmartLoop magnet region, targetRegion, and transitionRegionName references.",
+            "Atomically renames a RegionId inside a SmartLoop sound and updates transition_regions, intra-SmartLoop magnet region/targetRegion/transitionRegionName, musicFSM node sequencerRegion & edge transitionRegionName, and start_loop/music_transition event action references.",
             object_schema(
                 [
                     (
@@ -724,7 +724,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
         ),
         tool(
             "rename_snapshot",
-            "Atomically renames an existing snapshot and updates set_mixer_state and add_mixer_modifier event actions.",
+            "Atomically renames an existing snapshot and updates set_mixer_state, add_mixer_modifier, and musicFSM node activeSnapshot references.",
             rename_entity_schema("snapshot", "SnapshotId"),
         ),
         tool(
@@ -735,10 +735,10 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
                 &["id"],
             ),
         ),
-        // Events (M1 + M2 + M3.5a + M5.1 + M7.1a) (6)
+        // Events (M1 + M2 + M3.5a + M5.1 + M7.1a + M8.2a) (6)
         tool(
             "append_event_action",
-            "Appends an ordered M1/M3/M7.1a event action (including set_rtpc and optional action-level condition) to an existing or newly created event and returns its zero-based index.",
+            "Appends an ordered SceneGrid event action (all 16 Console variants including set_rtpc, start_loop, stop_loop, music_transition, play_stinger, and action-level condition) to an existing or newly created event and returns its zero-based index.",
             event_action_schema(false),
         ),
         tool(
@@ -821,7 +821,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
         ),
         tool(
             "rename_rtpc",
-            "Atomically renames an existing global RTPC parameter and refactors all 8 M1-M8.1a sites (rtpc_manifest, bus/snapshot/sound inline rtpc.<target>.gameParam, Switch.switchGroup, set_rtpc.param, action.condition.param, and SmartLoop.magnets[].condition.param).",
+            "Atomically renames an existing global RTPC parameter and refactors all 9 M1-M8.2a sites (rtpc_manifest, bus/snapshot/sound inline rtpc.<target>.gameParam, Switch.switchGroup, set_rtpc.param, action.condition.param, SmartLoop.magnets[].condition.param, and musicFSM edge/globalEdge conditions[].param).",
             rename_entity_schema("RTPC parameter", "GameParamId"),
         ),
         tool(
@@ -929,6 +929,22 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
             "clear_sequencer_config",
             "Clears top-level sequencer configuration so 'sequencer' is omitted from Combined JSON exports.",
             empty_object_schema(),
+        ),
+        // Music FSM (M8.2a) (3)
+        tool(
+            "set_music_fsm",
+            "Sets the active project's Interactive Music FSM (musicFSM: initialState, states, globalEdges). Emits musicFSM in Combined JSON, music-fsm.json in Split JSON, and MusicFSM.ts in TS Barrel. Every condition.param MUST exist in rtpcManifest even when empty.",
+            music_fsm_schema(),
+        ),
+        tool(
+            "clear_music_fsm",
+            "Clears top-level musicFSM configuration so 'musicFSM', music-fsm.json, and MusicFSM.ts are omitted on export.",
+            empty_object_schema(),
+        ),
+        tool(
+            "rename_music_state",
+            "Atomically renames a state inside musicFSM and updates initialState, node.id, globalEdges[].targetState, and states[].edges[].targetState in 1 Undo/Redo step.",
+            rename_entity_schema("musicFSM state", "MusicStateId"),
         ),
         // Validation & Export (M1 + M2 + M3.6) (4)
         tool(
@@ -1404,13 +1420,104 @@ fn smart_loop_region_schema() -> Value {
                     "start_sample": { "type": "number" },
                     "end_sample": { "type": "number" },
                     "pre_entry": { "type": "number" },
-                    "tail": { "type": "number" }
+                    "tail": { "type": "number" },
+                    "is_transition": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Studio-only role flag marking this region as a bridge/transition segment (true) vs looping state segment (false). Never exported to SceneGrid Console."
+                    }
                 },
                 "required": ["start_sample", "end_sample"],
                 "additionalProperties": false
             }
         ],
-        "description": "SmartLoop region [startSample, endSample, preEntryMs?, tailMs?]; always exported as 4-element tuple."
+        "description": "SmartLoop region [startSample, endSample, preEntryMs?, tailMs?] or object with optional Studio-only is_transition role flag; always exported as 4-element tuple."
+    })
+}
+
+fn music_fsm_edge_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "targetState": { "type": "string", "description": "Destination MusicStateId in states." },
+            "conditions": {
+                "type": "array",
+                "items": condition_schema(),
+                "default": [],
+                "description": "Logical AND of RTPC predicates (every param must be declared in rtpcManifest; empty array triggers Console vacuous-true warning)."
+            },
+            "syncRule": quantize_type_schema(),
+            "interruptable": { "type": "boolean", "description": "Required boolean (exact spelling 'interruptable')." },
+            "crossfadeDuration": { "type": ["number", "null"], "description": "Optional crossfade duration in ms (>= 0)." },
+            "transitionRegionName": { "type": ["string", "null"], "description": "Optional bridge/transition RegionId on the target state's SmartLoop." },
+            "stingerId": { "type": ["string", "null"], "description": "Optional SoundId played as a transition stinger." }
+        },
+        "required": ["targetState", "conditions", "syncRule", "interruptable"],
+        "additionalProperties": false
+    })
+}
+
+fn music_fsm_node_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "id": { "type": "string", "description": "Optional MusicStateId matching map key (auto-filled from key when omitted/empty)." },
+            "soundId": { "type": "string", "description": "Existing SmartLoop SoundId." },
+            "sequencerRegion": { "type": "string", "description": "Existing looping RegionId on soundId (should have is_transition=false)." },
+            "activeSnapshot": { "type": ["string", "null"], "description": "Optional existing SnapshotId activated on layer 'music_fsm'." },
+            "edges": {
+                "type": "array",
+                "items": music_fsm_edge_schema(),
+                "default": [],
+                "description": "Ordered outgoing transition edges from this state."
+            }
+        },
+        "required": ["soundId", "sequencerRegion"],
+        "additionalProperties": false
+    })
+}
+
+fn music_fsm_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "initialState": { "type": "string", "description": "Initial MusicStateId present in states." },
+            "globalEdges": {
+                "type": "array",
+                "items": music_fsm_edge_schema(),
+                "default": [],
+                "description": "Wildcard edges evaluated before current-state edges."
+            },
+            "states": {
+                "type": "object",
+                "additionalProperties": music_fsm_node_schema(),
+                "description": "Non-empty map of MusicStateId to IMusicStateNode."
+            }
+        },
+        "required": ["initialState", "states"],
+        "additionalProperties": false
+    })
+}
+
+fn nullable_music_transition_options_schema() -> Value {
+    json!({
+        "oneOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "quantize": quantize_type_schema(),
+                    "quantizeInterval": { "type": ["number", "null"], "description": "Optional beat/bar multiplier (> 0)." },
+                    "crossfadeDuration": { "type": ["number", "null"], "description": "Optional crossfade duration in ms (>= 0)." },
+                    "tailDuration": { "type": ["number", "null"], "description": "Optional tail duration in ms (>= 0)." },
+                    "interruptable": { "type": ["boolean", "null"], "description": "Explicitly recommended when options is present (Console defaults missing interruptable to false)." },
+                    "offsetMode": { "enum": ["None", "Relative", "Inverted", null] },
+                    "blendMode": { "enum": ["overlap", "crossfade", null], "description": "Dead field in Console 7dfbcb35 (triggers warning)." }
+                },
+                "additionalProperties": false,
+                "description": "TransitionOptions for music_transition (runtime-only 'grid' is intentionally excluded and rejected)."
+            },
+            { "type": "null" }
+        ]
     })
 }
 
@@ -1460,9 +1567,13 @@ fn event_action_schema(include_action_index: bool) -> Value {
                 "load_bank",
                 "unload_bank",
                 "cancel_pending",
-                "set_rtpc"
+                "set_rtpc",
+                "start_loop",
+                "stop_loop",
+                "music_transition",
+                "play_stinger"
             ],
-            "description": "M1/M3/M7.1a SceneGrid event action type."
+            "description": "All 16 SceneGrid Console event action types."
         }),
     );
     props.insert(
@@ -1518,6 +1629,37 @@ fn event_action_schema(include_action_index: bool) -> Value {
     props.insert(
         "value".to_string(),
         nullable_number_schema("Finite numeric target value for 'set_rtpc' actions."),
+    );
+    props.insert(
+        "start_region".to_string(),
+        nullable_string_schema(
+            "Starting RegionId on the target SmartLoop for 'start_loop' actions.",
+        ),
+    );
+    props.insert(
+        "target_region".to_string(),
+        nullable_string_schema(
+            "Destination RegionId on the target SmartLoop for 'music_transition' actions.",
+        ),
+    );
+    props.insert(
+        "transition_region_name".to_string(),
+        nullable_string_schema("Optional bridge/transition RegionId on the target SmartLoop for 'music_transition' actions."),
+    );
+    props.insert(
+        "transition_options".to_string(),
+        nullable_music_transition_options_schema(),
+    );
+    props.insert(
+        "quantize".to_string(),
+        json!({
+            "oneOf": [quantize_type_schema(), { "type": "null" }],
+            "description": "Optional QuantizeType for 'play_stinger' (omitted defaults to 'NextBeat'; 'Immediate' avoids Console 7dfbcb35 double-currentTime quirk)."
+        }),
+    );
+    props.insert(
+        "reference_track_id".to_string(),
+        nullable_string_schema("Optional reference SmartLoop SoundId for 'play_stinger' actions."),
     );
     props.insert(
         "condition".to_string(),

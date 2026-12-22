@@ -12,12 +12,14 @@ use studio_core::operations::{
     ApplicationStatus, BankUpsertInput, BusFilterConfig, BusSidechainConfig, BusUpsertInput,
     ContainerMode, ContainerSoundUpsertInput, ContainerSourceItem, EventActionCondition,
     EventActionInput, ExportConfigUpdate, HistoryStateView, LayerConfig, LayeredSoundUpsertInput,
-    LeafSoundUpsertInput, OperationError, PackagingModeOption, ProjectMetadataUpdate,
-    RenameEntityOutcome, RtpcBinding, RtpcParamUpsertInput, RtpcTargetProperty,
+    LeafSoundUpsertInput, MusicFsmInput, MusicStateNode, MusicTransitionEdge,
+    MusicTransitionOptions, OperationError, PackagingModeOption, ProjectMetadataUpdate,
+    QuantizeType, RenameEntityOutcome, RtpcBinding, RtpcParamUpsertInput, RtpcTargetProperty,
     ScattererSoundUpsertInput, ScattererSyncConfig, SequencerConfig, SequencerPpqn,
-    SmartLoopMagnetInput, SmartLoopRegionInput, SmartLoopSoundInput, SnapshotBusGainInput,
-    SnapshotBusOverrideInput, SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig,
-    SpatialSetting, SwitchSoundUpsertInput, WavAssetUpsertInput,
+    SmartLoopMagnetInput, SmartLoopOffsetMode, SmartLoopRegionInput, SmartLoopSoundInput,
+    SnapshotBusGainInput, SnapshotBusOverrideInput, SnapshotFilterOverride, SnapshotSendOverride,
+    SoundDuckingConfig, SpatialSetting, SwitchSoundUpsertInput, TransitionBlendMode,
+    WavAssetUpsertInput,
 };
 use studio_core::scenegrid::CompatibilityStatus;
 
@@ -736,6 +738,38 @@ impl McpToolDispatcher {
                 }))
             }
 
+            // Music FSM (M8.2a)
+            "set_music_fsm" => {
+                let args: SetMusicFsmArgs = parse_args(name, arguments)?;
+                let state_count = args.states.len();
+                let global_edge_count = args.global_edges.len();
+                let initial_state = args.initial_state.trim().to_string();
+                self.core.set_music_fsm(MusicFsmInput {
+                    initial_state: args.initial_state,
+                    global_edges: args.global_edges,
+                    states: args.states,
+                })?;
+                Ok(json!({
+                    "initial_state": initial_state,
+                    "state_count": state_count,
+                    "global_edge_count": global_edge_count,
+                    "history": self.core.history_state(),
+                }))
+            }
+            "clear_music_fsm" => {
+                let _: EmptyArgs = parse_args(name, arguments)?;
+                self.core.clear_music_fsm()?;
+                Ok(json!({
+                    "music_fsm": null,
+                    "history": self.core.history_state(),
+                }))
+            }
+            "rename_music_state" => {
+                let args: RenameEntityArgs = parse_args(name, arguments)?;
+                let outcome = self.core.rename_music_state(&args.old_id, &args.new_id)?;
+                Ok(rename_outcome_json(outcome, self.core.history_state()))
+            }
+
             // Validation & Export (M1 + M2 + M3.6)
             "preflight_diagnostics" => {
                 let _: EmptyArgs = parse_args(name, arguments)?;
@@ -1174,6 +1208,51 @@ struct SetSequencerConfigArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct SetMusicFsmArgs {
+    #[serde(alias = "initialState")]
+    initial_state: String,
+    #[serde(default, alias = "globalEdges")]
+    global_edges: Vec<MusicTransitionEdge>,
+    #[serde(default)]
+    states: BTreeMap<String, MusicStateNode>,
+}
+
+/// Strict `TransitionOptions` argument struct that rejects runtime-only `grid` via `deny_unknown_fields`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MusicTransitionOptionsArgs {
+    #[serde(default)]
+    quantize: Option<QuantizeType>,
+    #[serde(default, alias = "quantizeInterval")]
+    quantize_interval: Option<f64>,
+    #[serde(default, alias = "crossfadeDuration")]
+    crossfade_duration: Option<f64>,
+    #[serde(default, alias = "tailDuration")]
+    tail_duration: Option<f64>,
+    #[serde(default)]
+    interruptable: Option<bool>,
+    #[serde(default, alias = "offsetMode")]
+    offset_mode: Option<SmartLoopOffsetMode>,
+    #[serde(default, alias = "blendMode")]
+    blend_mode: Option<TransitionBlendMode>,
+}
+
+impl From<MusicTransitionOptionsArgs> for MusicTransitionOptions {
+    fn from(value: MusicTransitionOptionsArgs) -> Self {
+        Self {
+            quantize: value.quantize,
+            quantize_interval: value.quantize_interval,
+            crossfade_duration: value.crossfade_duration,
+            tail_duration: value.tail_duration,
+            interruptable: value.interruptable,
+            offset_mode: value.offset_mode,
+            blend_mode: value.blend_mode,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct UpsertWavAssetArgs {
     stem: String,
     source_path: String,
@@ -1313,6 +1392,18 @@ struct AppendEventActionArgs {
     param: Option<String>,
     #[serde(default)]
     value: Option<f64>,
+    #[serde(default, alias = "startRegion")]
+    start_region: Option<String>,
+    #[serde(default, alias = "targetRegion")]
+    target_region: Option<String>,
+    #[serde(default, alias = "transitionRegionName")]
+    transition_region_name: Option<String>,
+    #[serde(default, alias = "options")]
+    transition_options: Option<MusicTransitionOptionsArgs>,
+    #[serde(default)]
+    quantize: Option<QuantizeType>,
+    #[serde(default, alias = "referenceTrackId")]
+    reference_track_id: Option<String>,
     #[serde(default)]
     delay: Option<f64>,
     #[serde(default)]
@@ -1338,6 +1429,12 @@ impl AppendEventActionArgs {
             stop_active_voices: self.stop_active_voices,
             param: self.param,
             value: self.value,
+            start_region: self.start_region,
+            target_region: self.target_region,
+            transition_region_name: self.transition_region_name,
+            transition_options: self.transition_options.map(Into::into),
+            quantize: self.quantize,
+            reference_track_id: self.reference_track_id,
             delay: self.delay,
             probability: self.probability,
             condition: self.condition,
@@ -1372,6 +1469,18 @@ struct UpdateEventActionAtArgs {
     param: Option<String>,
     #[serde(default)]
     value: Option<f64>,
+    #[serde(default, alias = "startRegion")]
+    start_region: Option<String>,
+    #[serde(default, alias = "targetRegion")]
+    target_region: Option<String>,
+    #[serde(default, alias = "transitionRegionName")]
+    transition_region_name: Option<String>,
+    #[serde(default, alias = "options")]
+    transition_options: Option<MusicTransitionOptionsArgs>,
+    #[serde(default)]
+    quantize: Option<QuantizeType>,
+    #[serde(default, alias = "referenceTrackId")]
+    reference_track_id: Option<String>,
     #[serde(default)]
     delay: Option<f64>,
     #[serde(default)]
@@ -1397,6 +1506,12 @@ impl UpdateEventActionAtArgs {
             stop_active_voices: self.stop_active_voices,
             param: self.param,
             value: self.value,
+            start_region: self.start_region,
+            target_region: self.target_region,
+            transition_region_name: self.transition_region_name,
+            transition_options: self.transition_options.map(Into::into),
+            quantize: self.quantize,
+            reference_track_id: self.reference_track_id,
             delay: self.delay,
             probability: self.probability,
             condition: self.condition,

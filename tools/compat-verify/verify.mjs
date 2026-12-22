@@ -66,6 +66,14 @@ function assembleSplitPayload(splitDir, combinedRef) {
         payload.rtpcManifest = readJson(rtpcManifestPath);
     }
 
+    const musicFsmPath = path.join(splitDir, 'music-fsm.json');
+    if (fs.existsSync(musicFsmPath)) {
+        payload.musicFSM = readJson(musicFsmPath);
+    }
+
+    if (combinedRef.sequencer && typeof combinedRef.sequencer === 'object') {
+        payload.sequencer = combinedRef.sequencer;
+    }
     if (typeof combinedRef.ramQuotaMb === 'number') {
         payload.ramQuotaMb = combinedRef.ramQuotaMb;
     }

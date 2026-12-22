@@ -2,7 +2,7 @@
 //! `sequencer.ppqn`, deterministic cross-format exports, Safe Rename, and Undo/Redo.
 
 use std::assert_matches;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -409,6 +409,7 @@ fn smart_loop_and_scatterer_sync_validation_errors_and_quirk_warnings() {
         "loop48",
         SmartLoopConfig {
             regions: BTreeMap::from([("a".to_string(), SmartLoopRegion::from_samples(0, 24_000))]),
+            transition_regions: BTreeSet::new(),
             bpm: None,
             beats_per_bar: Some(4.0),
             crossfade: None,
@@ -432,6 +433,7 @@ fn smart_loop_and_scatterer_sync_validation_errors_and_quirk_warnings() {
                     SmartLoopRegion::new(0.5, 99_999.0, 0.0, 0.0),
                 ),
             ]),
+            transition_regions: BTreeSet::new(),
             bpm: Some(0.0),
             beats_per_bar: Some(-2.0),
             crossfade: Some(-10.0),

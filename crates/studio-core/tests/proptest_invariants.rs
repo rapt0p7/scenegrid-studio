@@ -1,13 +1,13 @@
 //! Property-based tests for `StudioCore` graph, serialization, export-separation,
 //! safe-rename, and undo/redo invariants.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use proptest::prelude::*;
 use studio_core::StudioCore;
 use studio_core::scenegrid::model::{
-    BankConfig, BusConfig, EventAction, EventConfig, ExportPackagingMode, SnapshotBusConfig,
-    SnapshotConfig, SoundConfig, WavAssetSpec,
+    BankConfig, BusConfig, EventAction, EventConfig, ExportPackagingMode, SmartLoopConfig,
+    SmartLoopRegion, SnapshotBusConfig, SnapshotConfig, SoundConfig, WavAssetSpec,
 };
 use studio_core::scenegrid::validation::DiagnosticCode;
 
@@ -17,6 +17,8 @@ const STUDIO_ONLY_KEYS: &[&str] = &[
     "target_console_commit",
     "source_wav_dir",
     "export_output_dir",
+    "transition_regions",
+    "is_transition",
 ];
 
 fn valid_id_strategy() -> impl Strategy<Value = String> {
@@ -112,7 +114,30 @@ proptest! {
             .unwrap();
         core.add_sound(&sound_id, SoundConfig::leaf(&bus_id, &sound_id))
             .unwrap();
-        core.add_bank("core", BankConfig::new(vec![sound_id.clone()]))
+        let loop_stem = format!("{sound_id}_sl");
+        core.add_wav_asset(WavAssetSpec::new(&loop_stem, 2.0, 2, 44_100))
+            .unwrap();
+        core.add_sound(
+            &loop_stem,
+            SoundConfig::smart_loop(
+                &bus_id,
+                &loop_stem,
+                SmartLoopConfig {
+                    regions: BTreeMap::from([
+                        ("main".to_string(), SmartLoopRegion::from_samples(0, 44_100)),
+                        (
+                            "bridge".to_string(),
+                            SmartLoopRegion::from_samples(44_100, 66_150),
+                        ),
+                    ]),
+                    transition_regions: BTreeSet::from(["bridge".to_string()]),
+                    bpm: Some(120.0),
+                    ..Default::default()
+                },
+            ),
+        )
+        .unwrap();
+        core.add_bank("core", BankConfig::new(vec![sound_id.clone(), loop_stem]))
             .unwrap();
 
         let original = core.project().unwrap().clone();

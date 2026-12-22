@@ -1508,6 +1508,8 @@ pub struct SoundFormState {
     pub smart_loop_beats_per_bar: String,
     pub smart_loop_crossfade: String,
     pub smart_loop_regions: BTreeMap<String, SmartLoopRegion>,
+    /// Studio-only transition region IDs preserved non-destructively until M8.2b UI lands.
+    pub smart_loop_transition_regions: BTreeSet<String>,
     pub smart_loop_selected_region_id: Option<String>,
     pub smart_loop_region_id_draft: String,
     pub smart_loop_region_start_draft: String,
@@ -2889,6 +2891,7 @@ impl DesktopController {
         self.sound_form.smart_loop_beats_per_bar.clear();
         self.sound_form.smart_loop_crossfade.clear();
         self.sound_form.smart_loop_regions.clear();
+        self.sound_form.smart_loop_transition_regions.clear();
         self.sound_form.smart_loop_magnets.clear();
         self.clear_smart_loop_region_draft();
         self.clear_smart_loop_magnet_draft();
@@ -3894,7 +3897,13 @@ impl DesktopController {
             .sound_form
             .smart_loop_regions
             .iter()
-            .map(|(k, v)| (k.clone(), (*v).into()))
+            .map(|(k, v)| {
+                let is_transition = self.sound_form.smart_loop_transition_regions.contains(k);
+                (
+                    k.clone(),
+                    SmartLoopRegionInput::from(*v).with_is_transition(is_transition),
+                )
+            })
             .collect();
         let magnets: Vec<SmartLoopMagnetInput> = self
             .sound_form
@@ -4075,6 +4084,15 @@ impl DesktopController {
             self.sound_form
                 .smart_loop_regions
                 .insert(new_id.clone(), region);
+            if self
+                .sound_form
+                .smart_loop_transition_regions
+                .remove(&old_id)
+            {
+                self.sound_form
+                    .smart_loop_transition_regions
+                    .insert(new_id.clone());
+            }
             format!("Updated SmartLoop region '{new_id}'.")
         } else {
             let replaced = self
@@ -4099,6 +4117,9 @@ impl DesktopController {
             self.set_error_banner(format!("SmartLoop region '{trimmed}' was not found."));
             return;
         }
+        self.sound_form
+            .smart_loop_transition_regions
+            .remove(trimmed);
         if self.sound_form.smart_loop_selected_region_id.as_deref() == Some(trimmed) {
             self.clear_smart_loop_region_draft();
         }
@@ -4709,7 +4730,16 @@ impl DesktopController {
                 self.sound_form.smart_loop_bpm = format_opt_f64(smart_loop.bpm);
                 self.sound_form.smart_loop_beats_per_bar = format_opt_f64(smart_loop.beats_per_bar);
                 self.sound_form.smart_loop_crossfade = format_opt_f64(smart_loop.crossfade);
-                self.sound_form.smart_loop_regions = smart_loop.regions;
+                let mut regions = BTreeMap::new();
+                let mut transition_regions = BTreeSet::new();
+                for (region_id, region_view) in smart_loop.regions {
+                    if region_view.is_transition {
+                        transition_regions.insert(region_id.clone());
+                    }
+                    regions.insert(region_id, region_view.into());
+                }
+                self.sound_form.smart_loop_regions = regions;
+                self.sound_form.smart_loop_transition_regions = transition_regions;
                 self.sound_form.smart_loop_magnets = smart_loop.magnets;
                 self.clear_smart_loop_region_draft();
                 self.clear_smart_loop_magnet_draft();
@@ -23913,6 +23943,256 @@ mod tests {
                 .region,
             "intro_v2"
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn m8_2a_preserves_transition_regions_music_fsm_and_music_event_actions_non_destructively() {
+        use studio_core::operations::{
+            MusicFsmInput, MusicStateNode, MusicTransitionEdge, MusicTransitionOptions,
+            SmartLoopRegionInput, SmartLoopSoundInput,
+        };
+
+        let root = temp_dir("m8-2a-preserve");
+        let wav_path = root.join("score.wav");
+        fs::write(&wav_path, make_test_wav(2, 44_100, 16, 88_200)).unwrap();
+        let stinger_path = root.join("sting.wav");
+        fs::write(&stinger_path, make_test_wav(1, 44_100, 16, 22_050)).unwrap();
+
+        let mut ctrl = DesktopController::new();
+        ctrl.core.create_project("m8-2a-preserve");
+        ctrl.core.set_project_dir(&root);
+        ctrl.core
+            .upsert_bus_from_input(BusUpsertInput {
+                id: "master".to_string(),
+                gain: 1.0,
+                send_target: None,
+                send_gain: None,
+                filter: None,
+                sidechain: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_rtpc_param_from_input(RtpcParamUpsertInput {
+                id: "tension".to_string(),
+                default_value: Some(0.0),
+                attack: Some(50.0),
+                release: Some(150.0),
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+                id: "sting".to_string(),
+                bus_id: "master".to_string(),
+                asset_stem: None,
+                source_path: Some("sting.wav".to_string()),
+                bank_id: Some("music_bank".to_string()),
+                manifest_priority_high: false,
+                is_loop: false,
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                voice_priority: None,
+                voice_virtualization: None,
+                chunk_is_looping: false,
+                ducking: None,
+                tail: None,
+                spatial: None,
+                has_panner: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_smart_loop_sound_from_input(SmartLoopSoundInput {
+                id: "score".to_string(),
+                bus_id: "master".to_string(),
+                asset_stem: Some("score".to_string()),
+                source_path: Some("score.wav".to_string()),
+                bank_id: Some("music_bank".to_string()),
+                manifest_priority_high: true,
+                chunk_is_looping: true,
+                regions: BTreeMap::from([
+                    (
+                        "explore".to_string(),
+                        SmartLoopRegionInput::new(0.0, 44_100.0, 0.0, 0.0),
+                    ),
+                    (
+                        "bridge".to_string(),
+                        SmartLoopRegionInput::new(22_050.0, 44_100.0, 0.0, 0.0)
+                            .with_is_transition(true),
+                    ),
+                    (
+                        "combat".to_string(),
+                        SmartLoopRegionInput::new(44_100.0, 88_200.0, 0.0, 0.0),
+                    ),
+                ]),
+                bpm: Some(120.0),
+                beats_per_bar: Some(4.0),
+                crossfade: Some(100.0),
+                magnets: Vec::new(),
+            })
+            .unwrap();
+        ctrl.core
+            .set_music_fsm(MusicFsmInput {
+                initial_state: "explore".to_string(),
+                global_edges: Vec::new(),
+                states: BTreeMap::from([
+                    (
+                        "explore".to_string(),
+                        MusicStateNode {
+                            id: "explore".to_string(),
+                            sound_id: "score".to_string(),
+                            sequencer_region: "explore".to_string(),
+                            active_snapshot: None,
+                            edges: vec![MusicTransitionEdge {
+                                target_state: "combat".to_string(),
+                                conditions: vec![EventActionCondition::new(
+                                    "tension",
+                                    ConditionOperator::Gte,
+                                    0.7,
+                                    None,
+                                )],
+                                sync_rule: QuantizeType::NextBar,
+                                interruptable: true,
+                                crossfade_duration: Some(250.0),
+                                transition_region_name: Some("bridge".to_string()),
+                                stinger_id: Some("sting".to_string()),
+                            }],
+                        },
+                    ),
+                    (
+                        "combat".to_string(),
+                        MusicStateNode {
+                            id: "combat".to_string(),
+                            sound_id: "score".to_string(),
+                            sequencer_region: "combat".to_string(),
+                            active_snapshot: None,
+                            edges: Vec::new(),
+                        },
+                    ),
+                ]),
+            })
+            .unwrap();
+        ctrl.core
+            .append_event_action(EventActionInput {
+                event_id: "ev_start".to_string(),
+                action_type: "start_loop".to_string(),
+                target: "score".to_string(),
+                start_region: Some("explore".to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        ctrl.core
+            .append_event_action(EventActionInput {
+                event_id: "ev_stop".to_string(),
+                action_type: "stop_loop".to_string(),
+                target: "score".to_string(),
+                ..Default::default()
+            })
+            .unwrap();
+        ctrl.core
+            .append_event_action(EventActionInput {
+                event_id: "ev_trans".to_string(),
+                action_type: "music_transition".to_string(),
+                target: "score".to_string(),
+                target_region: Some("combat".to_string()),
+                transition_region_name: Some("bridge".to_string()),
+                transition_options: Some(MusicTransitionOptions {
+                    quantize: Some(QuantizeType::NextBar),
+                    interruptable: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        ctrl.core
+            .append_event_action(EventActionInput {
+                event_id: "ev_sting".to_string(),
+                action_type: "play_stinger".to_string(),
+                target: "sting".to_string(),
+                quantize: Some(QuantizeType::Immediate),
+                ..Default::default()
+            })
+            .unwrap();
+
+        ctrl.refresh_snapshot("loaded m8.2a fixture", false);
+        let original_fsm = ctrl.core.project().unwrap().music_fsm.clone();
+        let original_events = ctrl.core.project().unwrap().events.clone();
+
+        // Editing and re-saving the SmartLoop from the M8.1b form preserves transition_regions.
+        ctrl.select_sound("score");
+        assert!(
+            ctrl.sound_form
+                .smart_loop_transition_regions
+                .contains("bridge")
+        );
+        assert!(
+            !ctrl
+                .sound_form
+                .smart_loop_transition_regions
+                .contains("explore")
+        );
+        ctrl.sound_form.smart_loop_bpm = "128".to_string();
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        let sl = ctrl.core.project().unwrap().sounds["score"]
+            .smart_loop
+            .as_ref()
+            .unwrap();
+        assert_eq!(sl.bpm, Some(128.0));
+        assert!(sl.transition_regions.contains("bridge"));
+        assert!(!sl.transition_regions.contains("explore"));
+
+        // Renaming a region in the form draft carries over its is_transition flag.
+        ctrl.select_smart_loop_region("bridge");
+        ctrl.sound_form.smart_loop_region_id_draft = "fill".to_string();
+        ctrl.commit_smart_loop_region();
+        assert!(
+            ctrl.sound_form
+                .smart_loop_transition_regions
+                .contains("fill")
+        );
+        assert!(
+            !ctrl
+                .sound_form
+                .smart_loop_transition_regions
+                .contains("bridge")
+        );
+
+        // Undo reverts SmartLoop save without disturbing music_fsm or music event actions.
+        ctrl.undo();
+        assert_eq!(ctrl.core.project().unwrap().music_fsm, original_fsm);
+        assert_eq!(ctrl.core.project().unwrap().events, original_events);
+
+        // Saving and reloading preserves all M8.2a data losslessly.
+        let proj_path = root.join("m8_2a.studio.json");
+        ctrl.core.save_project_file(&proj_path).unwrap();
+        let mut reloaded = DesktopController::new();
+        reloaded.project_path_input = proj_path.to_string_lossy().into_owned();
+        reloaded.open_project();
+        assert!(!reloaded.status_is_error, "{}", reloaded.status_banner);
+        assert_eq!(reloaded.core.project().unwrap().music_fsm, original_fsm);
+        assert_eq!(reloaded.core.project().unwrap().events, original_events);
+        assert!(
+            reloaded.core.project().unwrap().sounds["score"]
+                .smart_loop
+                .as_ref()
+                .unwrap()
+                .transition_regions
+                .contains("bridge")
+        );
+
+        // All 4 music event actions remain guarded read-only in the M8.1b event editor.
+        for evt_id in ["ev_start", "ev_stop", "ev_trans", "ev_sting"] {
+            reloaded.select_event(evt_id);
+            reloaded.select_event_action(0);
+            assert!(!reloaded.selected_deferred_event_action_notice().is_empty());
+            reloaded.save_event_action();
+            assert!(reloaded.status_is_error);
+            assert!(reloaded.status_banner.contains("read-only"));
+        }
+        assert_eq!(reloaded.core.project().unwrap().events, original_events);
 
         let _ = fs::remove_dir_all(&root);
     }

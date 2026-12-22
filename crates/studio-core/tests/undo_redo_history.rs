@@ -11,11 +11,12 @@ use studio_core::operations::{
     BankUpsertInput, BiquadFilterType, BusFilterConfig, BusSidechainConfig, BusUpsertInput,
     ConditionOperator, ContainerSourceItem, DuckingTarget, EventActionCondition, EventActionInput,
     ExportConfigUpdate, HistoryActionOutcome, HistoryStateView, LeafSoundUpsertInput,
-    OperationError, PackagingModeOption, ProjectMetadataUpdate, QuantizeType,
-    ScattererSoundUpsertInput, ScattererSyncConfig, SequencerConfig, SequencerPpqn,
-    SmartLoopMagnetInput, SmartLoopRegionInput, SmartLoopSoundInput, SnapshotBusGainInput,
-    SnapshotBusOverrideInput, SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig,
-    SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting, WavAssetUpsertInput,
+    MusicFsmInput, MusicStateNode, MusicTransitionEdge, OperationError, PackagingModeOption,
+    ProjectMetadataUpdate, QuantizeType, ScattererSoundUpsertInput, ScattererSyncConfig,
+    SequencerConfig, SequencerPpqn, SmartLoopMagnetInput, SmartLoopRegionInput,
+    SmartLoopSoundInput, SnapshotBusGainInput, SnapshotBusOverrideInput, SnapshotFilterOverride,
+    SnapshotSendOverride, SoundDuckingConfig, SpatialConfig, SpatialDistanceModel,
+    SpatialPanningModel, SpatialSetting, WavAssetUpsertInput,
 };
 use studio_core::scenegrid::model::{
     BankConfig, BusConfig, EventAction, EventConfig, ExportPackagingMode, ExportSettings,
@@ -578,6 +579,36 @@ fn every_project_mutating_method_records_undoable_history() {
     check_step(&mut core, "Set sequencer ppqn to 480");
     core.clear_sequencer_config().unwrap();
     check_step(&mut core, "Clear sequencer config");
+
+    // 43-45: M8.2a set_music_fsm, rename_music_state, clear_music_fsm
+    core.set_music_fsm(MusicFsmInput {
+        initial_state: "explore".to_string(),
+        global_edges: Vec::new(),
+        states: BTreeMap::from([(
+            "explore".to_string(),
+            MusicStateNode {
+                id: "explore".to_string(),
+                sound_id: "loop1".to_string(),
+                sequencer_region: "intro".to_string(),
+                active_snapshot: None,
+                edges: vec![MusicTransitionEdge {
+                    target_state: "explore".to_string(),
+                    conditions: Vec::new(),
+                    sync_rule: QuantizeType::NextBar,
+                    interruptable: true,
+                    crossfade_duration: None,
+                    transition_region_name: None,
+                    stinger_id: None,
+                }],
+            },
+        )]),
+    })
+    .unwrap();
+    check_step(&mut core, "Set musicFSM config");
+    core.rename_music_state("explore", "calm").unwrap();
+    check_step(&mut core, "Rename musicFSM state 'explore' -> 'calm'");
+    core.clear_music_fsm().unwrap();
+    check_step(&mut core, "Clear musicFSM config");
 
     let final_project = core.project().unwrap().clone();
     while core.history_state().can_undo {

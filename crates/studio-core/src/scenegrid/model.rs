@@ -4,7 +4,7 @@
 //! Studio-only metadata lives on `ProjectMetadata` and `ExportSettings` and is never emitted in
 //! exported SceneGrid runtime payloads.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -1079,6 +1079,10 @@ pub struct SmartLoopMagnetConfig {
 pub struct SmartLoopConfig {
     #[serde(default)]
     pub regions: BTreeMap<String, SmartLoopRegion>,
+    /// Studio-only authoring metadata marking regions intended as bridge/transition segments.
+    /// Never emitted in SceneGrid Console exports.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub transition_regions: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bpm: Option<f64>,
     #[serde(
@@ -1091,6 +1095,71 @@ pub struct SmartLoopConfig {
     pub crossfade: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub magnets: Vec<SmartLoopMagnetConfig>,
+}
+
+/// Interactive Music FSM transition edge (`IMusicTransitionEdge`).
+///
+/// Precedence is strictly array order (`globalEdges` first, then `states[currentStateId].edges`);
+/// no `priority` field exists at `7dfbcb35`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MusicTransitionEdge {
+    #[serde(alias = "targetState")]
+    pub target_state: String,
+    #[serde(default)]
+    pub conditions: Vec<ConditionConfig>,
+    #[serde(alias = "syncRule")]
+    pub sync_rule: QuantizeType,
+    pub interruptable: bool,
+    #[serde(
+        default,
+        alias = "crossfadeDuration",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub crossfade_duration: Option<f64>,
+    #[serde(
+        default,
+        alias = "transitionRegionName",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub transition_region_name: Option<String>,
+    #[serde(default, alias = "stingerId", skip_serializing_if = "Option::is_none")]
+    pub stinger_id: Option<String>,
+}
+
+/// Compatibility alias matching M8.2a naming.
+pub type MusicFsmEdge = MusicTransitionEdge;
+
+/// Interactive Music FSM state node (`IMusicStateNode`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MusicStateNode {
+    #[serde(default)]
+    pub id: String,
+    #[serde(alias = "soundId")]
+    pub sound_id: String,
+    #[serde(alias = "sequencerRegion")]
+    pub sequencer_region: String,
+    #[serde(
+        default,
+        alias = "activeSnapshot",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub active_snapshot: Option<String>,
+    #[serde(default)]
+    pub edges: Vec<MusicTransitionEdge>,
+}
+
+/// Compatibility alias matching M8.2a naming.
+pub type MusicFsmNode = MusicStateNode;
+
+/// Top-level Interactive Music Finite State Machine configuration (`IMusicFSMConfig`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MusicFsmConfig {
+    #[serde(alias = "initialState")]
+    pub initial_state: String,
+    #[serde(default, alias = "globalEdges")]
+    pub global_edges: Vec<MusicTransitionEdge>,
+    #[serde(default)]
+    pub states: BTreeMap<String, MusicStateNode>,
 }
 
 /// Playback selection policy for a `Container` composite sound (`ContainerMode`).
@@ -1858,9 +1927,70 @@ pub struct StopOptions {
     pub fade_out: Option<f64>,
 }
 
-/// Discriminated SceneGrid event action payload (`EventAction` variants).
+/// Optional blend mode field on `music_transition.options` (`TransitionBlendMode`).
 ///
-/// Supports the 11 M1+M3 non-RTPC / non-Music actions plus lossless deferred M5/M6 variants.
+/// NOTE: Dead field at SceneGrid Console `7dfbcb35` (zero runtime consumers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransitionBlendMode {
+    Overlap,
+    Crossfade,
+}
+
+impl TransitionBlendMode {
+    /// Returns the exact SceneGrid Console wire string (`"overlap"` or `"crossfade"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Overlap => "overlap",
+            Self::Crossfade => "crossfade",
+        }
+    }
+
+    /// Parses `"overlap"` or `"crossfade"`.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "overlap" => Some(Self::Overlap),
+            "crossfade" => Some(Self::Crossfade),
+            _ => None,
+        }
+    }
+}
+
+/// Optional transition options for `music_transition` event actions (`TransitionOptions`).
+///
+/// Per Section 13.5 of `docs/SCENEGRID-COMPATIBILITY.md`, runtime-only `grid: IAudioGrid` is
+/// strictly excluded so it can never be serialized to JSON and crash `7dfbcb35` at runtime.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MusicTransitionOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantize: Option<QuantizeType>,
+    #[serde(
+        default,
+        alias = "quantizeInterval",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub quantize_interval: Option<f64>,
+    #[serde(
+        default,
+        alias = "crossfadeDuration",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub crossfade_duration: Option<f64>,
+    #[serde(
+        default,
+        alias = "tailDuration",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tail_duration: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interruptable: Option<bool>,
+    #[serde(default, alias = "offsetMode", skip_serializing_if = "Option::is_none")]
+    pub offset_mode: Option<SmartLoopOffsetMode>,
+    #[serde(default, alias = "blendMode", skip_serializing_if = "Option::is_none")]
+    pub blend_mode: Option<TransitionBlendMode>,
+}
+
+/// Discriminated SceneGrid event action payload (all 16 `EventAction` variants).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EventActionKind {
@@ -1910,25 +2040,45 @@ pub enum EventActionKind {
         param: String,
         value: f64,
     },
-    /// Deferred to M8 (Music / SmartLoop).
+    /// First-class M8.2a music action (`IStartLoopAction`).
     StartLoop {
-        #[serde(default, flatten)]
-        extra: BTreeMap<String, serde_json::Value>,
+        #[serde(default)]
+        target: String,
+        #[serde(default, alias = "startRegion")]
+        start_region: String,
     },
-    /// Deferred to M8 (Music / SmartLoop).
+    /// First-class M8.2a music action (`IStopLoopAction`).
     StopLoop {
-        #[serde(default, flatten)]
-        extra: BTreeMap<String, serde_json::Value>,
+        #[serde(default)]
+        target: String,
     },
-    /// Deferred to M8 (Music / SmartLoop).
+    /// First-class M8.2a music action (`IMusicTransitionAction`).
     MusicTransition {
-        #[serde(default, flatten)]
-        extra: BTreeMap<String, serde_json::Value>,
+        #[serde(default)]
+        target: String,
+        #[serde(default, alias = "targetRegion")]
+        target_region: String,
+        #[serde(
+            default,
+            alias = "transitionRegionName",
+            skip_serializing_if = "Option::is_none"
+        )]
+        transition_region_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        options: Option<MusicTransitionOptions>,
     },
-    /// Deferred to M8 (Music / SmartLoop).
+    /// First-class M8.2a music action (`IPlayStingerAction`).
     PlayStinger {
-        #[serde(default, flatten)]
-        extra: BTreeMap<String, serde_json::Value>,
+        #[serde(default)]
+        target: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quantize: Option<QuantizeType>,
+        #[serde(
+            default,
+            alias = "referenceTrackId",
+            skip_serializing_if = "Option::is_none"
+        )]
+        reference_track_id: Option<String>,
     },
 }
 
@@ -1955,15 +2105,11 @@ impl EventActionKind {
         }
     }
 
-    /// Returns `true` when this action belongs to a still-deferred milestone (M8 Music).
+    /// Returns `true` when this action belongs to a still-deferred milestone.
+    ///
+    /// All 16 SceneGrid Console `EventAction` variants are first-class as of M8.2a.
     pub const fn is_deferred(&self) -> bool {
-        matches!(
-            self,
-            Self::StartLoop { .. }
-                | Self::StopLoop { .. }
-                | Self::MusicTransition { .. }
-                | Self::PlayStinger { .. }
-        )
+        false
     }
 }
 
@@ -2087,6 +2233,49 @@ impl EventAction {
         })
     }
 
+    /// Creates a `start_loop` music action targeting a `SmartLoop` sound and starting region.
+    pub fn start_loop(target: impl Into<String>, start_region: impl Into<String>) -> Self {
+        Self::new(EventActionKind::StartLoop {
+            target: target.into(),
+            start_region: start_region.into(),
+        })
+    }
+
+    /// Creates a `stop_loop` music action stopping a `SmartLoop` sound.
+    pub fn stop_loop(target: impl Into<String>) -> Self {
+        Self::new(EventActionKind::StopLoop {
+            target: target.into(),
+        })
+    }
+
+    /// Creates a `music_transition` action targeting a `SmartLoop` sound and region.
+    pub fn music_transition(
+        target: impl Into<String>,
+        target_region: impl Into<String>,
+        transition_region_name: Option<String>,
+        options: Option<MusicTransitionOptions>,
+    ) -> Self {
+        Self::new(EventActionKind::MusicTransition {
+            target: target.into(),
+            target_region: target_region.into(),
+            transition_region_name,
+            options,
+        })
+    }
+
+    /// Creates a `play_stinger` music action targeting any sound.
+    pub fn play_stinger(
+        target: impl Into<String>,
+        quantize: Option<QuantizeType>,
+        reference_track_id: Option<String>,
+    ) -> Self {
+        Self::new(EventActionKind::PlayStinger {
+            target: target.into(),
+            quantize,
+            reference_track_id,
+        })
+    }
+
     /// Sets optional action execution delay in milliseconds (`>= 0`).
     pub const fn with_delay(mut self, delay_ms: f64) -> Self {
         self.delay = Some(delay_ms);
@@ -2196,6 +2385,8 @@ pub struct StudioProject {
     pub rtpc_manifest: BTreeMap<String, RtpcParamConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequencer: Option<SequencerConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music_fsm: Option<MusicFsmConfig>,
 }
 
 impl StudioProject {
@@ -2212,6 +2403,7 @@ impl StudioProject {
             assets: BTreeMap::new(),
             rtpc_manifest: BTreeMap::new(),
             sequencer: None,
+            music_fsm: None,
         }
     }
 }

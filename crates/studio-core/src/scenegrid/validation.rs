@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::model::{
-    BusFilterConfig, ContainerMode, ContainerSourceItem, DEFAULT_RAM_QUOTA_MB, DuckingTarget,
-    EventActionKind, LARGE_ASSET_WARNING_MB, MAX_RTPC_PARAMS, ManifestPriority, QuantizeType,
-    RtpcBindings, RtpcCurve, RtpcTargetProperty, SnapshotConfig, SnapshotFilterOverride,
-    SnapshotSendOverride, SoundConfig, SoundDuckingConfig, SoundKind, SpatialSetting,
-    StudioProject, VariationConfig,
+    BusFilterConfig, ConditionConfig, ConditionOperator, ContainerMode, ContainerSourceItem,
+    DEFAULT_RAM_QUOTA_MB, DuckingTarget, EventActionKind, LARGE_ASSET_WARNING_MB, MAX_RTPC_PARAMS,
+    ManifestPriority, MusicTransitionEdge, QuantizeType, RtpcBindings, RtpcCurve,
+    RtpcTargetProperty, SnapshotConfig, SnapshotFilterOverride, SnapshotSendOverride, SoundConfig,
+    SoundDuckingConfig, SoundKind, SpatialSetting, StudioProject, VariationConfig,
 };
 use super::pcm;
 
@@ -45,6 +45,7 @@ pub enum EntityType {
     Asset,
     Alias,
     RtpcParam,
+    MusicState,
 }
 
 /// Machine-readable diagnostic codes for Milestone 1 preflight checks.
@@ -95,6 +96,21 @@ pub enum DiagnosticCode {
     UnknownSmartLoopRegion,
     SmartLoopMissingBpmQuirk,
     SmartLoopSampleRateQuirk,
+    SmartLoopRegionRoleMismatch,
+    EmptyMusicFsmStates,
+    UnknownMusicStateReference,
+    MusicStateIdMismatch,
+    MusicFsmNonSmartLoop,
+    InvalidMusicFsmEdge,
+    MusicFsmHysteresisIgnoredQuirk,
+    MusicFsmEmptyConditionsQuirk,
+    MusicFsmGlobalEdgeSelfRetriggerQuirk,
+    MusicFsmMultiSmartLoopQuirk,
+    MusicActionNonSmartLoop,
+    MusicTransitionDeadBlendModeQuirk,
+    MusicTransitionOptionsDefaultInterruptableQuirk,
+    StartLoopTaggedCancelPendingQuirk,
+    PlayStingerQuantizedTimingQuirk,
     DuckingTargetSidechainDisabled,
     InvalidDuckingConfig,
     DuckingMultiTargetIntensityQuirk,
@@ -257,6 +273,7 @@ pub fn validate_project(project: &StudioProject) -> ValidationReport {
     validate_multiplicative_vetoes(project, &mut report);
     validate_ghost_ducking(project, &mut report);
     validate_events(project, &mut report);
+    validate_music_fsm(project, &mut report);
     validate_ram_quota(project, &mut report);
     validate_alias_looping(project, &mut report);
 
@@ -2362,6 +2379,20 @@ fn validate_smart_loop_sound(
         push_smart_loop_wav_checks(sound_id, sound, spec.sample_rate, max_frames, report);
     }
 
+    for region_id in &sl.transition_regions {
+        if !sl.regions.contains_key(region_id) {
+            report.push_error(
+                DiagnosticCode::UnknownSmartLoopRegion,
+                EntityType::Sound,
+                sound_id,
+                format!("sounds.{sound_id}.smart_loop.transition_regions.{region_id}"),
+                format!(
+                    "SmartLoop '{sound_id}' transition_regions lists unknown region '{region_id}'."
+                ),
+            );
+        }
+    }
+
     for (idx, magnet) in sl.magnets.iter().enumerate() {
         let magnet_path = format!("sounds.{sound_id}.smart_loop.magnets[{idx}]");
         if magnet.region.trim().is_empty() {
@@ -2380,6 +2411,17 @@ fn validate_smart_loop_sound(
                 format!("{magnet_path}.region"),
                 format!(
                     "SmartLoop '{sound_id}' magnet[{idx}].region references unknown region '{}'.",
+                    magnet.region
+                ),
+            );
+        } else if sl.transition_regions.contains(&magnet.region) {
+            report.push_warning(
+                DiagnosticCode::SmartLoopRegionRoleMismatch,
+                EntityType::Sound,
+                sound_id,
+                format!("{magnet_path}.region"),
+                format!(
+                    "SmartLoop '{sound_id}' magnet[{idx}].region '{}' is marked as a transition region (is_transition=true) but used as a loop source slot.",
                     magnet.region
                 ),
             );
@@ -2404,6 +2446,17 @@ fn validate_smart_loop_sound(
                     magnet.target_region
                 ),
             );
+        } else if sl.transition_regions.contains(&magnet.target_region) {
+            report.push_warning(
+                DiagnosticCode::SmartLoopRegionRoleMismatch,
+                EntityType::Sound,
+                sound_id,
+                format!("{magnet_path}.targetRegion"),
+                format!(
+                    "SmartLoop '{sound_id}' magnet[{idx}].targetRegion '{}' is marked as a transition region (is_transition=true) but used as a loop target slot.",
+                    magnet.target_region
+                ),
+            );
         }
 
         if let Some(ref transition_region) = magnet.transition_region_name {
@@ -2425,6 +2478,18 @@ fn validate_smart_loop_sound(
                     format!("{magnet_path}.transitionRegionName"),
                     format!(
                         "SmartLoop '{sound_id}' magnet[{idx}].transitionRegionName references unknown region '{transition_region}'."
+                    ),
+                );
+            } else if !sl.transition_regions.is_empty()
+                && !sl.transition_regions.contains(transition_region)
+            {
+                report.push_warning(
+                    DiagnosticCode::SmartLoopRegionRoleMismatch,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("{magnet_path}.transitionRegionName"),
+                    format!(
+                        "SmartLoop '{sound_id}' magnet[{idx}].transitionRegionName '{transition_region}' is not marked as a transition region (is_transition=false) while this SmartLoop defines transition regions."
                     ),
                 );
             }
@@ -4134,15 +4199,768 @@ fn validate_events(project: &StudioProject, report: &mut ValidationReport) {
                         );
                     }
                 }
-                EventActionKind::StartLoop { .. }
-                | EventActionKind::StopLoop { .. }
-                | EventActionKind::MusicTransition { .. }
-                | EventActionKind::PlayStinger { .. } => {}
+                EventActionKind::StartLoop {
+                    target,
+                    start_region,
+                } => {
+                    let sl = validate_music_action_smart_loop_target(
+                        project,
+                        event_id,
+                        idx,
+                        target,
+                        &target_field,
+                        "start_loop",
+                        report,
+                    );
+                    let region_field = format!("events.{event_id}.actions[{idx}].startRegion");
+                    if start_region.trim().is_empty() {
+                        report.push_error(
+                            DiagnosticCode::EmptyIdentifier,
+                            EntityType::Event,
+                            event_id,
+                            region_field,
+                            format!(
+                                "Event '{event_id}' action[{idx}] start_loop startRegion must not be empty."
+                            ),
+                        );
+                    } else if let Some(sl) = sl {
+                        if !sl.regions.contains_key(start_region) {
+                            report.push_error(
+                                DiagnosticCode::UnknownSmartLoopRegion,
+                                EntityType::Event,
+                                event_id,
+                                region_field,
+                                format!(
+                                    "Event '{event_id}' action[{idx}] start_loop startRegion '{start_region}' does not exist on SmartLoop '{target}'."
+                                ),
+                            );
+                        } else if sl.transition_regions.contains(start_region) {
+                            report.push_warning(
+                                DiagnosticCode::SmartLoopRegionRoleMismatch,
+                                EntityType::Event,
+                                event_id,
+                                region_field,
+                                format!(
+                                    "Event '{event_id}' action[{idx}] start_loop startRegion '{start_region}' on SmartLoop '{target}' is marked as a transition region (is_transition=true)."
+                                ),
+                            );
+                        }
+                    }
+                    if !action.tags.is_empty() {
+                        report.push_warning(
+                            DiagnosticCode::StartLoopTaggedCancelPendingQuirk,
+                            EntityType::Event,
+                            event_id,
+                            format!("events.{event_id}.actions[{idx}].tags"),
+                            format!(
+                                "Event '{event_id}' action[{idx}] sets tags on start_loop; in SceneGrid Console 7dfbcb35 AudioEventOrchestrator.isTrackedPlaybackStopped() has an inverted check, so cancel_pending cannot stop already-running tagged loops after 1 tick."
+                            ),
+                        );
+                    }
+                }
+                EventActionKind::StopLoop { target } => {
+                    let _ = validate_music_action_smart_loop_target(
+                        project,
+                        event_id,
+                        idx,
+                        target,
+                        &target_field,
+                        "stop_loop",
+                        report,
+                    );
+                }
+                EventActionKind::MusicTransition {
+                    target,
+                    target_region,
+                    transition_region_name,
+                    options,
+                } => {
+                    let sl = validate_music_action_smart_loop_target(
+                        project,
+                        event_id,
+                        idx,
+                        target,
+                        &target_field,
+                        "music_transition",
+                        report,
+                    );
+                    let target_region_field =
+                        format!("events.{event_id}.actions[{idx}].targetRegion");
+                    if target_region.trim().is_empty() {
+                        report.push_error(
+                            DiagnosticCode::EmptyIdentifier,
+                            EntityType::Event,
+                            event_id,
+                            target_region_field,
+                            format!(
+                                "Event '{event_id}' action[{idx}] music_transition targetRegion must not be empty."
+                            ),
+                        );
+                    } else if let Some(sl) = sl {
+                        if !sl.regions.contains_key(target_region) {
+                            report.push_error(
+                                DiagnosticCode::UnknownSmartLoopRegion,
+                                EntityType::Event,
+                                event_id,
+                                target_region_field,
+                                format!(
+                                    "Event '{event_id}' action[{idx}] music_transition targetRegion '{target_region}' does not exist on SmartLoop '{target}'."
+                                ),
+                            );
+                        } else if sl.transition_regions.contains(target_region) {
+                            report.push_warning(
+                                DiagnosticCode::SmartLoopRegionRoleMismatch,
+                                EntityType::Event,
+                                event_id,
+                                target_region_field,
+                                format!(
+                                    "Event '{event_id}' action[{idx}] music_transition targetRegion '{target_region}' on SmartLoop '{target}' is marked as a transition region (is_transition=true)."
+                                ),
+                            );
+                        }
+                    }
+
+                    if let Some(tr) = transition_region_name {
+                        let tr_field =
+                            format!("events.{event_id}.actions[{idx}].transitionRegionName");
+                        if tr.trim().is_empty() {
+                            report.push_error(
+                                DiagnosticCode::EmptyIdentifier,
+                                EntityType::Event,
+                                event_id,
+                                tr_field,
+                                format!(
+                                    "Event '{event_id}' action[{idx}] music_transition transitionRegionName must not be empty."
+                                ),
+                            );
+                        } else if let Some(sl) = sl {
+                            if !sl.regions.contains_key(tr) {
+                                report.push_error(
+                                    DiagnosticCode::UnknownSmartLoopRegion,
+                                    EntityType::Event,
+                                    event_id,
+                                    tr_field,
+                                    format!(
+                                        "Event '{event_id}' action[{idx}] music_transition transitionRegionName '{tr}' does not exist on SmartLoop '{target}'."
+                                    ),
+                                );
+                            } else if !sl.transition_regions.is_empty()
+                                && !sl.transition_regions.contains(tr)
+                            {
+                                report.push_warning(
+                                    DiagnosticCode::SmartLoopRegionRoleMismatch,
+                                    EntityType::Event,
+                                    event_id,
+                                    tr_field,
+                                    format!(
+                                        "Event '{event_id}' action[{idx}] music_transition transitionRegionName '{tr}' on SmartLoop '{target}' is not marked as a transition region (is_transition=false) while this SmartLoop defines transition regions."
+                                    ),
+                                );
+                            }
+                        }
+                    }
+
+                    if let Some(opts) = options {
+                        let opts_prefix = format!("events.{event_id}.actions[{idx}].options");
+                        if let Some(ref quantize) = opts.quantize {
+                            validate_quantize(
+                                quantize,
+                                EntityType::Event,
+                                event_id,
+                                &format!("{opts_prefix}.quantize"),
+                                report,
+                            );
+                        }
+                        if let Some(interval) = opts.quantize_interval
+                            && (!interval.is_finite() || interval <= 0.0)
+                        {
+                            report.push_error(
+                                DiagnosticCode::InvalidEventActionOption,
+                                EntityType::Event,
+                                event_id,
+                                format!("{opts_prefix}.quantizeInterval"),
+                                format!(
+                                    "Event '{event_id}' action[{idx}] options.quantizeInterval must be finite and > 0.0, got {interval}."
+                                ),
+                            );
+                        }
+                        if let Some(cf) = opts.crossfade_duration
+                            && (!cf.is_finite() || cf < 0.0)
+                        {
+                            report.push_error(
+                                DiagnosticCode::InvalidEventActionOption,
+                                EntityType::Event,
+                                event_id,
+                                format!("{opts_prefix}.crossfadeDuration"),
+                                format!(
+                                    "Event '{event_id}' action[{idx}] options.crossfadeDuration must be finite and >= 0.0 ms, got {cf}."
+                                ),
+                            );
+                        }
+                        if let Some(tail) = opts.tail_duration
+                            && (!tail.is_finite() || tail < 0.0)
+                        {
+                            report.push_error(
+                                DiagnosticCode::InvalidEventActionOption,
+                                EntityType::Event,
+                                event_id,
+                                format!("{opts_prefix}.tailDuration"),
+                                format!(
+                                    "Event '{event_id}' action[{idx}] options.tailDuration must be finite and >= 0.0 ms, got {tail}."
+                                ),
+                            );
+                        }
+                        if opts.blend_mode.is_some() {
+                            report.push_warning(
+                                DiagnosticCode::MusicTransitionDeadBlendModeQuirk,
+                                EntityType::Event,
+                                event_id,
+                                format!("{opts_prefix}.blendMode"),
+                                format!(
+                                    "Event '{event_id}' action[{idx}] sets options.blendMode, which is a dead field with zero runtime consumers in SceneGrid Console 7dfbcb35."
+                                ),
+                            );
+                        }
+                        if opts.interruptable.is_none() {
+                            report.push_warning(
+                                DiagnosticCode::MusicTransitionOptionsDefaultInterruptableQuirk,
+                                EntityType::Event,
+                                event_id,
+                                format!("{opts_prefix}.interruptable"),
+                                format!(
+                                    "Event '{event_id}' action[{idx}] provides options without explicit interruptable; SceneGrid Console 7dfbcb35 defaults missing options.interruptable to false (whereas omitting options entirely defaults to true)."
+                                ),
+                            );
+                        }
+                    }
+                }
+                EventActionKind::PlayStinger {
+                    target,
+                    quantize,
+                    reference_track_id,
+                } => {
+                    validate_sound_target(project, event_id, idx, target, &target_field, report);
+                    if let Some(q) = quantize {
+                        validate_quantize(
+                            q,
+                            EntityType::Event,
+                            event_id,
+                            &format!("events.{event_id}.actions[{idx}].quantize"),
+                            report,
+                        );
+                    }
+                    if let Some(ref_id) = reference_track_id {
+                        let ref_field =
+                            format!("events.{event_id}.actions[{idx}].referenceTrackId");
+                        let _ = validate_music_action_smart_loop_target(
+                            project,
+                            event_id,
+                            idx,
+                            ref_id,
+                            &ref_field,
+                            "play_stinger referenceTrackId",
+                            report,
+                        );
+                    }
+                    if !matches!(quantize, Some(QuantizeType::Immediate)) {
+                        report.push_warning(
+                            DiagnosticCode::PlayStingerQuantizedTimingQuirk,
+                            EntityType::Event,
+                            event_id,
+                            format!("events.{event_id}.actions[{idx}].quantize"),
+                            format!(
+                                "Event '{event_id}' action[{idx}] play_stinger uses quantized timing (omitted quantize defaults to 'NextBeat'); in SceneGrid Console 7dfbcb35 Sequencer.playStinger() passes absolute targetTime to AudioRouter.play({{ when }}), which adds currentTime a second time. Set quantize to 'Immediate' to avoid this quirk."
+                            ),
+                        );
+                    }
+                }
             }
         }
     }
 
     detect_event_trigger_cycles(project, report);
+}
+
+fn validate_music_action_smart_loop_target<'a>(
+    project: &'a StudioProject,
+    event_id: &str,
+    idx: usize,
+    target: &str,
+    field_path: &str,
+    label: &str,
+    report: &mut ValidationReport,
+) -> Option<&'a super::model::SmartLoopConfig> {
+    if target.trim().is_empty() {
+        report.push_error(
+            DiagnosticCode::EmptyIdentifier,
+            EntityType::Event,
+            event_id,
+            field_path,
+            format!("Event '{event_id}' action[{idx}] {label} must not be empty."),
+        );
+        return None;
+    }
+    let Some(sound) = project.sounds.get(target) else {
+        report.push_error(
+            DiagnosticCode::UnknownSoundReference,
+            EntityType::Event,
+            event_id,
+            field_path,
+            format!(
+                "Event '{event_id}' action[{idx}] {label} references unknown sound '{target}'."
+            ),
+        );
+        return None;
+    };
+    if sound.kind != SoundKind::SmartLoop {
+        report.push_error(
+            DiagnosticCode::MusicActionNonSmartLoop,
+            EntityType::Event,
+            event_id,
+            field_path,
+            format!(
+                "Event '{event_id}' action[{idx}] {label} '{target}' is {:?}; expected a SmartLoop sound.",
+                sound.kind
+            ),
+        );
+        return None;
+    }
+    sound.smart_loop.as_ref()
+}
+
+fn evaluate_condition_at_value(cond: &ConditionConfig, actual: f64) -> bool {
+    match cond.operator {
+        ConditionOperator::Eq => (actual - cond.value).abs() <= f64::EPSILON,
+        ConditionOperator::Ne => (actual - cond.value).abs() > f64::EPSILON,
+        ConditionOperator::Gt => actual > cond.value,
+        ConditionOperator::Gte => actual >= cond.value,
+        ConditionOperator::Lt => actual < cond.value,
+        ConditionOperator::Lte => actual <= cond.value,
+    }
+}
+
+fn validate_music_fsm(project: &StudioProject, report: &mut ValidationReport) {
+    let Some(ref fsm) = project.music_fsm else {
+        return;
+    };
+
+    if fsm.states.is_empty() {
+        report.push_error(
+            DiagnosticCode::EmptyMusicFsmStates,
+            EntityType::Project,
+            "musicFSM",
+            "music_fsm.states",
+            "musicFSM must define at least one state node.",
+        );
+    }
+
+    let initial = fsm.initial_state.trim();
+    if initial.is_empty() {
+        report.push_error(
+            DiagnosticCode::EmptyIdentifier,
+            EntityType::MusicState,
+            &fsm.initial_state,
+            "music_fsm.initialState",
+            "musicFSM.initialState must not be empty.",
+        );
+    } else if !fsm.states.contains_key(&fsm.initial_state) {
+        report.push_error(
+            DiagnosticCode::UnknownMusicStateReference,
+            EntityType::MusicState,
+            &fsm.initial_state,
+            "music_fsm.initialState",
+            format!(
+                "musicFSM.initialState \"{}\" is missing from states dictionary.",
+                fsm.initial_state
+            ),
+        );
+    }
+
+    let mut distinct_smart_loop_ids = BTreeSet::<&str>::new();
+    for node in fsm.states.values() {
+        if let Some(sound) = project.sounds.get(&node.sound_id)
+            && sound.kind == SoundKind::SmartLoop
+        {
+            distinct_smart_loop_ids.insert(node.sound_id.as_str());
+        }
+    }
+    if distinct_smart_loop_ids.len() > 1 {
+        let names: Vec<&str> = distinct_smart_loop_ids.into_iter().collect();
+        report.push_warning(
+            DiagnosticCode::MusicFsmMultiSmartLoopQuirk,
+            EntityType::Project,
+            "musicFSM",
+            "music_fsm.states",
+            format!(
+                "musicFSM states reference multiple SmartLoop sounds [{}]; in SceneGrid Console 7dfbcb35 MusicConductor.executeTransition() does not stop the previous track or start an idle target track, so cross-SmartLoop transitions silently fail.",
+                names.join(", ")
+            ),
+        );
+    }
+
+    for (state_key, node) in &fsm.states {
+        let node_path = format!("music_fsm.states.{state_key}");
+        if state_key.trim().is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::MusicState,
+                state_key,
+                "music_fsm.states",
+                "musicFSM state key must not be empty.",
+            );
+        }
+
+        if node.id != *state_key {
+            report.push_error(
+                DiagnosticCode::MusicStateIdMismatch,
+                EntityType::MusicState,
+                state_key,
+                format!("{node_path}.id"),
+                format!(
+                    "musicFSM state '{state_key}' has node.id '{}' which does not match its map key.",
+                    node.id
+                ),
+            );
+        }
+
+        let sound_sl = if node.sound_id.trim().is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::MusicState,
+                state_key,
+                format!("{node_path}.soundId"),
+                format!("musicFSM state '{state_key}' soundId must not be empty."),
+            );
+            None
+        } else if let Some(sound) = project.sounds.get(&node.sound_id) {
+            if sound.kind != SoundKind::SmartLoop {
+                report.push_error(
+                    DiagnosticCode::MusicFsmNonSmartLoop,
+                    EntityType::MusicState,
+                    state_key,
+                    format!("{node_path}.soundId"),
+                    format!(
+                        "{node_path}.soundId \"{}\" is linked to MusicFSM, but its config type in soundMap is NOT smartLoop.",
+                        node.sound_id
+                    ),
+                );
+                None
+            } else {
+                sound.smart_loop.as_ref()
+            }
+        } else {
+            report.push_error(
+                DiagnosticCode::UnknownSoundReference,
+                EntityType::MusicState,
+                state_key,
+                format!("{node_path}.soundId"),
+                format!(
+                    "musicFSM state '{state_key}' soundId references unknown sound '{}'.",
+                    node.sound_id
+                ),
+            );
+            None
+        };
+
+        if node.sequencer_region.trim().is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::MusicState,
+                state_key,
+                format!("{node_path}.sequencerRegion"),
+                format!("musicFSM state '{state_key}' sequencerRegion must not be empty."),
+            );
+        } else if let Some(sl) = sound_sl {
+            if !sl.regions.contains_key(&node.sequencer_region) {
+                report.push_error(
+                    DiagnosticCode::UnknownSmartLoopRegion,
+                    EntityType::MusicState,
+                    state_key,
+                    format!("{node_path}.sequencerRegion"),
+                    format!(
+                        "musicFSM state '{state_key}' sequencerRegion '{}' does not exist on SmartLoop '{}'.",
+                        node.sequencer_region, node.sound_id
+                    ),
+                );
+            } else if sl.transition_regions.contains(&node.sequencer_region) {
+                report.push_warning(
+                    DiagnosticCode::SmartLoopRegionRoleMismatch,
+                    EntityType::MusicState,
+                    state_key,
+                    format!("{node_path}.sequencerRegion"),
+                    format!(
+                        "musicFSM state '{state_key}' sequencerRegion '{}' on SmartLoop '{}' is marked as a transition region (is_transition=true) but used as a looping state slot.",
+                        node.sequencer_region, node.sound_id
+                    ),
+                );
+            }
+        }
+
+        if let Some(ref snap) = node.active_snapshot {
+            if snap.trim().is_empty() {
+                report.push_error(
+                    DiagnosticCode::EmptyIdentifier,
+                    EntityType::MusicState,
+                    state_key,
+                    format!("{node_path}.activeSnapshot"),
+                    format!("musicFSM state '{state_key}' activeSnapshot must not be empty."),
+                );
+            } else if !project.snapshots.contains_key(snap) {
+                report.push_error(
+                    DiagnosticCode::UnknownSnapshotReference,
+                    EntityType::MusicState,
+                    state_key,
+                    format!("{node_path}.activeSnapshot"),
+                    format!(
+                        "{node_path}.activeSnapshot \"{snap}\" does not exist in global snapshots configuration."
+                    ),
+                );
+            }
+        }
+
+        for (edge_idx, edge) in node.edges.iter().enumerate() {
+            validate_music_fsm_edge(
+                project,
+                fsm,
+                Some(state_key.as_str()),
+                &format!("{node_path}.edges[{edge_idx}]"),
+                state_key,
+                edge,
+                report,
+            );
+        }
+    }
+
+    for (edge_idx, edge) in fsm.global_edges.iter().enumerate() {
+        validate_music_fsm_edge(
+            project,
+            fsm,
+            None,
+            &format!("music_fsm.globalEdges[{edge_idx}]"),
+            "musicFSM",
+            edge,
+            report,
+        );
+    }
+}
+
+fn validate_music_fsm_edge(
+    project: &StudioProject,
+    fsm: &super::model::MusicFsmConfig,
+    source_state: Option<&str>,
+    edge_path: &str,
+    entity_id: &str,
+    edge: &MusicTransitionEdge,
+    report: &mut ValidationReport,
+) {
+    let target_node = if edge.target_state.trim().is_empty() {
+        report.push_error(
+            DiagnosticCode::EmptyIdentifier,
+            EntityType::MusicState,
+            entity_id,
+            format!("{edge_path}.targetState"),
+            format!("{edge_path}.targetState must not be empty."),
+        );
+        None
+    } else if let Some(node) = fsm.states.get(&edge.target_state) {
+        if source_state == Some(edge.target_state.as_str()) {
+            report.push_warning(
+                DiagnosticCode::MusicFsmGlobalEdgeSelfRetriggerQuirk,
+                EntityType::MusicState,
+                entity_id,
+                format!("{edge_path}.targetState"),
+                format!(
+                    "{edge_path} targets its own state '{}' and can self-retrigger on every tick in SceneGrid Console 7dfbcb35.",
+                    edge.target_state
+                ),
+            );
+        }
+        Some(node)
+    } else {
+        report.push_error(
+            DiagnosticCode::UnknownMusicStateReference,
+            EntityType::MusicState,
+            entity_id,
+            format!("{edge_path}.targetState"),
+            format!(
+                "{edge_path}.targetState \"{}\" points to a non-existent state node.",
+                edge.target_state
+            ),
+        );
+        None
+    };
+
+    validate_quantize(
+        &edge.sync_rule,
+        EntityType::MusicState,
+        entity_id,
+        &format!("{edge_path}.syncRule"),
+        report,
+    );
+
+    if let Some(cf) = edge.crossfade_duration
+        && (!cf.is_finite() || cf < 0.0)
+    {
+        report.push_error(
+            DiagnosticCode::InvalidMusicFsmEdge,
+            EntityType::MusicState,
+            entity_id,
+            format!("{edge_path}.crossfadeDuration"),
+            format!("{edge_path}.crossfadeDuration must be finite and >= 0.0 ms, got {cf}."),
+        );
+    }
+
+    if let Some(ref tr) = edge.transition_region_name {
+        let tr_path = format!("{edge_path}.transitionRegionName");
+        if tr.trim().is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::MusicState,
+                entity_id,
+                tr_path,
+                format!("{edge_path}.transitionRegionName must not be empty."),
+            );
+        } else if let Some(target_node) = target_node
+            && let Some(target_sound) = project.sounds.get(&target_node.sound_id)
+            && target_sound.kind == SoundKind::SmartLoop
+            && let Some(ref sl) = target_sound.smart_loop
+        {
+            if !sl.regions.contains_key(tr) {
+                report.push_error(
+                    DiagnosticCode::UnknownSmartLoopRegion,
+                    EntityType::MusicState,
+                    entity_id,
+                    tr_path,
+                    format!(
+                        "{edge_path}.transitionRegionName '{tr}' does not exist on target state SmartLoop '{}'.",
+                        target_node.sound_id
+                    ),
+                );
+            } else if !sl.transition_regions.is_empty() && !sl.transition_regions.contains(tr) {
+                report.push_warning(
+                    DiagnosticCode::SmartLoopRegionRoleMismatch,
+                    EntityType::MusicState,
+                    entity_id,
+                    tr_path,
+                    format!(
+                        "{edge_path}.transitionRegionName '{tr}' on SmartLoop '{}' is not marked as a transition region (is_transition=false) while this SmartLoop defines transition regions.",
+                        target_node.sound_id
+                    ),
+                );
+            }
+        }
+    }
+
+    if let Some(ref stinger_id) = edge.stinger_id {
+        let stinger_path = format!("{edge_path}.stingerId");
+        if stinger_id.trim().is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::MusicState,
+                entity_id,
+                stinger_path,
+                format!("{edge_path}.stingerId must not be empty."),
+            );
+        } else if !project.sounds.contains_key(stinger_id) {
+            report.push_error(
+                DiagnosticCode::UnknownSoundReference,
+                EntityType::MusicState,
+                entity_id,
+                stinger_path,
+                format!("{edge_path}.stingerId references unknown sound '{stinger_id}'."),
+            );
+        }
+    }
+
+    if edge.conditions.is_empty() {
+        report.push_warning(
+            DiagnosticCode::MusicFsmEmptyConditionsQuirk,
+            EntityType::MusicState,
+            entity_id,
+            format!("{edge_path}.conditions"),
+            format!(
+                "{edge_path}.conditions is empty; MusicFsmEvaluator.evaluateConditions([]) vacuously returns true every tick in SceneGrid Console 7dfbcb35."
+            ),
+        );
+    }
+
+    let mut all_valid_and_true_at_default = !edge.conditions.is_empty();
+    for (c_idx, cond) in edge.conditions.iter().enumerate() {
+        let cond_path = format!("{edge_path}.conditions[{c_idx}]");
+        if cond.param.trim().is_empty() {
+            all_valid_and_true_at_default = false;
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::MusicState,
+                entity_id,
+                format!("{cond_path}.param"),
+                format!("{cond_path}.param must not be empty."),
+            );
+        } else if let Some(param_cfg) = project.rtpc_manifest.get(&cond.param) {
+            // Section 13.3: MusicFSMRule checks rtpcManifest[cond.param] unconditionally.
+            let default_val = param_cfg.default_value.unwrap_or(0.0);
+            if !cond.value.is_finite() || !evaluate_condition_at_value(cond, default_val) {
+                all_valid_and_true_at_default = false;
+            }
+        } else {
+            all_valid_and_true_at_default = false;
+            report.push_error(
+                DiagnosticCode::UnknownRtpcParameter,
+                EntityType::MusicState,
+                entity_id,
+                format!("{cond_path}.param"),
+                format!(
+                    "{cond_path}.param \"{}\" is missing from global RTPCManifest.",
+                    cond.param
+                ),
+            );
+        }
+
+        if !cond.value.is_finite() {
+            all_valid_and_true_at_default = false;
+            report.push_error(
+                DiagnosticCode::InvalidMusicFsmEdge,
+                EntityType::MusicState,
+                entity_id,
+                format!("{cond_path}.value"),
+                format!("{cond_path}.value must be finite, got {}.", cond.value),
+            );
+        }
+
+        if let Some(hysteresis) = cond.hysteresis {
+            if !hysteresis.is_finite() || hysteresis < 0.0 {
+                report.push_error(
+                    DiagnosticCode::InvalidMusicFsmEdge,
+                    EntityType::MusicState,
+                    entity_id,
+                    format!("{cond_path}.hysteresis"),
+                    format!("{cond_path}.hysteresis must be finite and >= 0.0, got {hysteresis}."),
+                );
+            } else {
+                report.push_warning(
+                    DiagnosticCode::MusicFsmHysteresisIgnoredQuirk,
+                    EntityType::MusicState,
+                    entity_id,
+                    format!("{cond_path}.hysteresis"),
+                    format!(
+                        "{cond_path}.hysteresis ({hysteresis}) is ignored by MusicConductor.checkCondition() in SceneGrid Console 7dfbcb35."
+                    ),
+                );
+            }
+        }
+    }
+
+    if source_state.is_none() && all_valid_and_true_at_default {
+        report.push_warning(
+            DiagnosticCode::MusicFsmGlobalEdgeSelfRetriggerQuirk,
+            EntityType::MusicState,
+            entity_id,
+            edge_path,
+            format!(
+                "{edge_path} evaluates true at default RTPC values and MusicConductor does not skip targetState === currentStateId, so this globalEdge can self-retrigger every tick in SceneGrid Console 7dfbcb35."
+            ),
+        );
+    }
 }
 
 fn detect_event_trigger_cycles(project: &StudioProject, report: &mut ValidationReport) {

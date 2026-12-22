@@ -13,9 +13,9 @@ use serde::Serialize;
 use super::model::{
     BiquadFilterType, BusFilterConfig, ConditionOperator, ContainerMode, ContainerSourceItem,
     DEFAULT_RAM_QUOTA_MB, DuckingTarget, ExportPackagingMode, LARGE_ASSET_WARNING_MB,
-    ManifestPriority, QuantizeType, RtpcBindings, SequencerPpqn, SmartLoopOffsetMode,
-    SmartLoopRegion, SnapshotFilterOverride, SnapshotSendOverride, SoundKind, SpatialDistanceModel,
-    SpatialPanningModel, SpatialSetting, StudioProject,
+    ManifestPriority, MusicTransitionEdge, QuantizeType, RtpcBindings, SequencerPpqn,
+    SmartLoopOffsetMode, SmartLoopRegion, SnapshotFilterOverride, SnapshotSendOverride, SoundKind,
+    SpatialDistanceModel, SpatialPanningModel, SpatialSetting, StudioProject, TransitionBlendMode,
 };
 use super::pcm;
 use super::validation::{
@@ -450,6 +450,60 @@ struct StopOptionsDto {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MusicTransitionOptionsDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quantize: Option<QuantizeType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    quantize_interval: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crossfade_duration: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tail_duration: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interruptable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offset_mode: Option<SmartLoopOffsetMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blend_mode: Option<TransitionBlendMode>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MusicTransitionEdgeDto {
+    target_state: String,
+    conditions: Vec<EventActionConditionDto>,
+    sync_rule: QuantizeType,
+    interruptable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crossfade_duration: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transition_region_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stinger_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MusicStateNodeDto {
+    id: String,
+    sound_id: String,
+    sequencer_region: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_snapshot: Option<String>,
+    // Never skip empty edges: Draft-07 schema.json L1704 requires `edges` on every state node.
+    edges: Vec<MusicTransitionEdgeDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MusicFsmDto {
+    initial_state: String,
+    global_edges: Vec<MusicTransitionEdgeDto>,
+    states: BTreeMap<String, MusicStateNodeDto>,
+}
+
+#[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum EventActionKindDto {
     Play {
@@ -501,6 +555,33 @@ enum EventActionKindDto {
         param: String,
         value: f64,
     },
+    StartLoop {
+        target: String,
+        #[serde(rename = "startRegion")]
+        start_region: String,
+    },
+    StopLoop {
+        target: String,
+    },
+    MusicTransition {
+        target: String,
+        #[serde(rename = "targetRegion")]
+        target_region: String,
+        #[serde(
+            rename = "transitionRegionName",
+            skip_serializing_if = "Option::is_none"
+        )]
+        transition_region_name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        options: Option<MusicTransitionOptionsDto>,
+    },
+    PlayStinger {
+        target: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        quantize: Option<QuantizeType>,
+        #[serde(rename = "referenceTrackId", skip_serializing_if = "Option::is_none")]
+        reference_track_id: Option<String>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -547,6 +628,8 @@ struct SceneGridCombinedConfig {
     banks: BTreeMap<String, BankDto>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     rtpc_manifest: BTreeMap<String, RtpcParamDto>,
+    #[serde(rename = "musicFSM", skip_serializing_if = "Option::is_none")]
+    music_fsm: Option<MusicFsmDto>,
     precalculated_sizes: BTreeMap<String, f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sequencer: Option<SequencerDto>,
@@ -1757,6 +1840,9 @@ fn insert_split_json_files(
             to_pretty_json(&combined.rtpc_manifest),
         );
     }
+    if let Some(ref music_fsm) = combined.music_fsm {
+        files.insert("music-fsm.json".to_string(), to_pretty_json(music_fsm));
+    }
     files.insert(
         "sound-manifest.json".to_string(),
         to_pretty_json(&combined.manifest),
@@ -1773,6 +1859,7 @@ fn insert_ts_barrel_files(
     files: &mut BTreeMap<String, String>,
 ) {
     let has_rtpc_manifest = !combined.rtpc_manifest.is_empty();
+    let has_music_fsm = combined.music_fsm.is_some();
     files.insert(
         "Buses.ts".to_string(),
         to_ts_default_export(&combined.buses),
@@ -1799,6 +1886,9 @@ fn insert_ts_barrel_files(
             to_ts_default_export(&combined.rtpc_manifest),
         );
     }
+    if let Some(ref music_fsm) = combined.music_fsm {
+        files.insert("MusicFSM.ts".to_string(), to_ts_default_export(music_fsm));
+    }
     files.insert(
         "sound-manifest.json".to_string(),
         to_pretty_json(&combined.manifest),
@@ -1809,7 +1899,7 @@ fn insert_ts_barrel_files(
     );
     files.insert(
         "index.ts".to_string(),
-        ts_barrel_index(emit_registry_augmentation, has_rtpc_manifest),
+        ts_barrel_index(emit_registry_augmentation, has_rtpc_manifest, has_music_fsm),
     );
 }
 
@@ -2084,7 +2174,7 @@ fn normalize_project_config(
             let actions = event
                 .actions
                 .iter()
-                .filter_map(|action| {
+                .map(|action| {
                     let kind = match &action.kind {
                         super::model::EventActionKind::Play { target } => {
                             EventActionKindDto::Play {
@@ -2157,10 +2247,46 @@ fn normalize_project_config(
                                 value: *value,
                             }
                         }
-                        super::model::EventActionKind::StartLoop { .. }
-                        | super::model::EventActionKind::StopLoop { .. }
-                        | super::model::EventActionKind::MusicTransition { .. }
-                        | super::model::EventActionKind::PlayStinger { .. } => return None,
+                        super::model::EventActionKind::StartLoop {
+                            target,
+                            start_region,
+                        } => EventActionKindDto::StartLoop {
+                            target: target.clone(),
+                            start_region: start_region.clone(),
+                        },
+                        super::model::EventActionKind::StopLoop { target } => {
+                            EventActionKindDto::StopLoop {
+                                target: target.clone(),
+                            }
+                        }
+                        super::model::EventActionKind::MusicTransition {
+                            target,
+                            target_region,
+                            transition_region_name,
+                            options,
+                        } => EventActionKindDto::MusicTransition {
+                            target: target.clone(),
+                            target_region: target_region.clone(),
+                            transition_region_name: transition_region_name.clone(),
+                            options: options.as_ref().map(|opts| MusicTransitionOptionsDto {
+                                quantize: opts.quantize,
+                                quantize_interval: opts.quantize_interval,
+                                crossfade_duration: opts.crossfade_duration,
+                                tail_duration: opts.tail_duration,
+                                interruptable: opts.interruptable,
+                                offset_mode: opts.offset_mode,
+                                blend_mode: opts.blend_mode,
+                            }),
+                        },
+                        super::model::EventActionKind::PlayStinger {
+                            target,
+                            quantize,
+                            reference_track_id,
+                        } => EventActionKindDto::PlayStinger {
+                            target: target.clone(),
+                            quantize: *quantize,
+                            reference_track_id: reference_track_id.clone(),
+                        },
                     };
                     let condition = action
                         .condition
@@ -2171,13 +2297,13 @@ fn normalize_project_config(
                             value: cond.value,
                             hysteresis: cond.hysteresis,
                         });
-                    Some(EventActionDto {
+                    EventActionDto {
                         kind,
                         delay: action.delay,
                         probability: action.probability,
                         condition,
                         tags: action.tags.clone(),
-                    })
+                    }
                 })
                 .collect();
             (event_id.clone(), EventDto { actions })
@@ -2218,6 +2344,27 @@ fn normalize_project_config(
         })
         .collect();
 
+    let music_fsm = project.music_fsm.as_ref().map(|fsm| MusicFsmDto {
+        initial_state: fsm.initial_state.clone(),
+        global_edges: fsm.global_edges.iter().map(music_edge_to_dto).collect(),
+        states: fsm
+            .states
+            .iter()
+            .map(|(state_id, node)| {
+                (
+                    state_id.clone(),
+                    MusicStateNodeDto {
+                        id: node.id.clone(),
+                        sound_id: node.sound_id.clone(),
+                        sequencer_region: node.sequencer_region.clone(),
+                        active_snapshot: node.active_snapshot.clone(),
+                        edges: node.edges.iter().map(music_edge_to_dto).collect(),
+                    },
+                )
+            })
+            .collect(),
+    });
+
     SceneGridCombinedConfig {
         manifest,
         buses,
@@ -2226,11 +2373,33 @@ fn normalize_project_config(
         events,
         banks,
         rtpc_manifest,
+        music_fsm,
         precalculated_sizes,
         sequencer: project.sequencer.map(|seq| SequencerDto { ppqn: seq.ppqn }),
         ram_quota_mb: project.export_settings.ram_quota_mb,
         global_voice_limit: project.export_settings.global_voice_limit,
         seed: project.export_settings.seed,
+    }
+}
+
+fn music_edge_to_dto(edge: &MusicTransitionEdge) -> MusicTransitionEdgeDto {
+    MusicTransitionEdgeDto {
+        target_state: edge.target_state.clone(),
+        conditions: edge
+            .conditions
+            .iter()
+            .map(|cond| EventActionConditionDto {
+                param: cond.param.clone(),
+                operator: cond.operator,
+                value: cond.value,
+                hysteresis: cond.hysteresis,
+            })
+            .collect(),
+        sync_rule: edge.sync_rule,
+        interruptable: edge.interruptable,
+        crossfade_duration: edge.crossfade_duration,
+        transition_region_name: edge.transition_region_name.clone(),
+        stinger_id: edge.stinger_id.clone(),
     }
 }
 
@@ -2281,7 +2450,11 @@ fn to_ts_default_export<T: Serialize>(value: &T) -> String {
     format!("export default {json} as const;\n")
 }
 
-fn ts_barrel_index(emit_registry_augmentation: bool, has_rtpc_manifest: bool) -> String {
+fn ts_barrel_index(
+    emit_registry_augmentation: bool,
+    has_rtpc_manifest: bool,
+    has_music_fsm: bool,
+) -> String {
     if !emit_registry_augmentation {
         let mut lines = vec![
             "export { default as Buses } from './Buses.js';",
@@ -2292,6 +2465,9 @@ fn ts_barrel_index(emit_registry_augmentation: bool, has_rtpc_manifest: bool) ->
         ];
         if has_rtpc_manifest {
             lines.push("export { default as RTPCManifest } from './RTPCManifest.js';");
+        }
+        if has_music_fsm {
+            lines.push("export { default as MusicFSM } from './MusicFSM.js';");
         }
         lines.push(
             "export { default as AudioSizes } from './audio-sizes.json' with { type: 'json' };",
@@ -2321,6 +2497,9 @@ fn ts_barrel_index(emit_registry_augmentation: bool, has_rtpc_manifest: bool) ->
     ]);
     if has_rtpc_manifest {
         lines.push("export { default as RTPCManifest } from './RTPCManifest.js';");
+    }
+    if has_music_fsm {
+        lines.push("export { default as MusicFSM } from './MusicFSM.js';");
     }
     lines.extend([
         "export { default as AudioSizes } from './audio-sizes.json' with { type: 'json' };",

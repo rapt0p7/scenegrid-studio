@@ -11,12 +11,13 @@ pub use crate::scenegrid::model::{
     BiquadFilterType, BusFilterConfig, BusSidechainConfig, ConditionConfig, ConditionOperator,
     ContainerConfig, ContainerMode, ContainerSourceItem, DuckingTarget, EventAction,
     EventActionCondition, EventActionKind, ExportPackagingMode, GridDivision, LayerConfig,
-    LayeredConfig, QuantizeType, RtpcBinding, RtpcBindings, RtpcCurve, RtpcCurvePresetType,
-    RtpcParamConfig, RtpcPoint2D, RtpcTargetProperty, ScattererConfig, ScattererSyncConfig,
-    SequencerConfig, SequencerPpqn, SmartLoopConfig, SmartLoopMagnetConfig, SmartLoopOffsetMode,
-    SmartLoopRegion, SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig, SoundKind,
-    SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting, StopOptions,
-    SwitchConfig, evaluate_rtpc_curve,
+    LayeredConfig, MusicFsmConfig, MusicFsmEdge, MusicFsmNode, MusicStateNode, MusicTransitionEdge,
+    MusicTransitionOptions, QuantizeType, RtpcBinding, RtpcBindings, RtpcCurve,
+    RtpcCurvePresetType, RtpcParamConfig, RtpcPoint2D, RtpcTargetProperty, ScattererConfig,
+    ScattererSyncConfig, SequencerConfig, SequencerPpqn, SmartLoopConfig, SmartLoopMagnetConfig,
+    SmartLoopOffsetMode, SmartLoopRegion, SnapshotFilterOverride, SnapshotSendOverride,
+    SoundDuckingConfig, SoundKind, SpatialConfig, SpatialDistanceModel, SpatialPanningModel,
+    SpatialSetting, StopOptions, SwitchConfig, TransitionBlendMode, evaluate_rtpc_curve,
 };
 use crate::scenegrid::validation::{Diagnostic, EntityType, ValidationReport};
 
@@ -250,17 +251,28 @@ pub struct SmartLoopRegionInput {
     pub end_sample: f64,
     pub pre_entry: f64,
     pub tail: f64,
+    /// Studio-only role flag marking this region as a bridge/transition segment.
+    /// Never emitted in SceneGrid Console exports.
+    #[serde(default)]
+    pub is_transition: bool,
 }
 
 impl SmartLoopRegionInput {
-    /// Creates a `SmartLoopRegionInput` with explicit sample bounds and millisecond `pre_entry`/`tail`.
+    /// Creates a `SmartLoopRegionInput` with explicit sample bounds and millisecond `pre_entry`/`tail` (`is_transition = false`).
     pub const fn new(start_sample: f64, end_sample: f64, pre_entry: f64, tail: f64) -> Self {
         Self {
             start_sample,
             end_sample,
             pre_entry,
             tail,
+            is_transition: false,
         }
+    }
+
+    /// Marks whether this region is a Studio-only transition/bridge segment.
+    pub const fn with_is_transition(mut self, is_transition: bool) -> Self {
+        self.is_transition = is_transition;
+        self
     }
 }
 
@@ -286,6 +298,47 @@ impl From<SmartLoopRegion> for SmartLoopRegionInput {
     }
 }
 
+/// Read-only view of one `SmartLoop` region including its Studio-only `is_transition` role flag.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SmartLoopRegionView {
+    pub start_sample: f64,
+    pub end_sample: f64,
+    pub pre_entry: f64,
+    pub tail: f64,
+    #[serde(default)]
+    pub is_transition: bool,
+}
+
+impl From<SmartLoopRegionView> for SmartLoopRegion {
+    fn from(value: SmartLoopRegionView) -> Self {
+        Self::new(
+            value.start_sample,
+            value.end_sample,
+            value.pre_entry,
+            value.tail,
+        )
+    }
+}
+
+/// Read-only view of a `SmartLoop` configuration with per-region `is_transition` roles.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SmartLoopView {
+    #[serde(default)]
+    pub regions: BTreeMap<String, SmartLoopRegionView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bpm: Option<f64>,
+    #[serde(
+        default,
+        alias = "beatsPerBar",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub beats_per_bar: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossfade: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub magnets: Vec<SmartLoopMagnetConfig>,
+}
+
 impl<'de> Deserialize<'de> for SmartLoopRegionInput {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -298,7 +351,7 @@ impl<'de> Deserialize<'de> for SmartLoopRegionInput {
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(
-                    "a 2-, 3-, or 4-element numeric array [startSample, endSample, preEntry?, tail?] or object with start_sample/end_sample",
+                    "a 2-, 3-, or 4-element numeric array [startSample, endSample, preEntry?, tail?] or object with start_sample/end_sample and optional is_transition",
                 )
             }
 
@@ -333,6 +386,7 @@ impl<'de> Deserialize<'de> for SmartLoopRegionInput {
                 let mut end_sample = None;
                 let mut pre_entry = None;
                 let mut tail = None;
+                let mut is_transition = None;
                 while let Some(key) = map.next_key::<String>()? {
                     match key.as_str() {
                         "start_sample" | "startSample" => {
@@ -359,10 +413,22 @@ impl<'de> Deserialize<'de> for SmartLoopRegionInput {
                             }
                             tail = Some(map.next_value()?);
                         }
+                        "is_transition" | "isTransition" => {
+                            if is_transition.is_some() {
+                                return Err(serde::de::Error::duplicate_field("is_transition"));
+                            }
+                            is_transition = Some(map.next_value()?);
+                        }
                         other => {
                             return Err(serde::de::Error::unknown_field(
                                 other,
-                                &["start_sample", "end_sample", "pre_entry", "tail"],
+                                &[
+                                    "start_sample",
+                                    "end_sample",
+                                    "pre_entry",
+                                    "tail",
+                                    "is_transition",
+                                ],
                             ));
                         }
                     }
@@ -371,12 +437,13 @@ impl<'de> Deserialize<'de> for SmartLoopRegionInput {
                     start_sample.ok_or_else(|| serde::de::Error::missing_field("start_sample"))?;
                 let end =
                     end_sample.ok_or_else(|| serde::de::Error::missing_field("end_sample"))?;
-                Ok(SmartLoopRegionInput::new(
-                    start,
-                    end,
-                    pre_entry.unwrap_or(0.0),
-                    tail.unwrap_or(0.0),
-                ))
+                Ok(SmartLoopRegionInput {
+                    start_sample: start,
+                    end_sample: end,
+                    pre_entry: pre_entry.unwrap_or(0.0),
+                    tail: tail.unwrap_or(0.0),
+                    is_transition: is_transition.unwrap_or(false),
+                })
             }
         }
 
@@ -493,8 +560,29 @@ pub struct RtpcParamUpsertInput {
     pub release: Option<f64>,
 }
 
-/// Event action upsert input supporting M1 (`play`, `stop`), M3, and M7.1a (`set_rtpc` + `condition`)
-/// actions plus action-level metadata (`delay`, `probability`, `tags`).
+/// Input payload for setting the active project's Interactive Music FSM (`musicFSM`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MusicFsmInput {
+    #[serde(alias = "initialState")]
+    pub initial_state: String,
+    #[serde(default, alias = "globalEdges")]
+    pub global_edges: Vec<MusicTransitionEdge>,
+    #[serde(default)]
+    pub states: BTreeMap<String, MusicStateNode>,
+}
+
+/// Read-only view of the active project's Interactive Music FSM (`musicFSM`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MusicFsmView {
+    pub initial_state: String,
+    #[serde(default)]
+    pub global_edges: Vec<MusicTransitionEdge>,
+    #[serde(default)]
+    pub states: BTreeMap<String, MusicStateNode>,
+}
+
+/// Event action upsert input supporting all 16 SceneGrid Console `EventAction` variants
+/// plus action-level metadata (`delay`, `probability`, `condition`, `tags`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EventActionInput {
     pub event_id: String,
@@ -516,6 +604,34 @@ pub struct EventActionInput {
     pub param: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<f64>,
+    #[serde(
+        default,
+        alias = "startRegion",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub start_region: Option<String>,
+    #[serde(
+        default,
+        alias = "targetRegion",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub target_region: Option<String>,
+    #[serde(
+        default,
+        alias = "transitionRegionName",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub transition_region_name: Option<String>,
+    #[serde(default, alias = "options", skip_serializing_if = "Option::is_none")]
+    pub transition_options: Option<MusicTransitionOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantize: Option<QuantizeType>,
+    #[serde(
+        default,
+        alias = "referenceTrackId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub reference_track_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -554,6 +670,12 @@ pub struct ProjectSummaryView {
     pub seed: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequencer: Option<SequencerConfigView>,
+    #[serde(default)]
+    pub has_music_fsm: bool,
+    #[serde(default)]
+    pub music_fsm_state_count: usize,
+    #[serde(default)]
+    pub music_fsm_global_edge_count: usize,
 }
 
 /// Read-only view of one bus.
@@ -607,7 +729,7 @@ pub struct SoundView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scatterer: Option<ScattererConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub smart_loop: Option<SmartLoopConfig>,
+    pub smart_loop: Option<SmartLoopView>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rtpc: RtpcBindings,
 }
@@ -675,6 +797,18 @@ pub struct EventActionView {
     pub param: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_region_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_options: Option<MusicTransitionOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quantize: Option<QuantizeType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_track_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -794,6 +928,8 @@ pub struct ProjectSnapshotView {
     pub rtpc_params: Vec<RtpcParamView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequencer: Option<SequencerConfigView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music_fsm: Option<MusicFsmView>,
     pub assets: Vec<AssetPreviewView>,
     pub diagnostics: Vec<DiagnosticView>,
 }

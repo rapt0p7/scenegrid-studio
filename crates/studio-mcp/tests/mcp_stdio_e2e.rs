@@ -284,7 +284,7 @@ fn stdio_e2e_full_m1_to_m3_authoring_undo_redo_and_byte_parity_with_studio_core(
     let tools_list = session.send_request(json!(3), "tools/list", None);
     assert!(tools_list.get("error").is_none());
     let tools = tools_list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 57);
+    assert_eq!(tools.len(), 60);
     for tool in tools {
         let obj = tool.as_object().unwrap();
         assert!(
@@ -2090,6 +2090,339 @@ fn stdio_e2e_m8_1a_smart_loop_scatterer_sync_sequencer_and_core_parity() {
 
     assert_eq!(
         fs::read_to_string(ws.path.join("m8-1a.studio.json")).unwrap(),
+        core.save_project_to_string().unwrap()
+    );
+    assert_eq!(
+        collect_relative_files(&ws.path.join("out-stdio")),
+        collect_relative_files(&direct_out)
+    );
+}
+
+#[test]
+fn stdio_e2e_m8_2a_music_fsm_actions_transition_regions_and_core_parity() {
+    use studio_core::operations::{
+        ConditionOperator, EventActionCondition, EventActionInput, MusicFsmInput, MusicStateNode,
+        MusicTransitionEdge, MusicTransitionOptions, QuantizeType, RtpcParamUpsertInput,
+        SmartLoopRegionInput, SmartLoopSoundInput,
+    };
+
+    let ws = TempDirGuard::new("m8-2a-e2e");
+    write_pcm_wav(&ws.path.join("audio/score.wav"), 88_200, 2, 44_100);
+    write_pcm_wav(&ws.path.join("audio/sting.wav"), 22_050, 1, 44_100);
+
+    let mut session = McpChildSession::spawn(&ws.path);
+    let init = session.send_request(
+        json!(1),
+        "initialize",
+        Some(json!({
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "stdio-m8-2a-e2e", "version": "1.0.0" }
+        })),
+    );
+    assert!(init.get("error").is_none());
+    session.send_notification("notifications/initialized", None);
+
+    session.call_tool_ok(10, "create_project", json!({ "project_name": "m8-2a-e2e" }));
+    session.call_tool_ok(11, "upsert_bus", json!({ "id": "master", "gain": 1.0 }));
+    session.call_tool_ok(
+        12,
+        "upsert_rtpc_param",
+        json!({ "id": "tension", "default_value": 0.0, "attack": 50.0, "release": 150.0 }),
+    );
+    session.call_tool_ok(
+        13,
+        "upsert_leaf_sound",
+        json!({
+            "id": "sting",
+            "bus_id": "master",
+            "source_path": "audio/sting.wav",
+            "bank_id": "music_bank"
+        }),
+    );
+    session.call_tool_ok(
+        14,
+        "upsert_smart_loop_sound",
+        json!({
+            "id": "score",
+            "bus_id": "master",
+            "source_path": "audio/score.wav",
+            "bank_id": "music_bank",
+            "bpm": 120.0,
+            "beats_per_bar": 4.0,
+            "regions": {
+                "explore": { "start_sample": 0, "end_sample": 44100, "is_transition": false },
+                "bridge": { "start_sample": 22050, "end_sample": 44100, "is_transition": true },
+                "combat": { "start_sample": 44100, "end_sample": 88200, "is_transition": false }
+            }
+        }),
+    );
+    session.call_tool_ok(
+        15,
+        "set_music_fsm",
+        json!({
+            "initialState": "explore",
+            "globalEdges": [],
+            "states": {
+                "explore": {
+                    "soundId": "score",
+                    "sequencerRegion": "explore",
+                    "edges": [{
+                        "targetState": "combat",
+                        "conditions": [{ "param": "tension", "operator": ">=", "value": 0.7 }],
+                        "syncRule": "NextBar",
+                        "interruptable": true,
+                        "transitionRegionName": "bridge",
+                        "stingerId": "sting"
+                    }]
+                },
+                "combat": {
+                    "soundId": "score",
+                    "sequencerRegion": "combat",
+                    "edges": []
+                }
+            }
+        }),
+    );
+    session.call_tool_ok(
+        16,
+        "append_event_action",
+        json!({
+            "event_id": "ev_start",
+            "action_type": "start_loop",
+            "target": "score",
+            "start_region": "explore"
+        }),
+    );
+    session.call_tool_ok(
+        17,
+        "append_event_action",
+        json!({
+            "event_id": "ev_stop",
+            "action_type": "stop_loop",
+            "target": "score"
+        }),
+    );
+    session.call_tool_ok(
+        18,
+        "append_event_action",
+        json!({
+            "event_id": "ev_trans",
+            "action_type": "music_transition",
+            "target": "score",
+            "target_region": "combat",
+            "transition_region_name": "bridge",
+            "transition_options": {
+                "quantize": "NextBar",
+                "interruptable": true
+            }
+        }),
+    );
+    session.call_tool_ok(
+        19,
+        "append_event_action",
+        json!({
+            "event_id": "ev_sting",
+            "action_type": "play_stinger",
+            "target": "sting",
+            "quantize": "Immediate",
+            "reference_track_id": "score"
+        }),
+    );
+    session.call_tool_ok(
+        20,
+        "rename_music_state",
+        json!({ "old_id": "combat", "new_id": "battle" }),
+    );
+    session.call_tool_ok(
+        21,
+        "rename_smart_loop_region",
+        json!({ "sound_id": "score", "old_region_id": "bridge", "new_region_id": "fill" }),
+    );
+    session.call_tool_ok(
+        22,
+        "rename_rtpc",
+        json!({ "old_id": "tension", "new_id": "heat" }),
+    );
+    let diag = session.call_tool_ok(23, "preflight_diagnostics", json!({}));
+    assert_eq!(diag["is_valid"], json!(true));
+    assert_eq!(diag["error_count"], json!(0));
+    assert_eq!(diag["warning_count"], json!(0));
+    session.call_tool_ok(
+        24,
+        "save_project_file",
+        json!({ "path": "m8-2a.studio.json" }),
+    );
+    session.call_tool_ok(
+        25,
+        "export_wav_package",
+        json!({ "output_dir": "out-stdio" }),
+    );
+    let (status, stderr) = session.finish();
+    assert_eq!(status.code(), Some(0), "stderr: {stderr}");
+    assert!(stderr.is_empty(), "expected clean stderr, got: {stderr}");
+
+    // Mirror exact sequence via StudioCore and confirm byte-for-byte parity.
+    let mut core = StudioCore::new();
+    core.create_project("m8-2a-e2e");
+    core.set_project_dir(&ws.path);
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "master".to_string(),
+        gain: 1.0,
+        send_target: None,
+        send_gain: None,
+        filter: None,
+        sidechain: None,
+    })
+    .unwrap();
+    core.upsert_rtpc_param_from_input(RtpcParamUpsertInput {
+        id: "tension".to_string(),
+        default_value: Some(0.0),
+        attack: Some(50.0),
+        release: Some(150.0),
+    })
+    .unwrap();
+    core.upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+        id: "sting".to_string(),
+        bus_id: "master".to_string(),
+        asset_stem: None,
+        source_path: Some("audio/sting.wav".to_string()),
+        bank_id: Some("music_bank".to_string()),
+        manifest_priority_high: false,
+        is_loop: false,
+        pitch_var: None,
+        volume_var: None,
+        random_offset: None,
+        voice_priority: None,
+        voice_virtualization: None,
+        chunk_is_looping: false,
+        ducking: None,
+        tail: None,
+        spatial: None,
+        has_panner: None,
+    })
+    .unwrap();
+    core.upsert_smart_loop_sound_from_input(SmartLoopSoundInput {
+        id: "score".to_string(),
+        bus_id: "master".to_string(),
+        asset_stem: None,
+        source_path: Some("audio/score.wav".to_string()),
+        bank_id: Some("music_bank".to_string()),
+        manifest_priority_high: false,
+        chunk_is_looping: false,
+        regions: BTreeMap::from([
+            (
+                "explore".to_string(),
+                SmartLoopRegionInput::new(0.0, 44_100.0, 0.0, 0.0),
+            ),
+            (
+                "bridge".to_string(),
+                SmartLoopRegionInput::new(22_050.0, 44_100.0, 0.0, 0.0).with_is_transition(true),
+            ),
+            (
+                "combat".to_string(),
+                SmartLoopRegionInput::new(44_100.0, 88_200.0, 0.0, 0.0),
+            ),
+        ]),
+        bpm: Some(120.0),
+        beats_per_bar: Some(4.0),
+        crossfade: None,
+        magnets: Vec::new(),
+    })
+    .unwrap();
+    core.set_music_fsm(MusicFsmInput {
+        initial_state: "explore".to_string(),
+        global_edges: Vec::new(),
+        states: BTreeMap::from([
+            (
+                "explore".to_string(),
+                MusicStateNode {
+                    id: "explore".to_string(),
+                    sound_id: "score".to_string(),
+                    sequencer_region: "explore".to_string(),
+                    active_snapshot: None,
+                    edges: vec![MusicTransitionEdge {
+                        target_state: "combat".to_string(),
+                        conditions: vec![EventActionCondition::new(
+                            "tension",
+                            ConditionOperator::Gte,
+                            0.7,
+                            None,
+                        )],
+                        sync_rule: QuantizeType::NextBar,
+                        interruptable: true,
+                        crossfade_duration: None,
+                        transition_region_name: Some("bridge".to_string()),
+                        stinger_id: Some("sting".to_string()),
+                    }],
+                },
+            ),
+            (
+                "combat".to_string(),
+                MusicStateNode {
+                    id: "combat".to_string(),
+                    sound_id: "score".to_string(),
+                    sequencer_region: "combat".to_string(),
+                    active_snapshot: None,
+                    edges: Vec::new(),
+                },
+            ),
+        ]),
+    })
+    .unwrap();
+    core.append_event_action(EventActionInput {
+        event_id: "ev_start".to_string(),
+        action_type: "start_loop".to_string(),
+        target: "score".to_string(),
+        start_region: Some("explore".to_string()),
+        ..Default::default()
+    })
+    .unwrap();
+    core.append_event_action(EventActionInput {
+        event_id: "ev_stop".to_string(),
+        action_type: "stop_loop".to_string(),
+        target: "score".to_string(),
+        ..Default::default()
+    })
+    .unwrap();
+    core.append_event_action(EventActionInput {
+        event_id: "ev_trans".to_string(),
+        action_type: "music_transition".to_string(),
+        target: "score".to_string(),
+        target_region: Some("combat".to_string()),
+        transition_region_name: Some("bridge".to_string()),
+        transition_options: Some(MusicTransitionOptions {
+            quantize: Some(QuantizeType::NextBar),
+            interruptable: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .unwrap();
+    core.append_event_action(EventActionInput {
+        event_id: "ev_sting".to_string(),
+        action_type: "play_stinger".to_string(),
+        target: "sting".to_string(),
+        quantize: Some(QuantizeType::Immediate),
+        reference_track_id: Some("score".to_string()),
+        ..Default::default()
+    })
+    .unwrap();
+    core.rename_music_state("combat", "battle").unwrap();
+    core.rename_smart_loop_region("score", "bridge", "fill")
+        .unwrap();
+    core.rename_rtpc("tension", "heat").unwrap();
+
+    let direct_out = ws.path.join("out-direct");
+    core.export_wav_package(&direct_out).unwrap();
+
+    let cfg_raw = fs::read_to_string(ws.path.join("out-stdio/scenegrid.config.json")).unwrap();
+    assert!(!cfg_raw.contains("transition_regions"));
+    assert!(!cfg_raw.contains("is_transition"));
+    assert!(!cfg_raw.contains("\"grid\""));
+
+    assert_eq!(
+        fs::read_to_string(ws.path.join("m8-2a.studio.json")).unwrap(),
         core.save_project_to_string().unwrap()
     );
     assert_eq!(

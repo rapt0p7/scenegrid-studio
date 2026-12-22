@@ -13,7 +13,7 @@ use studio_core::operations::{
     ApplicationStatus, BankUpsertInput, BusUpsertInput, ContainerSoundUpsertInput, DiagnosticView,
     EventAction, EventActionInput, ExportConfigUpdate, ExportOutcomeView, ExportPlanPreview,
     HistoryActionOutcome, HistoryStateView, LayeredSoundUpsertInput, LeafSoundUpsertInput,
-    OperationError, ProjectMetadataUpdate, ProjectSnapshotView, RenameEntityOutcome,
+    MusicFsmInput, OperationError, ProjectMetadataUpdate, ProjectSnapshotView, RenameEntityOutcome,
     RtpcParamUpsertInput, ScattererSoundUpsertInput, SmartLoopSoundInput, SnapshotBusGainInput,
     SnapshotBusOverrideInput, SwitchSoundUpsertInput, WavAssetUpsertInput,
 };
@@ -254,6 +254,25 @@ impl<'a> McpAdapter<'a> {
     /// Clears the optional top-level sequencer timing configuration via `StudioCore`.
     pub fn clear_sequencer_config(&mut self) -> Result<(), OperationError> {
         self.core.clear_sequencer_config()
+    }
+
+    /// Sets the optional top-level Interactive Music FSM (`musicFSM`) via `StudioCore`.
+    pub fn set_music_fsm(&mut self, input: MusicFsmInput) -> Result<(), OperationError> {
+        self.core.set_music_fsm(input)
+    }
+
+    /// Clears the optional top-level Interactive Music FSM (`musicFSM`) via `StudioCore`.
+    pub fn clear_music_fsm(&mut self) -> Result<(), OperationError> {
+        self.core.clear_music_fsm()
+    }
+
+    /// Atomically renames a state inside `musicFSM` via `StudioCore`.
+    pub fn rename_music_state(
+        &mut self,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<RenameEntityOutcome, OperationError> {
+        self.core.rename_music_state(old_id, new_id)
     }
 
     /// Removes an existing sound via `StudioCore`.

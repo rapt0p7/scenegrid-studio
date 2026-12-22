@@ -15,11 +15,12 @@ use operations::{
     ApplicationStatus, AssetPreviewView, BankUpsertInput, BankView, BusUpsertInput, BusView,
     ContainerSoundUpsertInput, DiagnosticView, EventActionInput, EventActionView, EventView,
     ExportConfigUpdate, ExportOutcomeView, ExportPlanPreview, HistoryActionOutcome,
-    HistoryStateView, LayeredSoundUpsertInput, LeafSoundUpsertInput, OperationError,
-    ProjectMetadataUpdate, ProjectSnapshotView, ProjectSummaryView, RenameEntityOutcome,
-    RtpcParamUpsertInput, RtpcParamView, ScattererSoundUpsertInput, SequencerConfigView,
-    SmartLoopSoundInput, SnapshotBusGainInput, SnapshotBusOverrideInput, SnapshotBusOverrideView,
-    SnapshotView, SoundView, SwitchSoundUpsertInput, WavAssetUpsertInput, diagnostics_to_views,
+    HistoryStateView, LayeredSoundUpsertInput, LeafSoundUpsertInput, MusicFsmInput, MusicFsmView,
+    OperationError, ProjectMetadataUpdate, ProjectSnapshotView, ProjectSummaryView,
+    RenameEntityOutcome, RtpcParamUpsertInput, RtpcParamView, ScattererSoundUpsertInput,
+    SequencerConfigView, SmartLoopRegionView, SmartLoopSoundInput, SmartLoopView,
+    SnapshotBusGainInput, SnapshotBusOverrideInput, SnapshotBusOverrideView, SnapshotView,
+    SoundView, SwitchSoundUpsertInput, WavAssetUpsertInput, diagnostics_to_views,
 };
 use scenegrid::export::{
     self, ExportBundle, ValidatedWavAsset, WavAssetPlan, WavPackageExportPlan,
@@ -29,11 +30,12 @@ pub use scenegrid::model::evaluate_rtpc_curve;
 use scenegrid::model::{
     BankConfig, BusConfig, CliAliasMetadata, ContainerConfig, ContainerSourceItem, DuckingTarget,
     EventAction, EventActionCondition, EventActionKind, EventConfig, ExportPackagingMode,
-    ExportSettings, LayerConfig, LayeredConfig, ManifestPriority, RtpcBinding, RtpcBindings,
-    RtpcParamConfig, RtpcTargetProperty, ScattererConfig, ScattererSyncConfig, SequencerConfig,
-    SmartLoopConfig, SmartLoopMagnetConfig, SnapshotBusConfig, SnapshotConfig,
-    SnapshotSendOverride, SoundConfig, SoundDuckingConfig, SoundKind, StopOptions, StudioProject,
-    SwitchConfig, VariationConfig, VoiceConfig, VoiceVirtualization, WavAssetSpec,
+    ExportSettings, LayerConfig, LayeredConfig, ManifestPriority, MusicFsmConfig, MusicStateNode,
+    MusicTransitionEdge, MusicTransitionOptions, RtpcBinding, RtpcBindings, RtpcParamConfig,
+    RtpcTargetProperty, ScattererConfig, ScattererSyncConfig, SequencerConfig, SmartLoopConfig,
+    SmartLoopMagnetConfig, SnapshotBusConfig, SnapshotConfig, SnapshotSendOverride, SoundConfig,
+    SoundDuckingConfig, SoundKind, StopOptions, StudioProject, SwitchConfig, VariationConfig,
+    VoiceConfig, VoiceVirtualization, WavAssetSpec,
 };
 use scenegrid::pcm;
 use scenegrid::validation::{self, DiagnosticCode, EntityType, ValidationReport};
@@ -654,11 +656,31 @@ impl StudioCore {
                         EventActionKind::Play { target }
                         | EventActionKind::Stop { target, .. }
                         | EventActionKind::Pause { target }
-                        | EventActionKind::Resume { target } => {
+                        | EventActionKind::Resume { target }
+                        | EventActionKind::StartLoop { target, .. }
+                        | EventActionKind::StopLoop { target }
+                        | EventActionKind::MusicTransition { target, .. } => {
                             if target == old_id {
                                 *target = new_id.to_string();
                                 updated_locations
                                     .push(format!("events.{event_id}.actions[{idx}].target"));
+                            }
+                        }
+                        EventActionKind::PlayStinger {
+                            target,
+                            reference_track_id,
+                            ..
+                        } => {
+                            if target == old_id {
+                                *target = new_id.to_string();
+                                updated_locations
+                                    .push(format!("events.{event_id}.actions[{idx}].target"));
+                            }
+                            if reference_track_id.as_deref() == Some(old_id) {
+                                *reference_track_id = Some(new_id.to_string());
+                                updated_locations.push(format!(
+                                    "events.{event_id}.actions[{idx}].referenceTrackId"
+                                ));
                             }
                         }
                         EventActionKind::SetMixerState { .. }
@@ -668,11 +690,31 @@ impl StudioCore {
                         | EventActionKind::LoadBank { .. }
                         | EventActionKind::UnloadBank { .. }
                         | EventActionKind::CancelPending { .. }
-                        | EventActionKind::SetRtpc { .. }
-                        | EventActionKind::StartLoop { .. }
-                        | EventActionKind::StopLoop { .. }
-                        | EventActionKind::MusicTransition { .. }
-                        | EventActionKind::PlayStinger { .. } => {}
+                        | EventActionKind::SetRtpc { .. } => {}
+                    }
+                }
+            }
+
+            if let Some(fsm) = project.music_fsm.as_mut() {
+                for (state_id, node) in &mut fsm.states {
+                    if node.sound_id == old_id {
+                        node.sound_id = new_id.to_string();
+                        updated_locations.push(format!("music_fsm.states.{state_id}.soundId"));
+                    }
+                    for (edge_idx, edge) in node.edges.iter_mut().enumerate() {
+                        if edge.stinger_id.as_deref() == Some(old_id) {
+                            edge.stinger_id = Some(new_id.to_string());
+                            updated_locations.push(format!(
+                                "music_fsm.states.{state_id}.edges[{edge_idx}].stingerId"
+                            ));
+                        }
+                    }
+                }
+                for (edge_idx, edge) in fsm.global_edges.iter_mut().enumerate() {
+                    if edge.stinger_id.as_deref() == Some(old_id) {
+                        edge.stinger_id = Some(new_id.to_string());
+                        updated_locations
+                            .push(format!("music_fsm.globalEdges[{edge_idx}].stingerId"));
                     }
                 }
             }
@@ -959,6 +1001,16 @@ impl StudioCore {
                 }
             }
 
+            if let Some(fsm) = project.music_fsm.as_mut() {
+                for (state_id, node) in &mut fsm.states {
+                    if node.active_snapshot.as_deref() == Some(old_id) {
+                        node.active_snapshot = Some(new_id.to_string());
+                        updated_locations
+                            .push(format!("music_fsm.states.{state_id}.activeSnapshot"));
+                    }
+                }
+            }
+
             Ok(RenameEntityOutcome {
                 entity_type: EntityType::Snapshot,
                 old_id: old_id.to_string(),
@@ -1227,6 +1279,31 @@ impl StudioCore {
                         condition.param = new_id.to_string();
                         updated_locations
                             .push(format!("events.{event_id}.actions[{idx}].condition.param"));
+                    }
+                }
+            }
+
+            if let Some(fsm) = project.music_fsm.as_mut() {
+                for (state_id, node) in &mut fsm.states {
+                    for (edge_idx, edge) in node.edges.iter_mut().enumerate() {
+                        for (c_idx, cond) in edge.conditions.iter_mut().enumerate() {
+                            if cond.param == old_id {
+                                cond.param = new_id.to_string();
+                                updated_locations.push(format!(
+                                    "music_fsm.states.{state_id}.edges[{edge_idx}].conditions[{c_idx}].param"
+                                ));
+                            }
+                        }
+                    }
+                }
+                for (edge_idx, edge) in fsm.global_edges.iter_mut().enumerate() {
+                    for (c_idx, cond) in edge.conditions.iter_mut().enumerate() {
+                        if cond.param == old_id {
+                            cond.param = new_id.to_string();
+                            updated_locations.push(format!(
+                                "music_fsm.globalEdges[{edge_idx}].conditions[{c_idx}].param"
+                            ));
+                        }
                     }
                 }
             }
@@ -2054,11 +2131,15 @@ impl StudioCore {
             None
         };
 
-        let regions = input
-            .regions
-            .into_iter()
-            .map(|(region_id, region)| (region_id.trim().to_string(), region.into()))
-            .collect();
+        let mut regions = BTreeMap::new();
+        let mut transition_regions = BTreeSet::new();
+        for (region_id, region_input) in input.regions {
+            let trimmed_id = region_id.trim().to_string();
+            if region_input.is_transition {
+                transition_regions.insert(trimmed_id.clone());
+            }
+            regions.insert(trimmed_id, region_input.into());
+        }
 
         let magnets = input
             .magnets
@@ -2085,6 +2166,7 @@ impl StudioCore {
             stem.clone(),
             SmartLoopConfig {
                 regions,
+                transition_regions,
                 bpm: input.bpm,
                 beats_per_bar: input.beats_per_bar,
                 crossfade: input.crossfade,
@@ -2192,6 +2274,10 @@ impl StudioCore {
             sl.regions.insert(new_region_id.to_string(), region);
 
             let mut updated_locations = Vec::new();
+            if sl.transition_regions.remove(old_region_id) {
+                sl.transition_regions.insert(new_region_id.to_string());
+                updated_locations.push(format!("sounds.{sound_id}.smart_loop.transition_regions"));
+            }
             for (idx, magnet) in sl.magnets.iter_mut().enumerate() {
                 if magnet.region == old_region_id {
                     magnet.region = new_region_id.to_string();
@@ -2213,10 +2299,214 @@ impl StudioCore {
                 }
             }
 
+            for (event_id, event) in &mut project.events {
+                for (idx, action) in event.actions.iter_mut().enumerate() {
+                    match &mut action.kind {
+                        EventActionKind::StartLoop {
+                            target,
+                            start_region,
+                        } if target == sound_id && start_region == old_region_id => {
+                            *start_region = new_region_id.to_string();
+                            updated_locations
+                                .push(format!("events.{event_id}.actions[{idx}].startRegion"));
+                        }
+                        EventActionKind::MusicTransition {
+                            target,
+                            target_region,
+                            transition_region_name,
+                            ..
+                        } if target == sound_id => {
+                            if target_region == old_region_id {
+                                *target_region = new_region_id.to_string();
+                                updated_locations
+                                    .push(format!("events.{event_id}.actions[{idx}].targetRegion"));
+                            }
+                            if transition_region_name.as_deref() == Some(old_region_id) {
+                                *transition_region_name = Some(new_region_id.to_string());
+                                updated_locations.push(format!(
+                                    "events.{event_id}.actions[{idx}].transitionRegionName"
+                                ));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            if let Some(fsm) = project.music_fsm.as_mut() {
+                let state_sound_ids: BTreeMap<String, String> = fsm
+                    .states
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.sound_id.clone()))
+                    .collect();
+                for (state_id, node) in &mut fsm.states {
+                    if node.sound_id == sound_id && node.sequencer_region == old_region_id {
+                        node.sequencer_region = new_region_id.to_string();
+                        updated_locations
+                            .push(format!("music_fsm.states.{state_id}.sequencerRegion"));
+                    }
+                    for (edge_idx, edge) in node.edges.iter_mut().enumerate() {
+                        if edge.transition_region_name.as_deref() == Some(old_region_id)
+                            && state_sound_ids
+                                .get(&edge.target_state)
+                                .is_some_and(|sid| sid == sound_id)
+                        {
+                            edge.transition_region_name = Some(new_region_id.to_string());
+                            updated_locations.push(format!(
+                                "music_fsm.states.{state_id}.edges[{edge_idx}].transitionRegionName"
+                            ));
+                        }
+                    }
+                }
+                for (edge_idx, edge) in fsm.global_edges.iter_mut().enumerate() {
+                    if edge.transition_region_name.as_deref() == Some(old_region_id)
+                        && state_sound_ids
+                            .get(&edge.target_state)
+                            .is_some_and(|sid| sid == sound_id)
+                    {
+                        edge.transition_region_name = Some(new_region_id.to_string());
+                        updated_locations.push(format!(
+                            "music_fsm.globalEdges[{edge_idx}].transitionRegionName"
+                        ));
+                    }
+                }
+            }
+
             Ok(RenameEntityOutcome {
                 entity_type: EntityType::Sound,
                 old_id: old_region_id.to_string(),
                 new_id: new_region_id.to_string(),
+                changed: true,
+                updated_references: updated_locations.len(),
+                updated_locations,
+            })
+        })
+    }
+
+    /// Sets the optional top-level Interactive Music FSM (`musicFSM`) configuration.
+    ///
+    /// Trims identifiers and auto-fills empty `node.id` with the state's map key while preserving
+    /// any explicit non-empty mismatch so preflight validation reports `MusicStateIdMismatch`.
+    pub fn set_music_fsm(&mut self, input: MusicFsmInput) -> Result<(), OperationError> {
+        let initial_state = input.initial_state.trim().to_string();
+        let global_edges = input
+            .global_edges
+            .into_iter()
+            .map(normalize_music_edge)
+            .collect();
+        let states = input
+            .states
+            .into_iter()
+            .map(|(state_key, node)| {
+                let key = state_key.trim().to_string();
+                let trimmed_id = node.id.trim().to_string();
+                let id = if trimmed_id.is_empty() {
+                    key.clone()
+                } else {
+                    trimmed_id
+                };
+                let normalized = MusicStateNode {
+                    id,
+                    sound_id: node.sound_id.trim().to_string(),
+                    sequencer_region: node.sequencer_region.trim().to_string(),
+                    active_snapshot: normalize_optional_trimmed(node.active_snapshot),
+                    edges: node.edges.into_iter().map(normalize_music_edge).collect(),
+                };
+                (key, normalized)
+            })
+            .collect();
+        let cfg = MusicFsmConfig {
+            initial_state,
+            global_edges,
+            states,
+        };
+        self.mutate_project("Set musicFSM config", |project| {
+            project.music_fsm = Some(cfg);
+            Ok(())
+        })
+    }
+
+    /// Clears the optional top-level Interactive Music FSM so `"musicFSM"`, `music-fsm.json`,
+    /// and `MusicFSM.ts` are omitted on export.
+    pub fn clear_music_fsm(&mut self) -> Result<(), OperationError> {
+        self.mutate_project("Clear musicFSM config", |project| {
+            project.music_fsm = None;
+            Ok(())
+        })
+    }
+
+    /// Atomically renames a state inside `musicFSM` and updates `initialState`, `node.id`,
+    /// `globalEdges[].targetState`, and `states[].edges[].targetState` in 1 Undo/Redo step.
+    pub fn rename_music_state(
+        &mut self,
+        old_id: &str,
+        new_id: &str,
+    ) -> Result<RenameEntityOutcome, OperationError> {
+        let project = self.project_ref()?;
+        let (old_id, new_id) = validate_rename_ids(EntityType::MusicState, old_id, new_id)?;
+        let Some(ref fsm) = project.music_fsm else {
+            return Err(OperationError::EntityNotFound {
+                entity_type: EntityType::MusicState,
+                id: old_id.to_string(),
+            });
+        };
+        if !fsm.states.contains_key(old_id) {
+            return Err(OperationError::EntityNotFound {
+                entity_type: EntityType::MusicState,
+                id: old_id.to_string(),
+            });
+        }
+        if old_id == new_id {
+            return Ok(noop_rename_outcome(EntityType::MusicState, old_id));
+        }
+        if fsm.states.contains_key(new_id) {
+            return Err(OperationError::EntityAlreadyExists {
+                entity_type: EntityType::MusicState,
+                id: new_id.to_string(),
+            });
+        }
+
+        let label = format!("Rename musicFSM state '{old_id}' -> '{new_id}'");
+        self.mutate_project(label, |project| {
+            let fsm = project
+                .music_fsm
+                .as_mut()
+                .expect("music_fsm existence verified above");
+            let mut node = fsm
+                .states
+                .remove(old_id)
+                .expect("music state existence verified above");
+            node.id = new_id.to_string();
+            fsm.states.insert(new_id.to_string(), node);
+
+            let mut updated_locations = Vec::new();
+            updated_locations.push(format!("music_fsm.states.{new_id}.id"));
+            if fsm.initial_state == old_id {
+                fsm.initial_state = new_id.to_string();
+                updated_locations.push("music_fsm.initialState".to_string());
+            }
+            for (edge_idx, edge) in fsm.global_edges.iter_mut().enumerate() {
+                if edge.target_state == old_id {
+                    edge.target_state = new_id.to_string();
+                    updated_locations
+                        .push(format!("music_fsm.globalEdges[{edge_idx}].targetState"));
+                }
+            }
+            for (state_id, state_node) in &mut fsm.states {
+                for (edge_idx, edge) in state_node.edges.iter_mut().enumerate() {
+                    if edge.target_state == old_id {
+                        edge.target_state = new_id.to_string();
+                        updated_locations.push(format!(
+                            "music_fsm.states.{state_id}.edges[{edge_idx}].targetState"
+                        ));
+                    }
+                }
+            }
+
+            Ok(RenameEntityOutcome {
+                entity_type: EntityType::MusicState,
+                old_id: old_id.to_string(),
+                new_id: new_id.to_string(),
                 changed: true,
                 updated_references: updated_locations.len(),
                 updated_locations,
@@ -2613,6 +2903,12 @@ impl StudioCore {
             sequencer: project
                 .sequencer
                 .map(|seq| SequencerConfigView { ppqn: seq.ppqn }),
+            has_music_fsm: project.music_fsm.is_some(),
+            music_fsm_state_count: project.music_fsm.as_ref().map_or(0, |fsm| fsm.states.len()),
+            music_fsm_global_edge_count: project
+                .music_fsm
+                .as_ref()
+                .map_or(0, |fsm| fsm.global_edges.len()),
         };
 
         let buses = project
@@ -2698,7 +2994,28 @@ impl StudioCore {
                     layered: sound.layered.clone(),
                     switch: sound.switch.clone(),
                     scatterer: sound.scatterer.clone(),
-                    smart_loop: sound.smart_loop.clone(),
+                    smart_loop: sound.smart_loop.as_ref().map(|sl| SmartLoopView {
+                        regions: sl
+                            .regions
+                            .iter()
+                            .map(|(region_id, region)| {
+                                (
+                                    region_id.clone(),
+                                    SmartLoopRegionView {
+                                        start_sample: region.start_sample,
+                                        end_sample: region.end_sample,
+                                        pre_entry: region.pre_entry,
+                                        tail: region.tail,
+                                        is_transition: sl.transition_regions.contains(region_id),
+                                    },
+                                )
+                            })
+                            .collect(),
+                        bpm: sl.bpm,
+                        beats_per_bar: sl.beats_per_bar,
+                        crossfade: sl.crossfade,
+                        magnets: sl.magnets.clone(),
+                    }),
                     rtpc: sound.rtpc.clone(),
                 }
             })
@@ -2771,6 +3088,11 @@ impl StudioCore {
             sequencer: project
                 .sequencer
                 .map(|seq| SequencerConfigView { ppqn: seq.ppqn }),
+            music_fsm: project.music_fsm.as_ref().map(|fsm| MusicFsmView {
+                initial_state: fsm.initial_state.clone(),
+                global_edges: fsm.global_edges.clone(),
+                states: fsm.states.clone(),
+            }),
             assets,
             diagnostics,
         })
@@ -3162,6 +3484,12 @@ fn event_action_to_view(action: &EventAction) -> EventActionView {
         stop_active_voices: None,
         param: None,
         value: None,
+        start_region: None,
+        target_region: None,
+        transition_region_name: None,
+        transition_options: None,
+        quantize: None,
+        reference_track_id: None,
         delay: action.delay,
         probability: action.probability,
         condition: action.condition.clone(),
@@ -3208,15 +3536,35 @@ fn event_action_to_view(action: &EventAction) -> EventActionView {
             view.param = Some(param.clone());
             view.value = Some(*value);
         }
-        EventActionKind::StartLoop { extra }
-        | EventActionKind::StopLoop { extra }
-        | EventActionKind::MusicTransition { extra }
-        | EventActionKind::PlayStinger { extra } => {
-            if let Some(target_val) = extra.get("target").and_then(|v| v.as_str()) {
-                view.target = target_val.to_string();
-            } else if let Some(param_val) = extra.get("param").and_then(|v| v.as_str()) {
-                view.target = param_val.to_string();
-            }
+        EventActionKind::StartLoop {
+            target,
+            start_region,
+        } => {
+            view.target = target.clone();
+            view.start_region = Some(start_region.clone());
+        }
+        EventActionKind::StopLoop { target } => {
+            view.target = target.clone();
+        }
+        EventActionKind::MusicTransition {
+            target,
+            target_region,
+            transition_region_name,
+            options,
+        } => {
+            view.target = target.clone();
+            view.target_region = Some(target_region.clone());
+            view.transition_region_name = transition_region_name.clone();
+            view.transition_options = options.clone();
+        }
+        EventActionKind::PlayStinger {
+            target,
+            quantize,
+            reference_track_id,
+        } => {
+            view.target = target.clone();
+            view.quantize = *quantize;
+            view.reference_track_id = reference_track_id.clone();
         }
     }
 
@@ -3465,16 +3813,156 @@ fn build_event_action(
             }
             EventActionKind::SetRtpc { param, value }
         }
-        "start_loop" | "stop_loop" | "music_transition" | "play_stinger" => {
-            return Err(single_event_action_validation_error(
-                DiagnosticCode::DeferredFeatureUnsupported,
-                event_id,
-                action_index,
-                "type",
-                format!(
-                    "Event '{event_id}' action type '{action_type}' belongs to deferred M8 (Music)."
-                ),
-            ));
+        "start_loop" => {
+            let target = input.target.trim().to_string();
+            ensure_non_empty_id(EntityType::Sound, &target)?;
+            let start_region = input
+                .start_region
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if start_region.is_empty() {
+                return Err(single_event_action_validation_error(
+                    DiagnosticCode::EmptyIdentifier,
+                    event_id,
+                    action_index,
+                    "startRegion",
+                    format!(
+                        "Event '{event_id}' start_loop action requires a non-empty startRegion."
+                    ),
+                ));
+            }
+            EventActionKind::StartLoop {
+                target,
+                start_region,
+            }
+        }
+        "stop_loop" => {
+            let target = input.target.trim().to_string();
+            ensure_non_empty_id(EntityType::Sound, &target)?;
+            EventActionKind::StopLoop { target }
+        }
+        "music_transition" => {
+            let target = input.target.trim().to_string();
+            ensure_non_empty_id(EntityType::Sound, &target)?;
+            let target_region = input
+                .target_region
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if target_region.is_empty() {
+                return Err(single_event_action_validation_error(
+                    DiagnosticCode::EmptyIdentifier,
+                    event_id,
+                    action_index,
+                    "targetRegion",
+                    format!(
+                        "Event '{event_id}' music_transition action requires a non-empty targetRegion."
+                    ),
+                ));
+            }
+            let transition_region_name =
+                normalize_optional_trimmed(input.transition_region_name.clone());
+            let options = if let Some(ref raw_opts) = input.transition_options {
+                if let Some(scenegrid::model::QuantizeType::ExactPulse { pulse_offset }) =
+                    raw_opts.quantize
+                    && (!pulse_offset.is_finite()
+                        || pulse_offset < 0.0
+                        || pulse_offset.fract() != 0.0)
+                {
+                    return Err(single_event_action_validation_error(
+                        DiagnosticCode::InvalidQuantize,
+                        event_id,
+                        action_index,
+                        "options.quantize.pulseOffset",
+                        format!(
+                            "Event '{event_id}' music_transition options.quantize.pulseOffset must be a finite non-negative integer, got {pulse_offset}."
+                        ),
+                    ));
+                }
+                if let Some(interval) = raw_opts.quantize_interval
+                    && (!interval.is_finite() || interval <= 0.0)
+                {
+                    return Err(single_event_action_validation_error(
+                        DiagnosticCode::InvalidEventActionOption,
+                        event_id,
+                        action_index,
+                        "options.quantizeInterval",
+                        format!(
+                            "Event '{event_id}' music_transition options.quantizeInterval must be finite and > 0.0, got {interval}."
+                        ),
+                    ));
+                }
+                if let Some(cf) = raw_opts.crossfade_duration
+                    && (!cf.is_finite() || cf < 0.0)
+                {
+                    return Err(single_event_action_validation_error(
+                        DiagnosticCode::InvalidEventActionOption,
+                        event_id,
+                        action_index,
+                        "options.crossfadeDuration",
+                        format!(
+                            "Event '{event_id}' music_transition options.crossfadeDuration must be finite and >= 0.0, got {cf}."
+                        ),
+                    ));
+                }
+                if let Some(tail) = raw_opts.tail_duration
+                    && (!tail.is_finite() || tail < 0.0)
+                {
+                    return Err(single_event_action_validation_error(
+                        DiagnosticCode::InvalidEventActionOption,
+                        event_id,
+                        action_index,
+                        "options.tailDuration",
+                        format!(
+                            "Event '{event_id}' music_transition options.tailDuration must be finite and >= 0.0, got {tail}."
+                        ),
+                    ));
+                }
+                Some(MusicTransitionOptions {
+                    quantize: raw_opts.quantize,
+                    quantize_interval: raw_opts.quantize_interval,
+                    crossfade_duration: raw_opts.crossfade_duration,
+                    tail_duration: raw_opts.tail_duration,
+                    interruptable: raw_opts.interruptable,
+                    offset_mode: raw_opts.offset_mode,
+                    blend_mode: raw_opts.blend_mode,
+                })
+            } else {
+                None
+            };
+            EventActionKind::MusicTransition {
+                target,
+                target_region,
+                transition_region_name,
+                options,
+            }
+        }
+        "play_stinger" => {
+            let target = input.target.trim().to_string();
+            ensure_non_empty_id(EntityType::Sound, &target)?;
+            if let Some(scenegrid::model::QuantizeType::ExactPulse { pulse_offset }) =
+                input.quantize
+                && (!pulse_offset.is_finite() || pulse_offset < 0.0 || pulse_offset.fract() != 0.0)
+            {
+                return Err(single_event_action_validation_error(
+                    DiagnosticCode::InvalidQuantize,
+                    event_id,
+                    action_index,
+                    "quantize.pulseOffset",
+                    format!(
+                        "Event '{event_id}' play_stinger quantize.pulseOffset must be a finite non-negative integer, got {pulse_offset}."
+                    ),
+                ));
+            }
+            let reference_track_id = normalize_optional_trimmed(input.reference_track_id.clone());
+            EventActionKind::PlayStinger {
+                target,
+                quantize: input.quantize,
+                reference_track_id,
+            }
         }
         other => {
             return Err(OperationError::InvalidIdentifier {
@@ -3554,6 +4042,22 @@ fn normalize_optional_trimmed(raw: Option<String>) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
+}
+
+fn normalize_music_edge(edge: MusicTransitionEdge) -> MusicTransitionEdge {
+    MusicTransitionEdge {
+        target_state: edge.target_state.trim().to_string(),
+        conditions: edge
+            .conditions
+            .into_iter()
+            .map(|c| EventActionCondition::new(c.param.trim(), c.operator, c.value, c.hysteresis))
+            .collect(),
+        sync_rule: edge.sync_rule,
+        interruptable: edge.interruptable,
+        crossfade_duration: edge.crossfade_duration,
+        transition_region_name: normalize_optional_trimmed(edge.transition_region_name),
+        stinger_id: normalize_optional_trimmed(edge.stinger_id),
+    }
 }
 
 fn normalize_rtpc_binding(mut binding: RtpcBinding) -> RtpcBinding {

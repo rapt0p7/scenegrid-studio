@@ -151,6 +151,9 @@ fn list_tools_catalog_is_complete_unique_deterministic_and_dispatchable() {
         "remove_sound_rtpc_binding",
         "set_sequencer_config",
         "clear_sequencer_config",
+        "set_music_fsm",
+        "clear_music_fsm",
+        "rename_music_state",
         "preflight_diagnostics",
         "update_export_config",
         "plan_wav_package_export",
@@ -2523,4 +2526,157 @@ fn m8_1a_smart_loop_scatterer_sync_sequencer_and_boundary_checks() {
     d.call_tool("clear_sequencer_config", json!({})).unwrap();
     let snap = d.call_tool("get_project_snapshot", json!({})).unwrap();
     assert!(snap.get("sequencer").is_none());
+}
+
+#[test]
+fn m8_2a_music_fsm_music_actions_transition_regions_and_rejects_grid() {
+    let ws = TempDirGuard::new("m8-2a");
+    write_pcm_wav(&ws.path.join("score.wav"), 88_200, 2, 44_100);
+    write_pcm_wav(&ws.path.join("sting.wav"), 22_050, 1, 44_100);
+
+    let mut d = McpToolDispatcher::new(&ws.path).unwrap();
+    d.call_tool("create_project", json!({ "project_name": "m8-2a-mcp" }))
+        .unwrap();
+    d.call_tool("upsert_bus", json!({ "id": "master", "gain": 1.0 }))
+        .unwrap();
+    d.call_tool(
+        "upsert_rtpc_param",
+        json!({ "id": "tension", "default_value": 0.0, "attack": 50.0, "release": 150.0 }),
+    )
+    .unwrap();
+    d.call_tool(
+        "upsert_leaf_sound",
+        json!({
+            "id": "sting",
+            "bus_id": "master",
+            "source_path": "sting.wav",
+            "bank_id": "music_bank"
+        }),
+    )
+    .unwrap();
+    d.call_tool(
+        "upsert_smart_loop_sound",
+        json!({
+            "id": "score",
+            "bus_id": "master",
+            "source_path": "score.wav",
+            "bank_id": "music_bank",
+            "bpm": 120.0,
+            "beats_per_bar": 4.0,
+            "regions": {
+                "explore": { "start_sample": 0, "end_sample": 44100, "is_transition": false },
+                "bridge": { "start_sample": 22050, "end_sample": 44100, "is_transition": true },
+                "combat": { "start_sample": 44100, "end_sample": 88200, "is_transition": false }
+            }
+        }),
+    )
+    .unwrap();
+    d.call_tool(
+        "set_music_fsm",
+        json!({
+            "initialState": "explore",
+            "globalEdges": [],
+            "states": {
+                "explore": {
+                    "soundId": "score",
+                    "sequencerRegion": "explore",
+                    "edges": [{
+                        "targetState": "combat",
+                        "conditions": [{ "param": "tension", "operator": ">=", "value": 0.7 }],
+                        "syncRule": "NextBar",
+                        "interruptable": true,
+                        "transitionRegionName": "bridge",
+                        "stingerId": "sting"
+                    }]
+                },
+                "combat": {
+                    "soundId": "score",
+                    "sequencerRegion": "combat",
+                    "edges": []
+                }
+            }
+        }),
+    )
+    .unwrap();
+    d.call_tool(
+        "append_event_action",
+        json!({
+            "event_id": "ev_start",
+            "action_type": "start_loop",
+            "target": "score",
+            "start_region": "explore"
+        }),
+    )
+    .unwrap();
+    d.call_tool(
+        "append_event_action",
+        json!({
+            "event_id": "ev_stop",
+            "action_type": "stop_loop",
+            "target": "score"
+        }),
+    )
+    .unwrap();
+    d.call_tool(
+        "append_event_action",
+        json!({
+            "event_id": "ev_trans",
+            "action_type": "music_transition",
+            "target": "score",
+            "target_region": "combat",
+            "transition_region_name": "bridge",
+            "transition_options": {
+                "quantize": "NextBar",
+                "interruptable": true
+            }
+        }),
+    )
+    .unwrap();
+    d.call_tool(
+        "append_event_action",
+        json!({
+            "event_id": "ev_sting",
+            "action_type": "play_stinger",
+            "target": "sting",
+            "quantize": "Immediate",
+            "reference_track_id": "score"
+        }),
+    )
+    .unwrap();
+
+    // Runtime-only options.grid MUST be rejected by MCP dispatcher.
+    let grid_err = d
+        .call_tool(
+            "append_event_action",
+            json!({
+                "event_id": "ev_bad",
+                "action_type": "music_transition",
+                "target": "score",
+                "target_region": "combat",
+                "transition_options": {
+                    "grid": { "ppqn": 960, "beatsPerBar": 4 }
+                }
+            }),
+        )
+        .unwrap_err();
+    std::assert_matches!(grid_err, McpToolError::InvalidArguments { .. });
+
+    let renamed = d
+        .call_tool(
+            "rename_music_state",
+            json!({ "old_id": "combat", "new_id": "battle" }),
+        )
+        .unwrap();
+    assert_eq!(renamed["changed"], json!(true));
+    assert_eq!(renamed["entity_type"], json!("music_state"));
+
+    let diag = d.call_tool("preflight_diagnostics", json!({})).unwrap();
+    assert_eq!(diag["is_valid"], json!(true));
+    assert_eq!(diag["error_count"], json!(0));
+    assert_eq!(diag["warning_count"], json!(0));
+
+    d.call_tool("clear_music_fsm", json!({})).unwrap();
+    let snap = d.call_tool("get_project_snapshot", json!({})).unwrap();
+    assert!(snap.get("music_fsm").is_none());
+    assert_eq!(snap["summary"]["has_music_fsm"], json!(false));
 }
