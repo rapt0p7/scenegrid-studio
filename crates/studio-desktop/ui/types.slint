@@ -92,6 +92,7 @@ export struct SmartLoopRegionRow {
     pre-entry: string,
     tail: string,
     summary: string,
+    is-transition: bool,
     selected: bool,
 }
 
@@ -107,6 +108,34 @@ export struct SmartLoopTimelineSegment {
     has-tail: bool,
     lane-index: int,
     color-index: int,
+    is-transition: bool,
+    selected: bool,
+}
+
+export struct MusicFsmStateCard {
+    id: string,
+    is-initial: bool,
+    sound-id: string,
+    sequencer-region: string,
+    active-snapshot: string,
+    edge-count: int,
+    edges-summary: string,
+    selected: bool,
+}
+
+export struct MusicFsmEdgeRow {
+    index: int,
+    label: string,
+    summary: string,
+    selected: bool,
+    can-move-up: bool,
+    can-move-down: bool,
+}
+
+export struct MusicFsmConditionRow {
+    index: int,
+    label: string,
+    summary: string,
     selected: bool,
 }
 
@@ -272,6 +301,7 @@ export global AppState {
     in property <bool> explorer-snapshots-expanded: true;
     in property <bool> explorer-events-expanded: true;
     in property <bool> explorer-rtpc-expanded: true;
+    in property <bool> explorer-music-fsm-expanded: true;
     in property <bool> explorer-assets-expanded: true;
     in property <bool> diagnostics-dock-expanded: false;
 
@@ -281,6 +311,7 @@ export global AppState {
     in property <[ExplorerEntityRow]> explorer-snapshots: [];
     in property <[ExplorerEntityRow]> explorer-events: [];
     in property <[ExplorerEntityRow]> explorer-rtpc-params: [];
+    in property <[ExplorerEntityRow]> explorer-music-states: [];
     in property <[ExplorerEntityRow]> explorer-assets: [];
 
     in property <[BusRow]> buses: [];
@@ -298,6 +329,7 @@ export global AppState {
     in property <int> snapshot-count: 0;
     in property <int> event-count: 0;
     in property <int> rtpc-count: 0;
+    in property <int> music-fsm-state-count: 0;
     in property <int> asset-count: 0;
 
     // Sorted entity ID lists for Reference Pickers
@@ -501,6 +533,7 @@ export global AppState {
     in-out property <string> smart-loop-region-end-draft: "";
     in-out property <string> smart-loop-region-pre-entry-draft: "0";
     in-out property <string> smart-loop-region-tail-draft: "0";
+    in-out property <bool> smart-loop-region-is-transition-draft: false;
     in-out property <string> smart-loop-region-rename-input: "";
     in property <[SmartLoopMagnetRow]> smart-loop-magnets: [];
     in property <int> smart-loop-selected-magnet-index: -1;
@@ -513,6 +546,7 @@ export global AppState {
     in property <[string]> smart-loop-magnet-transition-options: [];
     in-out property <int> smart-loop-magnet-transition-index: 0;
     in property <bool> smart-loop-magnet-transition-missing: false;
+    in property <string> smart-loop-magnet-no-transition-hint: "";
     in-out property <int> smart-loop-magnet-quantize-index: 2;
     in-out property <int> smart-loop-magnet-grid-division-index: 0;
     in-out property <string> smart-loop-magnet-pulse-offset-draft: "";
@@ -572,6 +606,82 @@ export global AppState {
     in-out property <int> event-form-condition-operator-index: 0;
     in-out property <string> event-form-condition-value: "";
     in-out property <string> event-form-condition-hysteresis: "";
+
+    // Music event actions (start_loop, stop_loop, music_transition, play_stinger)
+    in property <[string]> event-start-region-options: [];
+    in-out property <int> event-start-region-index: 0;
+    in property <bool> event-start-region-missing: false;
+    in property <[string]> event-target-region-options: [];
+    in-out property <int> event-target-region-index: 0;
+    in property <bool> event-target-region-missing: false;
+    in property <[string]> event-transition-region-options: [];
+    in-out property <int> event-transition-region-index: 0;
+    in property <bool> event-transition-region-missing: false;
+    in property <string> event-music-transition-no-transition-hint: "";
+    in-out property <int> event-mt-quantize-index: 0;
+    in-out property <int> event-mt-grid-division-index: 0;
+    in-out property <string> event-mt-pulse-offset: "";
+    in-out property <string> event-mt-quantize-interval: "";
+    in-out property <string> event-mt-crossfade-duration: "";
+    in-out property <string> event-mt-tail-duration: "";
+    in-out property <int> event-mt-interruptable-index: 0;
+    in property <bool> event-mt-interruptable-quirk: false;
+    in-out property <int> event-mt-offset-mode-index: 0;
+    in-out property <int> event-mt-blend-mode-index: 0;
+    in-out property <int> event-stinger-quantize-index: 0;
+    in-out property <int> event-stinger-grid-division-index: 0;
+    in-out property <string> event-stinger-pulse-offset: "";
+    in property <[string]> event-stinger-ref-track-options: [];
+    in-out property <int> event-stinger-ref-track-index: 0;
+    in property <bool> event-stinger-ref-track-missing: false;
+
+    // Interactive Music FSM editor state (TAB_MUSIC_FSM = 8)
+    in property <bool> music-fsm-enabled: false;
+    in property <int> music-fsm-global-edge-count: 0;
+    in property <[string]> music-fsm-initial-state-options: [];
+    in-out property <int> music-fsm-initial-state-index: 0;
+    in property <bool> music-fsm-initial-state-missing: false;
+    in property <[MusicFsmStateCard]> music-fsm-state-cards: [];
+    in property <[string]> music-fsm-global-edge-chips: [];
+    in property <string> active-music-state-id: "";
+    in-out property <string> music-state-rename-input: "";
+    in-out property <string> music-fsm-state-id: "";
+    in property <[string]> music-fsm-state-sound-options: [];
+    in-out property <int> music-fsm-state-sound-index: 0;
+    in property <bool> music-fsm-state-sound-missing: false;
+    in property <[string]> music-fsm-state-region-options: [];
+    in-out property <int> music-fsm-state-region-index: 0;
+    in property <bool> music-fsm-state-region-missing: false;
+    in property <[string]> music-fsm-state-snapshot-options: [];
+    in-out property <int> music-fsm-state-snapshot-index: 0;
+    in property <bool> music-fsm-state-snapshot-missing: false;
+    in property <int> music-fsm-edge-scope: 0;
+    in property <[MusicFsmEdgeRow]> music-fsm-edges: [];
+    in property <int> music-fsm-selected-edge-index: -1;
+    in property <[string]> music-fsm-edge-target-options: [];
+    in-out property <int> music-fsm-edge-target-index: 0;
+    in property <bool> music-fsm-edge-target-missing: false;
+    in-out property <int> music-fsm-edge-sync-rule-index: 2;
+    in-out property <int> music-fsm-edge-sync-grid-division-index: 0;
+    in-out property <string> music-fsm-edge-sync-pulse-offset: "";
+    in property <[string]> music-fsm-edge-transition-options: [];
+    in-out property <int> music-fsm-edge-transition-index: 0;
+    in property <bool> music-fsm-edge-transition-missing: false;
+    in property <string> music-fsm-edge-no-transition-hint: "";
+    in property <[string]> music-fsm-edge-stinger-options: [];
+    in-out property <int> music-fsm-edge-stinger-index: 0;
+    in property <bool> music-fsm-edge-stinger-missing: false;
+    in-out property <string> music-fsm-edge-crossfade: "";
+    in-out property <bool> music-fsm-edge-interruptable: true;
+    in property <[MusicFsmConditionRow]> music-fsm-edge-conditions: [];
+    in property <int> music-fsm-selected-condition-index: -1;
+    in-out property <string> music-fsm-cond-param-draft: "";
+    in property <[string]> music-fsm-cond-param-options: [];
+    in-out property <int> music-fsm-cond-param-index: 0;
+    in property <bool> music-fsm-cond-param-missing: false;
+    in-out property <int> music-fsm-cond-operator-index: 3;
+    in-out property <string> music-fsm-cond-value-draft: "0.5";
+    in-out property <string> music-fsm-cond-hysteresis-draft: "";
 
     // RTPC parameter editor form
     in-out property <string> rtpc-form-id: "";
@@ -693,6 +803,7 @@ export global AppActions {
     callback explorer-select-snapshot(string);
     callback explorer-select-event(string);
     callback explorer-select-rtpc-param(string);
+    callback explorer-select-music-state(string);
     callback explorer-select-asset(string);
 
     callback set-bus-filter(string);
@@ -809,6 +920,10 @@ export global AppActions {
     callback pick-event-snapshot-name(string);
     callback pick-event-rtpc-param(string);
     callback pick-event-condition-param(string);
+    callback pick-event-start-region(string);
+    callback pick-event-target-region(string);
+    callback pick-event-transition-region(string);
+    callback pick-event-stinger-ref-track(string);
     callback reset-event-form();
     callback event-action-type-changed(int);
     callback select-event-action(int);
@@ -823,6 +938,34 @@ export global AppActions {
     callback reset-rtpc-form();
     callback select-rtpc-param(string);
     callback remove-rtpc-param(string);
+
+    // Interactive Music FSM actions (TAB_MUSIC_FSM = 8)
+    callback enable-music-fsm();
+    callback clear-music-fsm();
+    callback pick-music-fsm-initial-state(string);
+    callback start-new-music-state();
+    callback select-music-state(string);
+    callback save-music-state();
+    callback remove-music-state(string);
+    callback rename-music-state(string);
+    callback pick-music-fsm-state-sound(string);
+    callback pick-music-fsm-state-region(string);
+    callback pick-music-fsm-state-snapshot(string);
+    callback select-music-fsm-edge-scope(int);
+    callback select-music-fsm-edge(int);
+    callback cancel-music-fsm-edge-edit();
+    callback commit-music-fsm-edge();
+    callback remove-music-fsm-edge(int);
+    callback move-music-fsm-edge-up(int);
+    callback move-music-fsm-edge-down(int);
+    callback pick-music-fsm-edge-target(string);
+    callback pick-music-fsm-edge-transition(string);
+    callback pick-music-fsm-edge-stinger(string);
+    callback pick-music-fsm-cond-param(string);
+    callback commit-music-fsm-condition();
+    callback select-music-fsm-condition(int);
+    callback cancel-music-fsm-condition-edit();
+    callback remove-music-fsm-condition(int);
 
     // Inline RTPC binding & curve editor actions (context: 0=Bus, 1=SnapshotBus, 2=Sound)
     callback rtpc-select-target(int, int);

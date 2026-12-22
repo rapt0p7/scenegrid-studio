@@ -137,33 +137,39 @@ component TreeEntityItem inherits Rectangle {
 
         if root.item.kind-badge != "" : BadgePill {
             label: root.item.kind-badge;
-            fg: root.item.kind-badge == "CNT"
-                ? Theme.info
-                : (root.item.kind-badge == "LYR"
-                    ? Theme.send-badge
-                    : (root.item.kind-badge == "SW"
-                        ? Theme.spatial
-                        : (root.item.kind-badge == "SCT"
-                            ? Theme.success
-                            : (root.item.kind-badge == "LOOP" ? Theme.warning : Theme.warning))));
-            bg: root.item.kind-badge == "CNT"
-                ? Theme.info-subtle
-                : (root.item.kind-badge == "LYR"
-                    ? Theme.send-badge-subtle
-                    : (root.item.kind-badge == "SW"
-                        ? Theme.spatial-subtle
-                        : (root.item.kind-badge == "SCT"
-                            ? Theme.success-subtle
-                            : (root.item.kind-badge == "LOOP" ? Theme.warning-subtle : Theme.warning-subtle))));
-            border: root.item.kind-badge == "CNT"
-                ? Theme.info-border
-                : (root.item.kind-badge == "LYR"
-                    ? Theme.send-badge-border
-                    : (root.item.kind-badge == "SW"
-                        ? Theme.spatial-border
-                        : (root.item.kind-badge == "SCT"
-                            ? Theme.success-border
-                            : (root.item.kind-badge == "LOOP" ? Theme.warning-border : Theme.warning-border))));
+            fg: root.item.kind-badge == "INIT"
+                ? Theme.accent
+                : (root.item.kind-badge == "CNT"
+                    ? Theme.info
+                    : (root.item.kind-badge == "LYR"
+                        ? Theme.send-badge
+                        : (root.item.kind-badge == "SW"
+                            ? Theme.spatial
+                            : (root.item.kind-badge == "SCT"
+                                ? Theme.success
+                                : (root.item.kind-badge == "LOOP" ? Theme.warning : Theme.warning)))));
+            bg: root.item.kind-badge == "INIT"
+                ? Theme.accent-subtle
+                : (root.item.kind-badge == "CNT"
+                    ? Theme.info-subtle
+                    : (root.item.kind-badge == "LYR"
+                        ? Theme.send-badge-subtle
+                        : (root.item.kind-badge == "SW"
+                            ? Theme.spatial-subtle
+                            : (root.item.kind-badge == "SCT"
+                                ? Theme.success-subtle
+                                : (root.item.kind-badge == "LOOP" ? Theme.warning-subtle : Theme.warning-subtle)))));
+            border: root.item.kind-badge == "INIT"
+                ? Theme.accent-border
+                : (root.item.kind-badge == "CNT"
+                    ? Theme.info-border
+                    : (root.item.kind-badge == "LYR"
+                        ? Theme.send-badge-border
+                        : (root.item.kind-badge == "SW"
+                            ? Theme.spatial-border
+                            : (root.item.kind-badge == "SCT"
+                                ? Theme.success-border
+                                : (root.item.kind-badge == "LOOP" ? Theme.warning-border : Theme.warning-border)))));
         }
 
         if root.item.has-filter : BadgePill {
@@ -404,6 +410,28 @@ export component ProjectExplorer inherits Rectangle {
                     for param in AppState.explorer-rtpc-params : TreeEntityItem {
                         item: param;
                         clicked => { AppActions.explorer-select-rtpc-param(param.id); }
+                    }
+                }
+
+                // 8: Music FSM
+                TreeGroupHeader {
+                    title: "Music FSM";
+                    section-icon: IconSet.Workflow;
+                    shown-count: AppState.explorer-music-states.length;
+                    total-count: AppState.music-fsm-state-count;
+                    filtered: AppState.explorer-filter != "";
+                    active: AppState.active-tab == 8;
+                    expanded: AppState.explorer-music-fsm-expanded;
+                    toggle-clicked => { AppActions.explorer-toggle-section(8); }
+                    section-clicked => { AppActions.select-tab(8); }
+                    add-clicked => { AppActions.explorer-new-entity(8); }
+                }
+
+                if AppState.explorer-music-fsm-expanded : VerticalLayout {
+                    spacing: Theme.space-2xs;
+                    for st in AppState.explorer-music-states : TreeEntityItem {
+                        item: st;
+                        clicked => { AppActions.explorer-select-music-state(st.id); }
                     }
                 }
 

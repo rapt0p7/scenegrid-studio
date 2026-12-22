@@ -22,6 +22,7 @@ import { DiagnosticsDock } from "diagnostics_dock.slint";
 import { MixerSubviewToggle, VisualMixerView } from "mixer_view.slint";
 import { RtpcBindingsSection } from "rtpc_editor.slint";
 import { SmartLoopEditor } from "smart_loop_editor.slint";
+import { MusicFsmEditor } from "music_fsm_editor.slint";
 
 export {
     AppState,
@@ -37,6 +38,9 @@ export {
     SmartLoopRegionRow,
     SmartLoopTimelineSegment,
     SmartLoopMagnetRow,
+    MusicFsmStateCard,
+    MusicFsmEdgeRow,
+    MusicFsmConditionRow,
     BankRow,
     SnapshotRow,
     SnapshotBusOverrideRow,
@@ -65,6 +69,10 @@ export component MainWindow inherits Window {
     min-height: 600px;
     background: Theme.bg-app;
     forward-focus: shortcut-scope;
+
+    public function focus-shortcuts() {
+        shortcut-scope.focus();
+    }
 
     init => {
         Palette.color-scheme = ColorScheme.dark;
@@ -136,6 +144,10 @@ export component MainWindow inherits Window {
                     }
                     if event.text == "8" {
                         if !event.repeat { AppActions.select-tab(7); }
+                        return accept;
+                    }
+                    if event.text == "9" {
+                        if !event.repeat { AppActions.select-tab(8); }
                         return accept;
                     }
                     if event.text == "m" || event.text == "M" {
@@ -2884,6 +2896,10 @@ export component MainWindow inherits Window {
                                             "unload_bank",
                                             "cancel_pending",
                                             "set_rtpc",
+                                            "start_loop",
+                                            "stop_loop",
+                                            "music_transition",
+                                            "play_stinger",
                                         ];
                                         current-index <=> AppState.event-form-action-index;
                                         selected(_) => { AppActions.event-action-type-changed(self.current-index); }
@@ -3090,6 +3106,247 @@ export component MainWindow inherits Window {
                                     Text {
                                         text: "Sets the target RTPC parameter value immediately (no ramp/duration; smoothing uses the parameter's attack/release).";
                                         color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                // 12: start_loop
+                                if AppState.event-form-action-index == 12 : VerticalLayout {
+                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
+                                        FieldLabel { text: "SmartLoop Track"; }
+                                        ReferencePicker {
+                                            horizontal-stretch: 1;
+                                            options: AppState.event-target-options;
+                                            current-index <=> AppState.event-target-index;
+                                            is-missing: AppState.event-target-missing;
+                                            selected(value) => { AppActions.pick-event-target(value); }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
+                                        FieldLabel { text: "Start Region"; }
+                                        ReferencePicker {
+                                            horizontal-stretch: 1;
+                                            options: AppState.event-start-region-options;
+                                            current-index <=> AppState.event-start-region-index;
+                                            is-missing: AppState.event-start-region-missing;
+                                            selected(value) => { AppActions.pick-event-start-region(value); }
+                                        }
+                                    }
+                                    Text {
+                                        text: "Note: Console 7dfbcb35 ignores cancel_pending on already-running tagged start_loop tracks after 1 tick.";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                // 13: stop_loop
+                                if AppState.event-form-action-index == 13 : HorizontalLayout {
+                                    spacing: Theme.space-sm;
+                                    cross-axis-alignment: center;
+                                    FieldLabel { text: "SmartLoop Track"; }
+                                    ReferencePicker {
+                                        horizontal-stretch: 1;
+                                        options: AppState.event-target-options;
+                                        current-index <=> AppState.event-target-index;
+                                        is-missing: AppState.event-target-missing;
+                                        selected(value) => { AppActions.pick-event-target(value); }
+                                    }
+                                }
+
+                                // 14: music_transition
+                                if AppState.event-form-action-index == 14 : VerticalLayout {
+                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
+                                        FieldLabel { text: "SmartLoop Track"; }
+                                        ReferencePicker {
+                                            horizontal-stretch: 1;
+                                            options: AppState.event-target-options;
+                                            current-index <=> AppState.event-target-index;
+                                            is-missing: AppState.event-target-missing;
+                                            selected(value) => { AppActions.pick-event-target(value); }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
+                                        FieldLabel { text: "Target Region"; }
+                                        ReferencePicker {
+                                            horizontal-stretch: 1;
+                                            options: AppState.event-target-region-options;
+                                            current-index <=> AppState.event-target-region-index;
+                                            is-missing: AppState.event-target-region-missing;
+                                            selected(value) => { AppActions.pick-event-target-region(value); }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
+                                        FieldLabel { text: "Transition Region"; }
+                                        ReferencePicker {
+                                            horizontal-stretch: 1;
+                                            options: AppState.event-transition-region-options;
+                                            current-index <=> AppState.event-transition-region-index;
+                                            is-missing: AppState.event-transition-region-missing;
+                                            selected(value) => { AppActions.pick-event-transition-region(value); }
+                                        }
+                                    }
+                                    if AppState.event-music-transition-no-transition-hint != "" : Text {
+                                        text: AppState.event-music-transition-no-transition-hint;
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
+                                        FieldLabel { text: "Quantize (opt)"; }
+                                        StudioComboBox {
+                                            width: 165px;
+                                            model: ["(unset)", "Immediate", "NextBeat", "NextBar", "NextGridDivision", "ExactPulse"];
+                                            current-index <=> AppState.event-mt-quantize-index;
+                                        }
+                                        if AppState.event-mt-quantize-index == 4 : StudioComboBox {
+                                            width: 88px;
+                                            model: ["1/4", "1/8", "1/16", "1/32"];
+                                            current-index <=> AppState.event-mt-grid-division-index;
+                                        }
+                                        if AppState.event-mt-quantize-index == 5 : StudioLineEdit {
+                                            width: 96px;
+                                            horizontal-stretch: 0;
+                                            monospace: true;
+                                            placeholder-text: "pulse";
+                                            text <=> AppState.event-mt-pulse-offset;
+                                        }
+                                        FieldLabel { text: "Interval"; width: 56px; }
+                                        StudioLineEdit {
+                                            width: 68px;
+                                            horizontal-stretch: 0;
+                                            monospace: true;
+                                            placeholder-text: "opt";
+                                            text <=> AppState.event-mt-quantize-interval;
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
+                                        FieldLabel { text: "Crossfade (ms)"; }
+                                        StudioLineEdit {
+                                            width: 88px;
+                                            horizontal-stretch: 0;
+                                            monospace: true;
+                                            placeholder-text: "opt";
+                                            text <=> AppState.event-mt-crossfade-duration;
+                                        }
+                                        FieldLabel { text: "Tail (ms)"; width: 60px; }
+                                        StudioLineEdit {
+                                            width: 88px;
+                                            horizontal-stretch: 0;
+                                            monospace: true;
+                                            placeholder-text: "opt";
+                                            text <=> AppState.event-mt-tail-duration;
+                                        }
+                                        FieldLabel { text: "Interruptable"; width: 84px; }
+                                        StudioComboBox {
+                                            width: 112px;
+                                            model: ["(unset)", "true", "false"];
+                                            current-index <=> AppState.event-mt-interruptable-index;
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
+                                        FieldLabel { text: "Offset Mode"; }
+                                        StudioComboBox {
+                                            width: 132px;
+                                            model: ["(unset)", "None", "Relative", "Inverted"];
+                                            current-index <=> AppState.event-mt-offset-mode-index;
+                                        }
+                                        FieldLabel { text: "Blend Mode"; width: 80px; }
+                                        StudioComboBox {
+                                            width: 132px;
+                                            model: ["(unset)", "overlap", "crossfade"];
+                                            current-index <=> AppState.event-mt-blend-mode-index;
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    if AppState.event-mt-interruptable-quirk : Text {
+                                        text: "Quirk (Console 7dfbcb35): passing options without explicit interruptable defaults it to false (omitting options entirely defaults to true). Set interruptable explicitly.";
+                                        color: Theme.warning;
+                                        font-size: Theme.font-xs;
+                                        wrap: word-wrap;
+                                    }
+                                    if AppState.event-mt-blend-mode-index != 0 : Text {
+                                        text: "Note: options.blendMode is a dead field with zero runtime consumers in Console 7dfbcb35.";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                // 15: play_stinger
+                                if AppState.event-form-action-index == 15 : VerticalLayout {
+                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
+                                        FieldLabel { text: "Stinger Sound ID"; }
+                                        ReferencePicker {
+                                            horizontal-stretch: 1;
+                                            options: AppState.event-target-options;
+                                            current-index <=> AppState.event-target-index;
+                                            is-missing: AppState.event-target-missing;
+                                            selected(value) => { AppActions.pick-event-target(value); }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
+                                        FieldLabel { text: "Quantize (opt)"; }
+                                        StudioComboBox {
+                                            width: 165px;
+                                            model: ["(unset -> NextBeat)", "Immediate", "NextBeat", "NextBar", "NextGridDivision", "ExactPulse"];
+                                            current-index <=> AppState.event-stinger-quantize-index;
+                                        }
+                                        if AppState.event-stinger-quantize-index == 4 : StudioComboBox {
+                                            width: 88px;
+                                            model: ["1/4", "1/8", "1/16", "1/32"];
+                                            current-index <=> AppState.event-stinger-grid-division-index;
+                                        }
+                                        if AppState.event-stinger-quantize-index == 5 : StudioLineEdit {
+                                            width: 96px;
+                                            horizontal-stretch: 0;
+                                            monospace: true;
+                                            placeholder-text: "pulse";
+                                            text <=> AppState.event-stinger-pulse-offset;
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: Theme.space-sm;
+                                        cross-axis-alignment: center;
+                                        FieldLabel { text: "Ref Track (opt)"; }
+                                        ReferencePicker {
+                                            horizontal-stretch: 1;
+                                            options: AppState.event-stinger-ref-track-options;
+                                            current-index <=> AppState.event-stinger-ref-track-index;
+                                            is-missing: AppState.event-stinger-ref-track-missing;
+                                            selected(value) => { AppActions.pick-event-stinger-ref-track(value); }
+                                        }
+                                    }
+                                    if AppState.event-stinger-quantize-index != 1 : Text {
+                                        text: "Quirk (Console 7dfbcb35): quantized play_stinger (including unset -> NextBeat) passes absolute targetTime into AudioRouter.play({ when }), double-adding currentTime. Use Immediate to avoid this.";
+                                        color: Theme.warning;
                                         font-size: Theme.font-xs;
                                         wrap: word-wrap;
                                     }
@@ -3528,6 +3785,9 @@ export component MainWindow inherits Window {
                                     }
                                 }
                             }
+
+                            // TAB 8: MUSIC FSM
+                            if AppState.active-tab == 8 : MusicFsmEditor {}
 
                             // TAB 5: ASSETS & CLI PREVIEW
                             if AppState.active-tab == 5 : SectionCard {

@@ -36,9 +36,174 @@ fn string_model(items: Vec<String>) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(shared))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UiStructuralFocusState {
+    active_tab: i32,
+    mixer_subview_mode: i32,
+    music_fsm_enabled: bool,
+    music_fsm_edge_scope: i32,
+    sound_kind_index: i32,
+    event_action_index: i32,
+    bus_filter_type_index: i32,
+    snap_filter_type_index: i32,
+    sound_spatial_mode_index: i32,
+    sequencer_configured: bool,
+    unsaved_prompt_open: bool,
+
+    active_bus_empty: bool,
+    active_sound_empty: bool,
+    active_bank_empty: bool,
+    active_snapshot_empty: bool,
+    active_event_empty: bool,
+    active_rtpc_empty: bool,
+    active_music_state_empty: bool,
+    smart_loop_region_unselected: bool,
+    container_source_selected: bool,
+    layered_layer_selected: bool,
+    switch_entry_unselected: bool,
+    scatterer_source_selected: bool,
+    smart_loop_magnet_selected: bool,
+    music_fsm_edge_selected: bool,
+    music_fsm_cond_selected: bool,
+
+    diagnostics_dock_expanded: bool,
+    explorer_buses_expanded: bool,
+    explorer_sounds_expanded: bool,
+    explorer_banks_expanded: bool,
+    explorer_snapshots_expanded: bool,
+    explorer_events_expanded: bool,
+    explorer_rtpc_expanded: bool,
+    explorer_music_fsm_expanded: bool,
+    explorer_assets_expanded: bool,
+
+    list_lengths: [usize; 22],
+}
+
+impl UiStructuralFocusState {
+    fn from_app_state(state: &AppState<'_>) -> Self {
+        use slint::Model;
+        Self {
+            active_tab: state.get_active_tab(),
+            mixer_subview_mode: state.get_mixer_subview_mode(),
+            music_fsm_enabled: state.get_music_fsm_enabled(),
+            music_fsm_edge_scope: state.get_music_fsm_edge_scope(),
+            sound_kind_index: state.get_sound_form_kind_index(),
+            event_action_index: state.get_event_form_action_index(),
+            bus_filter_type_index: state.get_bus_form_filter_type_index(),
+            snap_filter_type_index: state.get_snap_form_filter_type_index(),
+            sound_spatial_mode_index: state.get_sound_form_spatial_mode_index(),
+            sequencer_configured: state.get_sequencer_is_configured(),
+            unsaved_prompt_open: !state.get_unsaved_prompt_message().is_empty(),
+
+            active_bus_empty: state.get_active_bus_id().is_empty(),
+            active_sound_empty: state.get_active_sound_id().is_empty(),
+            active_bank_empty: state.get_active_bank_id().is_empty(),
+            active_snapshot_empty: state.get_active_snapshot_id().is_empty(),
+            active_event_empty: state.get_active_event_id().is_empty(),
+            active_rtpc_empty: state.get_active_rtpc_id().is_empty(),
+            active_music_state_empty: state.get_active_music_state_id().is_empty(),
+            smart_loop_region_unselected: state.get_smart_loop_selected_region_id().is_empty(),
+            container_source_selected: state.get_container_selected_source_index() >= 0,
+            layered_layer_selected: state.get_layered_selected_layer_index() >= 0,
+            switch_entry_unselected: state.get_switch_selected_entry_key().is_empty(),
+            scatterer_source_selected: state.get_scatterer_selected_source_index() >= 0,
+            smart_loop_magnet_selected: state.get_smart_loop_selected_magnet_index() >= 0,
+            music_fsm_edge_selected: state.get_music_fsm_selected_edge_index() >= 0,
+            music_fsm_cond_selected: state.get_music_fsm_selected_condition_index() >= 0,
+
+            diagnostics_dock_expanded: state.get_diagnostics_dock_expanded(),
+            explorer_buses_expanded: state.get_explorer_buses_expanded(),
+            explorer_sounds_expanded: state.get_explorer_sounds_expanded(),
+            explorer_banks_expanded: state.get_explorer_banks_expanded(),
+            explorer_snapshots_expanded: state.get_explorer_snapshots_expanded(),
+            explorer_events_expanded: state.get_explorer_events_expanded(),
+            explorer_rtpc_expanded: state.get_explorer_rtpc_expanded(),
+            explorer_music_fsm_expanded: state.get_explorer_music_fsm_expanded(),
+            explorer_assets_expanded: state.get_explorer_assets_expanded(),
+
+            list_lengths: [
+                state.get_buses().row_count(),
+                state.get_sounds().row_count(),
+                state.get_banks().row_count(),
+                state.get_snapshots().row_count(),
+                state.get_events().row_count(),
+                state.get_rtpc_rows().row_count(),
+                state.get_assets().row_count(),
+                state.get_active_snapshot_bus_overrides().row_count(),
+                state.get_active_snapshot_bus_sends().row_count(),
+                state.get_active_event_actions().row_count(),
+                state.get_container_sources().row_count(),
+                state.get_layered_layers().row_count(),
+                state.get_switch_entries().row_count(),
+                state.get_scatterer_sources().row_count(),
+                state.get_smart_loop_regions().row_count(),
+                state.get_smart_loop_magnets().row_count(),
+                state.get_music_fsm_state_cards().row_count(),
+                state.get_music_fsm_edges().row_count(),
+                state.get_music_fsm_edge_conditions().row_count(),
+                state.get_bus_rtpc_bindings().row_count(),
+                state.get_snap_rtpc_bindings().row_count(),
+                state.get_sound_rtpc_bindings().row_count(),
+            ],
+        }
+    }
+}
+
+fn should_restore_shortcut_focus(
+    prev: &UiStructuralFocusState,
+    next: &UiStructuralFocusState,
+) -> bool {
+    let branch_toggled = prev.active_tab != next.active_tab
+        || prev.mixer_subview_mode != next.mixer_subview_mode
+        || prev.music_fsm_enabled != next.music_fsm_enabled
+        || prev.music_fsm_edge_scope != next.music_fsm_edge_scope
+        || prev.sound_kind_index != next.sound_kind_index
+        || prev.event_action_index != next.event_action_index
+        || prev.bus_filter_type_index != next.bus_filter_type_index
+        || prev.snap_filter_type_index != next.snap_filter_type_index
+        || prev.sound_spatial_mode_index != next.sound_spatial_mode_index
+        || prev.sequencer_configured != next.sequencer_configured
+        || prev.unsaved_prompt_open != next.unsaved_prompt_open;
+
+    let became_empty_or_unselected = (!prev.active_bus_empty && next.active_bus_empty)
+        || (!prev.active_sound_empty && next.active_sound_empty)
+        || (!prev.active_bank_empty && next.active_bank_empty)
+        || (!prev.active_snapshot_empty && next.active_snapshot_empty)
+        || (!prev.active_event_empty && next.active_event_empty)
+        || (!prev.active_rtpc_empty && next.active_rtpc_empty)
+        || (!prev.active_music_state_empty && next.active_music_state_empty)
+        || (!prev.smart_loop_region_unselected && next.smart_loop_region_unselected)
+        || (prev.container_source_selected && !next.container_source_selected)
+        || (prev.layered_layer_selected && !next.layered_layer_selected)
+        || (!prev.switch_entry_unselected && next.switch_entry_unselected)
+        || (prev.scatterer_source_selected && !next.scatterer_source_selected)
+        || (prev.smart_loop_magnet_selected && !next.smart_loop_magnet_selected)
+        || (prev.music_fsm_edge_selected && !next.music_fsm_edge_selected)
+        || (prev.music_fsm_cond_selected && !next.music_fsm_cond_selected);
+
+    let panel_collapsed = (prev.diagnostics_dock_expanded && !next.diagnostics_dock_expanded)
+        || (prev.explorer_buses_expanded && !next.explorer_buses_expanded)
+        || (prev.explorer_sounds_expanded && !next.explorer_sounds_expanded)
+        || (prev.explorer_banks_expanded && !next.explorer_banks_expanded)
+        || (prev.explorer_snapshots_expanded && !next.explorer_snapshots_expanded)
+        || (prev.explorer_events_expanded && !next.explorer_events_expanded)
+        || (prev.explorer_rtpc_expanded && !next.explorer_rtpc_expanded)
+        || (prev.explorer_music_fsm_expanded && !next.explorer_music_fsm_expanded)
+        || (prev.explorer_assets_expanded && !next.explorer_assets_expanded);
+
+    let row_removed = prev
+        .list_lengths
+        .iter()
+        .zip(&next.list_lengths)
+        .any(|(before, after)| after < before);
+
+    branch_toggled || became_empty_or_unselected || panel_collapsed || row_removed
+}
+
 fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     let status = ctrl.application_status();
     let state = ui.global::<AppState>();
+    let prev_focus_state = UiStructuralFocusState::from_app_state(&state);
 
     state.set_app_name(status.name.into());
     state.set_app_version(status.version.into());
@@ -76,6 +241,7 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_explorer_snapshots_expanded(ctrl.explorer_snapshots_expanded);
     state.set_explorer_events_expanded(ctrl.explorer_events_expanded);
     state.set_explorer_rtpc_expanded(ctrl.explorer_rtpc_expanded);
+    state.set_explorer_music_fsm_expanded(ctrl.explorer_music_fsm_expanded);
     state.set_explorer_assets_expanded(ctrl.explorer_assets_expanded);
     state.set_diagnostics_dock_expanded(ctrl.diagnostics_dock_expanded);
 
@@ -423,6 +589,7 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             has_tail: seg.has_tail,
             lane_index: seg.lane_index,
             color_index: seg.color_index,
+            is_transition: seg.is_transition,
             selected: seg.selected,
         })
         .collect();
@@ -439,6 +606,7 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             pre_entry: region.pre_entry.to_string().into(),
             tail: region.tail.to_string().into(),
             summary: controller::format_smart_loop_region_summary(region).into(),
+            is_transition: ctrl.sound_form.smart_loop_transition_regions.contains(id),
             selected: selected_sl_region == Some(id.as_str()),
         })
         .collect();
@@ -466,6 +634,9 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     );
     state.set_smart_loop_region_tail_draft(
         ctrl.sound_form.smart_loop_region_tail_draft.clone().into(),
+    );
+    state.set_smart_loop_region_is_transition_draft(
+        ctrl.sound_form.smart_loop_region_is_transition_draft,
     );
     state.set_smart_loop_region_rename_input(
         ctrl.sound_form
@@ -577,6 +748,138 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_event_form_condition_operator_index(ctrl.event_form.condition_operator_index);
     state.set_event_form_condition_value(ctrl.event_form.condition_value.clone().into());
     state.set_event_form_condition_hysteresis(ctrl.event_form.condition_hysteresis.clone().into());
+    state.set_event_mt_quantize_index(ctrl.event_form.mt_quantize_index);
+    state.set_event_mt_grid_division_index(ctrl.event_form.mt_grid_division_index);
+    state.set_event_mt_pulse_offset(ctrl.event_form.mt_pulse_offset.clone().into());
+    state.set_event_mt_quantize_interval(ctrl.event_form.mt_quantize_interval.clone().into());
+    state.set_event_mt_crossfade_duration(ctrl.event_form.mt_crossfade_duration.clone().into());
+    state.set_event_mt_tail_duration(ctrl.event_form.mt_tail_duration.clone().into());
+    state.set_event_mt_interruptable_index(ctrl.event_form.mt_interruptable_index);
+    state
+        .set_event_mt_interruptable_quirk(ctrl.event_music_transition_interruptable_quirk_active());
+    state.set_event_mt_offset_mode_index(ctrl.event_form.mt_offset_mode_index);
+    state.set_event_mt_blend_mode_index(ctrl.event_form.mt_blend_mode_index);
+    state.set_event_stinger_quantize_index(ctrl.event_form.stinger_quantize_index);
+    state.set_event_stinger_grid_division_index(ctrl.event_form.stinger_grid_division_index);
+    state.set_event_stinger_pulse_offset(ctrl.event_form.stinger_pulse_offset.clone().into());
+
+    // Sync Interactive Music FSM state (options before index)
+    let fsm_enabled = ctrl.music_fsm_enabled();
+    state.set_music_fsm_enabled(fsm_enabled);
+    let fsm_state_count = ctrl
+        .snapshot
+        .music_fsm
+        .as_ref()
+        .map_or(0, |fsm| fsm.states.len() as i32);
+    let fsm_global_edge_count = ctrl
+        .snapshot
+        .music_fsm
+        .as_ref()
+        .map_or(0, |fsm| fsm.global_edges.len() as i32);
+    state.set_music_fsm_state_count(fsm_state_count);
+    state.set_music_fsm_global_edge_count(fsm_global_edge_count);
+    let fsm_init_picker = ctrl.music_fsm_initial_state_picker();
+    state.set_music_fsm_initial_state_options(string_model(fsm_init_picker.options));
+    state.set_music_fsm_initial_state_index(fsm_init_picker.selected_index);
+    state.set_music_fsm_initial_state_missing(fsm_init_picker.is_missing);
+    let fsm_cards: Vec<MusicFsmStateCard> = ctrl
+        .music_fsm_state_cards()
+        .into_iter()
+        .map(|card| MusicFsmStateCard {
+            id: card.id.into(),
+            is_initial: card.is_initial,
+            sound_id: card.sound_id.into(),
+            sequencer_region: card.sequencer_region.into(),
+            active_snapshot: card.active_snapshot.into(),
+            edge_count: card.edge_count,
+            edges_summary: card.edges_summary.into(),
+            selected: card.selected,
+        })
+        .collect();
+    state.set_music_fsm_state_cards(ModelRc::new(VecModel::from(fsm_cards)));
+    state.set_music_fsm_global_edge_chips(string_model(ctrl.music_fsm_global_edge_chips()));
+    state.set_active_music_state_id(ctrl.active_music_state_id().unwrap_or_default().into());
+    state.set_music_state_rename_input(ctrl.music_state_rename_input.clone().into());
+    state.set_music_fsm_state_id(ctrl.music_fsm_form.state_id.clone().into());
+    let fsm_sound_picker = ctrl.music_fsm_state_sound_picker();
+    state.set_music_fsm_state_sound_options(string_model(fsm_sound_picker.options));
+    state.set_music_fsm_state_sound_index(fsm_sound_picker.selected_index);
+    state.set_music_fsm_state_sound_missing(fsm_sound_picker.is_missing);
+    let fsm_region_picker = ctrl.music_fsm_state_region_picker();
+    state.set_music_fsm_state_region_options(string_model(fsm_region_picker.options));
+    state.set_music_fsm_state_region_index(fsm_region_picker.selected_index);
+    state.set_music_fsm_state_region_missing(fsm_region_picker.is_missing);
+    let fsm_snap_picker = ctrl.music_fsm_state_snapshot_picker();
+    state.set_music_fsm_state_snapshot_options(string_model(fsm_snap_picker.options));
+    state.set_music_fsm_state_snapshot_index(fsm_snap_picker.selected_index);
+    state.set_music_fsm_state_snapshot_missing(fsm_snap_picker.is_missing);
+    state.set_music_fsm_edge_scope(ctrl.music_fsm_form.edge_scope);
+    let fsm_edge_rows: Vec<MusicFsmEdgeRow> = ctrl
+        .music_fsm_active_edge_rows()
+        .into_iter()
+        .map(|row| MusicFsmEdgeRow {
+            index: row.index,
+            label: row.label.into(),
+            summary: row.summary.into(),
+            selected: row.selected,
+            can_move_up: row.can_move_up,
+            can_move_down: row.can_move_down,
+        })
+        .collect();
+    state.set_music_fsm_edges(ModelRc::new(VecModel::from(fsm_edge_rows)));
+    state.set_music_fsm_selected_edge_index(
+        ctrl.music_fsm_form
+            .selected_edge_index
+            .map_or(-1, |idx| idx as i32),
+    );
+    let fsm_edge_target_picker = ctrl.music_fsm_edge_target_state_picker();
+    state.set_music_fsm_edge_target_options(string_model(fsm_edge_target_picker.options));
+    state.set_music_fsm_edge_target_index(fsm_edge_target_picker.selected_index);
+    state.set_music_fsm_edge_target_missing(fsm_edge_target_picker.is_missing);
+    state.set_music_fsm_edge_sync_rule_index(ctrl.music_fsm_form.edge_sync_rule_index);
+    state.set_music_fsm_edge_sync_grid_division_index(
+        ctrl.music_fsm_form.edge_sync_grid_division_index,
+    );
+    state.set_music_fsm_edge_sync_pulse_offset(
+        ctrl.music_fsm_form.edge_sync_pulse_offset.clone().into(),
+    );
+    let fsm_edge_tr_picker = ctrl.music_fsm_edge_transition_region_picker();
+    state.set_music_fsm_edge_transition_options(string_model(fsm_edge_tr_picker.options));
+    state.set_music_fsm_edge_transition_index(fsm_edge_tr_picker.selected_index);
+    state.set_music_fsm_edge_transition_missing(fsm_edge_tr_picker.is_missing);
+    state.set_music_fsm_edge_no_transition_hint(ctrl.music_fsm_edge_no_transition_hint().into());
+    let fsm_edge_stinger_picker = ctrl.music_fsm_edge_stinger_picker();
+    state.set_music_fsm_edge_stinger_options(string_model(fsm_edge_stinger_picker.options));
+    state.set_music_fsm_edge_stinger_index(fsm_edge_stinger_picker.selected_index);
+    state.set_music_fsm_edge_stinger_missing(fsm_edge_stinger_picker.is_missing);
+    state.set_music_fsm_edge_crossfade(ctrl.music_fsm_form.edge_crossfade_duration.clone().into());
+    state.set_music_fsm_edge_interruptable(ctrl.music_fsm_form.edge_interruptable);
+    let fsm_cond_rows: Vec<MusicFsmConditionRow> = ctrl
+        .music_fsm_condition_rows()
+        .into_iter()
+        .map(|row| MusicFsmConditionRow {
+            index: row.index,
+            label: row.label.into(),
+            summary: row.summary.into(),
+            selected: row.selected,
+        })
+        .collect();
+    state.set_music_fsm_edge_conditions(ModelRc::new(VecModel::from(fsm_cond_rows)));
+    state.set_music_fsm_selected_condition_index(
+        ctrl.music_fsm_form
+            .selected_condition_index
+            .map_or(-1, |idx| idx as i32),
+    );
+    state.set_music_fsm_cond_param_draft(ctrl.music_fsm_form.cond_param_draft.clone().into());
+    let fsm_cond_param_picker = ctrl.music_fsm_cond_param_picker();
+    state.set_music_fsm_cond_param_options(string_model(fsm_cond_param_picker.options));
+    state.set_music_fsm_cond_param_index(fsm_cond_param_picker.selected_index);
+    state.set_music_fsm_cond_param_missing(fsm_cond_param_picker.is_missing);
+    state.set_music_fsm_cond_operator_index(ctrl.music_fsm_form.cond_operator_index);
+    state.set_music_fsm_cond_value_draft(ctrl.music_fsm_form.cond_value_draft.clone().into());
+    state.set_music_fsm_cond_hysteresis_draft(
+        ctrl.music_fsm_form.cond_hysteresis_draft.clone().into(),
+    );
 
     state.set_rtpc_form_id(ctrl.rtpc_form.id.clone().into());
     state.set_rtpc_rename_input(ctrl.rtpc_rename_input.clone().into());
@@ -663,6 +966,9 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_smart_loop_magnet_transition_options(string_model(sl_mag_trans_picker.options));
     state.set_smart_loop_magnet_transition_index(sl_mag_trans_picker.selected_index);
     state.set_smart_loop_magnet_transition_missing(sl_mag_trans_picker.is_missing);
+    state.set_smart_loop_magnet_no_transition_hint(
+        ctrl.smart_loop_magnet_no_transition_hint().into(),
+    );
 
     let sl_mag_cond_picker = ctrl.smart_loop_magnet_cond_param_picker();
     state.set_smart_loop_magnet_cond_param_options(string_model(sl_mag_cond_picker.options));
@@ -698,6 +1004,29 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_event_condition_param_options(string_model(event_condition_picker.options));
     state.set_event_condition_param_index(event_condition_picker.selected_index);
     state.set_event_condition_param_missing(event_condition_picker.is_missing);
+
+    let event_start_reg_picker = ctrl.event_start_region_picker();
+    state.set_event_start_region_options(string_model(event_start_reg_picker.options));
+    state.set_event_start_region_index(event_start_reg_picker.selected_index);
+    state.set_event_start_region_missing(event_start_reg_picker.is_missing);
+
+    let event_target_reg_picker = ctrl.event_target_region_picker();
+    state.set_event_target_region_options(string_model(event_target_reg_picker.options));
+    state.set_event_target_region_index(event_target_reg_picker.selected_index);
+    state.set_event_target_region_missing(event_target_reg_picker.is_missing);
+
+    let event_trans_reg_picker = ctrl.event_transition_region_picker();
+    state.set_event_transition_region_options(string_model(event_trans_reg_picker.options));
+    state.set_event_transition_region_index(event_trans_reg_picker.selected_index);
+    state.set_event_transition_region_missing(event_trans_reg_picker.is_missing);
+    state.set_event_music_transition_no_transition_hint(
+        ctrl.event_music_transition_no_transition_hint().into(),
+    );
+
+    let event_stinger_ref_picker = ctrl.event_stinger_ref_track_picker();
+    state.set_event_stinger_ref_track_options(string_model(event_stinger_ref_picker.options));
+    state.set_event_stinger_ref_track_index(event_stinger_ref_picker.selected_index);
+    state.set_event_stinger_ref_track_missing(event_stinger_ref_picker.is_missing);
 
     let batch_bus_picker = ctrl.batch_import_bus_id_picker();
     state.set_batch_import_bus_id_options(string_model(batch_bus_picker.options));
@@ -743,6 +1072,11 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         .map(|s| s.clone().into())
         .collect();
     state.set_export_preview_lines(ModelRc::new(VecModel::from(preview_lines)));
+
+    let next_focus_state = UiStructuralFocusState::from_app_state(&state);
+    if should_restore_shortcut_focus(&prev_focus_state, &next_focus_state) {
+        ui.invoke_focus_shortcuts();
+    }
 }
 
 fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
@@ -834,6 +1168,8 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.sound_form.smart_loop_region_pre_entry_draft =
         state.get_smart_loop_region_pre_entry_draft().into();
     ctrl.sound_form.smart_loop_region_tail_draft = state.get_smart_loop_region_tail_draft().into();
+    ctrl.sound_form.smart_loop_region_is_transition_draft =
+        state.get_smart_loop_region_is_transition_draft();
     ctrl.sound_form.smart_loop_region_rename_input =
         state.get_smart_loop_region_rename_input().into();
     ctrl.sound_form.smart_loop_magnet_quantize_index = state.get_smart_loop_magnet_quantize_index();
@@ -895,6 +1231,34 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.event_form.condition_operator_index = state.get_event_form_condition_operator_index();
     ctrl.event_form.condition_value = state.get_event_form_condition_value().into();
     ctrl.event_form.condition_hysteresis = state.get_event_form_condition_hysteresis().into();
+    ctrl.event_form.mt_quantize_index = state.get_event_mt_quantize_index();
+    ctrl.event_form.mt_grid_division_index = state.get_event_mt_grid_division_index();
+    ctrl.event_form.mt_pulse_offset = state.get_event_mt_pulse_offset().into();
+    ctrl.event_form.mt_quantize_interval = state.get_event_mt_quantize_interval().into();
+    ctrl.event_form.mt_crossfade_duration = state.get_event_mt_crossfade_duration().into();
+    ctrl.event_form.mt_tail_duration = state.get_event_mt_tail_duration().into();
+    ctrl.event_form.mt_interruptable_index = state.get_event_mt_interruptable_index();
+    ctrl.event_form.mt_offset_mode_index = state.get_event_mt_offset_mode_index();
+    ctrl.event_form.mt_blend_mode_index = state.get_event_mt_blend_mode_index();
+    ctrl.event_form.stinger_quantize_index = state.get_event_stinger_quantize_index();
+    ctrl.event_form.stinger_grid_division_index = state.get_event_stinger_grid_division_index();
+    ctrl.event_form.stinger_pulse_offset = state.get_event_stinger_pulse_offset().into();
+
+    ctrl.music_fsm_form.state_id = state.get_music_fsm_state_id().into();
+    ctrl.music_state_rename_input = state.get_music_state_rename_input().into();
+    ctrl.music_fsm_form.edge_sync_rule_index = state.get_music_fsm_edge_sync_rule_index();
+    ctrl.music_fsm_form.edge_sync_grid_division_index =
+        state.get_music_fsm_edge_sync_grid_division_index();
+    ctrl.music_fsm_form.edge_sync_pulse_offset =
+        state.get_music_fsm_edge_sync_pulse_offset().into();
+    ctrl.music_fsm_form.edge_crossfade_duration = state.get_music_fsm_edge_crossfade().into();
+    ctrl.music_fsm_form.edge_interruptable = state.get_music_fsm_edge_interruptable();
+    if ctrl.snapshot.rtpc_params.is_empty() {
+        ctrl.music_fsm_form.cond_param_draft = state.get_music_fsm_cond_param_draft().into();
+    }
+    ctrl.music_fsm_form.cond_operator_index = state.get_music_fsm_cond_operator_index();
+    ctrl.music_fsm_form.cond_value_draft = state.get_music_fsm_cond_value_draft().into();
+    ctrl.music_fsm_form.cond_hysteresis_draft = state.get_music_fsm_cond_hysteresis_draft().into();
 
     ctrl.rtpc_form.id = state.get_rtpc_form_id().into();
     ctrl.rtpc_rename_input = state.get_rtpc_rename_input().into();
@@ -1204,6 +1568,33 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         .collect();
     state.set_explorer_rtpc_params(ModelRc::new(VecModel::from(explorer_rtpc_params)));
 
+    let initial_state = ctrl
+        .snapshot
+        .music_fsm
+        .as_ref()
+        .map_or_default(|fsm| fsm.initial_state.as_str());
+    let explorer_music_states: Vec<ExplorerEntityRow> = ctrl
+        .explorer_music_states()
+        .into_iter()
+        .map(|(state_id, node)| ExplorerEntityRow {
+            id: state_id.clone().into(),
+            subtitle: node.sequencer_region.clone().into(),
+            kind_badge: if initial_state == state_id.as_str() {
+                "INIT".into()
+            } else {
+                "".into()
+            },
+            selected: ctrl.active_tab == controller::TAB_MUSIC_FSM
+                && selected_explorer_id.as_deref() == Some(state_id.as_str()),
+            has_filter: false,
+            has_sidechain: false,
+            has_spatial: false,
+            has_override: node.active_snapshot.is_some(),
+            has_rtpc: false,
+        })
+        .collect();
+    state.set_explorer_music_states(ModelRc::new(VecModel::from(explorer_music_states)));
+
     let explorer_assets: Vec<ExplorerEntityRow> = ctrl
         .explorer_assets()
         .into_iter()
@@ -1480,6 +1871,7 @@ macro_rules! bind_filter_actions {
                 let mut ctrl = ctrl_ref.borrow_mut();
                 ctrl.$clear_fn();
                 sync_filtered_lists_to_ui(&ui, &ctrl);
+                ui.invoke_focus_shortcuts();
             }
         });
     }};
@@ -2059,6 +2451,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         SharedString,
         |c: &mut DesktopController, id: SharedString| {
             c.explorer_select_rtpc_param(id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_explorer_select_music_state,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.explorer_select_music_state(id.as_str());
         }
     );
     bind_arg_action!(
@@ -3022,6 +3424,282 @@ fn main() -> Result<(), Box<dyn Error>> {
             c.pick_event_condition_param(selection.as_str());
         }
     );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_event_start_region,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_event_start_region(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_event_target_region,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_event_target_region(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_event_transition_region,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_event_transition_region(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_event_stinger_ref_track,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_event_stinger_ref_track(selection.as_str());
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_enable_music_fsm,
+        |c: &mut DesktopController| c.enable_music_fsm()
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_clear_music_fsm,
+        |c: &mut DesktopController| c.clear_music_fsm()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_music_fsm_initial_state,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_music_fsm_initial_state(selection.as_str());
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_start_new_music_state,
+        |c: &mut DesktopController| c.start_new_music_state()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_music_state,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.select_music_state(id.as_str());
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_save_music_state,
+        |c: &mut DesktopController| c.save_music_state()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_remove_music_state,
+        SharedString,
+        |c: &mut DesktopController, id: SharedString| {
+            c.remove_music_state(id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_rename_music_state,
+        SharedString,
+        |c: &mut DesktopController, new_id: SharedString| {
+            c.rename_selected_music_state(new_id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_music_fsm_state_sound,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_music_fsm_state_sound(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_music_fsm_state_region,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_music_fsm_state_region(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_music_fsm_state_snapshot,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_music_fsm_state_snapshot(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_music_fsm_edge_scope,
+        i32,
+        |c: &mut DesktopController, scope: i32| {
+            c.select_music_fsm_edge_scope(scope);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_music_fsm_edge,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.select_music_fsm_edge(idx);
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_cancel_music_fsm_edge_edit,
+        |c: &mut DesktopController| c.cancel_music_fsm_edge_edit()
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_commit_music_fsm_edge,
+        |c: &mut DesktopController| c.commit_music_fsm_edge()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_remove_music_fsm_edge,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.remove_music_fsm_edge(idx);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_move_music_fsm_edge_up,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.move_music_fsm_edge_up(idx);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_move_music_fsm_edge_down,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.move_music_fsm_edge_down(idx);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_music_fsm_edge_target,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_music_fsm_edge_target_state(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_music_fsm_edge_transition,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_music_fsm_edge_transition_region(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_music_fsm_edge_stinger,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_music_fsm_edge_stinger(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_music_fsm_cond_param,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_music_fsm_cond_param(selection.as_str());
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_commit_music_fsm_condition,
+        |c: &mut DesktopController| c.commit_music_fsm_condition()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_music_fsm_condition,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.select_music_fsm_condition(idx);
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_cancel_music_fsm_condition_edit,
+        |c: &mut DesktopController| c.cancel_music_fsm_condition_edit()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_remove_music_fsm_condition,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.remove_music_fsm_condition(idx);
+        }
+    );
     bind_action!(
         actions,
         ui,
@@ -3394,6 +4072,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 pull_rtpc_context_scalars(&ui, &mut c, ctx);
                 c.set_rtpc_curve_mode(ctx, mode_idx);
                 sync_rtpc_context_to_ui(&ui, &c, ctx);
+                ui.invoke_focus_shortcuts();
             }
         });
     }
@@ -3482,6 +4161,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let state = ui.global::<AppState>();
                     state.set_status_banner(c.status_banner.clone().into());
                     state.set_status_is_error(true);
+                } else {
+                    ui.invoke_focus_shortcuts();
                 }
             }
         });
@@ -3591,4 +4272,107 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     ui.run()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{UiStructuralFocusState, should_restore_shortcut_focus};
+
+    fn base_state() -> UiStructuralFocusState {
+        UiStructuralFocusState {
+            active_tab: 8,
+            mixer_subview_mode: 0,
+            music_fsm_enabled: true,
+            music_fsm_edge_scope: 0,
+            sound_kind_index: 0,
+            event_action_index: 0,
+            bus_filter_type_index: 0,
+            snap_filter_type_index: 0,
+            sound_spatial_mode_index: 0,
+            sequencer_configured: true,
+            unsaved_prompt_open: false,
+
+            active_bus_empty: false,
+            active_sound_empty: false,
+            active_bank_empty: false,
+            active_snapshot_empty: false,
+            active_event_empty: false,
+            active_rtpc_empty: false,
+            active_music_state_empty: false,
+            smart_loop_region_unselected: false,
+            container_source_selected: true,
+            layered_layer_selected: true,
+            switch_entry_unselected: false,
+            scatterer_source_selected: true,
+            smart_loop_magnet_selected: true,
+            music_fsm_edge_selected: true,
+            music_fsm_cond_selected: true,
+
+            diagnostics_dock_expanded: true,
+            explorer_buses_expanded: true,
+            explorer_sounds_expanded: true,
+            explorer_banks_expanded: true,
+            explorer_snapshots_expanded: true,
+            explorer_events_expanded: true,
+            explorer_rtpc_expanded: true,
+            explorer_music_fsm_expanded: true,
+            explorer_assets_expanded: true,
+
+            list_lengths: [2; 22],
+        }
+    }
+
+    #[test]
+    fn restores_shortcut_focus_on_clear_and_enable_music_fsm() {
+        let active = base_state();
+        let mut cleared = active.clone();
+        cleared.music_fsm_enabled = false;
+        assert!(should_restore_shortcut_focus(&active, &cleared));
+        assert!(should_restore_shortcut_focus(&cleared, &active));
+    }
+
+    #[test]
+    fn restores_shortcut_focus_on_tab_sequencer_modal_and_unmount_transitions() {
+        let prev = base_state();
+
+        let mut tab_switched = prev.clone();
+        tab_switched.active_tab = 4;
+        assert!(should_restore_shortcut_focus(&prev, &tab_switched));
+
+        let mut seq_cleared = prev.clone();
+        seq_cleared.sequencer_configured = false;
+        assert!(should_restore_shortcut_focus(&prev, &seq_cleared));
+
+        let mut row_removed = prev.clone();
+        row_removed.list_lengths[16] = 1;
+        assert!(should_restore_shortcut_focus(&prev, &row_removed));
+
+        let mut edge_cancelled = prev.clone();
+        edge_cancelled.music_fsm_edge_selected = false;
+        assert!(should_restore_shortcut_focus(&prev, &edge_cancelled));
+
+        let mut dock_collapsed = prev.clone();
+        dock_collapsed.diagnostics_dock_expanded = false;
+        assert!(should_restore_shortcut_focus(&prev, &dock_collapsed));
+
+        let mut modal_open = prev.clone();
+        modal_open.unsaved_prompt_open = true;
+        assert!(should_restore_shortcut_focus(&prev, &modal_open));
+        assert!(should_restore_shortcut_focus(&modal_open, &prev));
+    }
+
+    #[test]
+    fn does_not_steal_focus_when_structural_state_is_unchanged() {
+        let prev = base_state();
+        let next = prev.clone();
+        assert!(!should_restore_shortcut_focus(&prev, &next));
+
+        let mut row_added = prev.clone();
+        row_added.list_lengths[16] = 3;
+        assert!(!should_restore_shortcut_focus(&prev, &row_added));
+
+        let mut selected_item = prev.clone();
+        selected_item.music_fsm_edge_selected = false;
+        assert!(!should_restore_shortcut_focus(&selected_item, &prev));
+    }
 }

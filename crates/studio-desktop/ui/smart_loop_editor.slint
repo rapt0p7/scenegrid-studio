@@ -283,19 +283,23 @@ export component SmartLoopEditor inherits VerticalLayout {
                         ? Theme.accent-subtle
                         : (seg-touch.has-hover
                             ? Theme.bg-hover
-                            : (seg.color-index == 0
+                            : (seg.is-transition
                                 ? Theme.info-subtle
-                                : (seg.color-index == 1
+                                : (seg.color-index == 0
                                     ? Theme.spatial-subtle
-                                    : (seg.color-index == 2 ? Theme.send-badge-subtle : Theme.success-subtle))));
+                                    : (seg.color-index == 1
+                                        ? Theme.send-badge-subtle
+                                        : (seg.color-index == 2 ? Theme.success-subtle : Theme.warning-subtle)))));
                     border-color: seg.selected
                         ? Theme.accent
-                        : (seg.color-index == 0
-                            ? Theme.info-border
-                            : (seg.color-index == 1
+                        : (seg.is-transition
+                            ? Theme.info
+                            : (seg.color-index == 0
                                 ? Theme.spatial-border
-                                : (seg.color-index == 2 ? Theme.send-badge-border : Theme.success-border)));
-                    border-width: seg.selected ? 2px : 1px;
+                                : (seg.color-index == 1
+                                    ? Theme.send-badge-border
+                                    : (seg.color-index == 2 ? Theme.success-border : Theme.warning-border))));
+                    border-width: seg.selected || seg.is-transition ? 2px : 1px;
                     border-radius: Theme.radius-sm;
                     clip: true;
 
@@ -392,9 +396,16 @@ export component SmartLoopEditor inherits VerticalLayout {
 
                     BadgePill {
                         label: reg.id;
-                        fg: reg.selected ? Theme.accent : Theme.info;
-                        bg: reg.selected ? Theme.accent-subtle : Theme.info-subtle;
-                        border: reg.selected ? Theme.accent-border : Theme.info-border;
+                        fg: reg.selected ? Theme.accent : (reg.is-transition ? Theme.info : Theme.spatial);
+                        bg: reg.selected ? Theme.accent-subtle : (reg.is-transition ? Theme.info-subtle : Theme.spatial-subtle);
+                        border: reg.selected ? Theme.accent-border : (reg.is-transition ? Theme.info-border : Theme.spatial-border);
+                    }
+
+                    if reg.is-transition : BadgePill {
+                        label: "TRN";
+                        fg: Theme.info;
+                        bg: Theme.info-subtle;
+                        border: Theme.info-border;
                     }
 
                     Text {
@@ -490,6 +501,23 @@ export component SmartLoopEditor inherits VerticalLayout {
                     variant: AppState.smart-loop-selected-region-id != "" ? "primary" : "default";
                     compact: true;
                     clicked => { AppActions.commit-smart-loop-region(); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                FieldLabel { text: "Region Role"; }
+                StudioCheckBox {
+                    text: "Transition Region (Studio-only)";
+                    checked <=> AppState.smart-loop-region-is-transition-draft;
+                }
+                Text {
+                    text: "Studio-only metadata for role-filtered pickers & MCP; never emitted to Console export.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-xs;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
                 }
             }
 
@@ -633,6 +661,13 @@ export component SmartLoopEditor inherits VerticalLayout {
                     model: ["(unset)", "None", "Relative", "Inverted"];
                     current-index <=> AppState.smart-loop-magnet-offset-mode-index;
                 }
+            }
+
+            if AppState.smart-loop-magnet-no-transition-hint != "" : Text {
+                text: AppState.smart-loop-magnet-no-transition-hint;
+                color: Theme.text-muted;
+                font-size: Theme.font-xs;
+                wrap: word-wrap;
             }
 
             HorizontalLayout {

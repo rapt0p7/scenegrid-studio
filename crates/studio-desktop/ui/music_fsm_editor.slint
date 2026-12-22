@@ -1,0 +1,790 @@
+import { IconSet, LucideIcon } from "icons.slint";
+import { Theme } from "theme.slint";
+import { AppState, AppActions } from "types.slint";
+import {
+    BadgePill,
+    FieldLabel,
+    IconButton,
+    ReferencePicker,
+    RenameStrip,
+    SectionCard,
+    StudioButton,
+    StudioCheckBox,
+    StudioComboBox,
+    StudioLineEdit,
+    SubPanel,
+    WorkspaceHeader,
+} from "components.slint";
+
+export component MusicFsmEditor inherits SectionCard {
+    WorkspaceHeader {
+        title: "Music FSM";
+        subtitle: "Interactive music states, quantized transitions, global edges, and RTPC rules.";
+        mode-badge: !AppState.music-fsm-enabled
+            ? "DISABLED"
+            : (AppState.active-music-state-id == "" ? "NEW STATE" : "");
+        action-label: AppState.music-fsm-enabled ? "New State" : "";
+        action-icon: IconSet.Plus;
+        action-clicked => { AppActions.start-new-music-state(); }
+
+        if AppState.music-fsm-enabled : StudioButton {
+            label: "Clear Music FSM";
+            icon: IconSet.Trash2;
+            variant: "danger";
+            compact: true;
+            clicked => { AppActions.clear-music-fsm(); }
+        }
+    }
+
+    // EMPTY / DISABLED STATE
+    if !AppState.music-fsm-enabled : SubPanel {
+        VerticalLayout {
+            padding: Theme.space-lg;
+            spacing: Theme.space-md;
+            alignment: center;
+            cross-axis-alignment: center;
+
+            LucideIcon {
+                icon: IconSet.Workflow;
+                size: 28px;
+                stroke: Theme.text-muted;
+            }
+
+            Text {
+                text: "Interactive Music FSM is not enabled for this project.";
+                color: Theme.text-primary;
+                font-size: Theme.font-md;
+                font-weight: 700;
+                horizontal-alignment: center;
+            }
+
+            Text {
+                text: "music-fsm.json / MusicFSM.ts (and combined musicFSM) are omitted on export when disabled.";
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+
+            StudioButton {
+                label: "Enable Music FSM";
+                icon: IconSet.Plus;
+                variant: "primary";
+                clicked => { AppActions.enable-music-fsm(); }
+            }
+        }
+    }
+
+    // ACTIVE FSM WORKSPACE
+    if AppState.music-fsm-enabled : VerticalLayout {
+        spacing: Theme.space-sm;
+        alignment: start;
+
+        // FSM HEADER CONTROLS
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Initial State"; }
+            ReferencePicker {
+                horizontal-stretch: 1;
+                min-width: 140px;
+                options: AppState.music-fsm-initial-state-options;
+                current-index <=> AppState.music-fsm-initial-state-index;
+                is-missing: AppState.music-fsm-initial-state-missing;
+                selected(value) => { AppActions.pick-music-fsm-initial-state(value); }
+            }
+            BadgePill {
+                label: "\{AppState.music-fsm-state-count} states";
+                fg: Theme.info;
+                bg: Theme.info-subtle;
+                border: Theme.info-border;
+            }
+            BadgePill {
+                label: "\{AppState.music-fsm-global-edge-count} global";
+                fg: Theme.send-badge;
+                bg: Theme.send-badge-subtle;
+                border: Theme.send-badge-border;
+            }
+        }
+
+        // VISUAL STATE-TRANSITION OVERVIEW PANEL
+        SubPanel {
+            VerticalLayout {
+                padding: Theme.space-sm;
+                spacing: Theme.space-sm;
+                alignment: start;
+
+                HorizontalLayout {
+                    spacing: Theme.space-xs;
+                    cross-axis-alignment: center;
+
+                    LucideIcon {
+                        icon: IconSet.Workflow;
+                        size: Theme.icon-sm;
+                        stroke: Theme.accent;
+                    }
+                    Text {
+                        text: "State Graph Overview";
+                        color: Theme.text-primary;
+                        font-size: Theme.font-md;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Text {
+                        text: "Click a state card to inspect & edit its edges";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-xs;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if AppState.music-fsm-state-cards.length == 0 : Text {
+                    text: "No states declared yet. Create a state node below to populate the FSM graph.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-sm;
+                    wrap: word-wrap;
+                }
+
+                for card in AppState.music-fsm-state-cards : Rectangle {
+                    background: card.selected
+                        ? Theme.bg-selected
+                        : (card-touch.has-hover ? Theme.bg-hover : Theme.bg-surface);
+                    border-color: card.selected
+                        ? Theme.accent
+                        : (card.is-initial ? Theme.accent-border : Theme.border-default);
+                    border-width: card.selected ? 2px : 1px;
+                    border-radius: Theme.radius-md;
+
+                    card-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppActions.select-music-state(card.id); }
+                    }
+
+                    VerticalLayout {
+                        padding: Theme.space-sm;
+                        spacing: Theme.space-xs;
+
+                        HorizontalLayout {
+                            spacing: Theme.space-xs;
+                            cross-axis-alignment: center;
+
+                            Text {
+                                text: card.id;
+                                color: Theme.text-primary;
+                                font-family: Theme.font-mono;
+                                font-size: Theme.font-md;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            if card.is-initial : BadgePill {
+                                label: "INIT";
+                                fg: Theme.accent;
+                                bg: Theme.accent-subtle;
+                                border: Theme.accent-border;
+                            }
+
+                            BadgePill {
+                                label: card.sound-id == "" ? "(no loop)" : card.sound-id;
+                                fg: Theme.warning;
+                                bg: Theme.warning-subtle;
+                                border: Theme.warning-border;
+                            }
+
+                            BadgePill {
+                                label: card.sequencer-region == "" ? "(no region)" : card.sequencer-region;
+                                fg: Theme.spatial;
+                                bg: Theme.spatial-subtle;
+                                border: Theme.spatial-border;
+                            }
+
+                            if card.active-snapshot != "" : BadgePill {
+                                label: "snap: \{card.active-snapshot}";
+                                fg: Theme.override;
+                                bg: Theme.override-subtle;
+                                border: Theme.override-border;
+                            }
+
+                            Rectangle { horizontal-stretch: 1; }
+
+                            IconButton {
+                                box-size: 22px;
+                                icon-size: Theme.icon-xs;
+                                icon: IconSet.Trash2;
+                                variant: "danger";
+                                accessible-text: "Remove state \{card.id}";
+                                clicked => { AppActions.remove-music-state(card.id); }
+                            }
+                        }
+
+                        Text {
+                            text: card.edges-summary;
+                            color: card.edge-count > 0 ? Theme.text-secondary : Theme.text-muted;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.font-xs;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // COMPACT GLOBAL EDGES STRIP
+                Rectangle {
+                    background: Theme.bg-board;
+                    border-color: Theme.send-badge-border;
+                    border-width: 1px;
+                    border-radius: Theme.radius-sm;
+
+                    HorizontalLayout {
+                        padding-left: Theme.space-sm;
+                        padding-right: Theme.space-sm;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: Theme.space-xs;
+                        cross-axis-alignment: center;
+
+                        BadgePill {
+                            label: "GLOBAL EDGES";
+                            fg: Theme.send-badge;
+                            bg: Theme.send-badge-subtle;
+                            border: Theme.send-badge-border;
+                        }
+
+                        if AppState.music-fsm-global-edge-chips.length == 0 : Text {
+                            text: "None (any-state transitions evaluated before state edges)";
+                            color: Theme.text-muted;
+                            font-size: Theme.font-xs;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+
+                        if AppState.music-fsm-global-edge-chips.length > 0 : Text {
+                            text: "\{AppState.music-fsm-global-edge-count} wildcard edge(s)";
+                            color: Theme.text-secondary;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.font-xs;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+
+                        StudioButton {
+                            label: AppState.music-fsm-edge-scope == 1 ? "Editing Global" : "Edit Global Edges";
+                            icon: IconSet.Pencil;
+                            compact: true;
+                            variant: AppState.music-fsm-edge-scope == 1 ? "primary" : "default";
+                            clicked => { AppActions.select-music-fsm-edge-scope(1); }
+                        }
+                    }
+                }
+
+                if AppState.music-fsm-global-edge-chips.length > 0 : VerticalLayout {
+                    spacing: 2px;
+                    for chip in AppState.music-fsm-global-edge-chips : Text {
+                        text: chip;
+                        color: Theme.text-secondary;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.font-xs;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
+        // MUSIC STATE EDITOR
+        SubPanel {
+            VerticalLayout {
+                padding: Theme.space-sm;
+                spacing: 6px;
+                alignment: start;
+
+                HorizontalLayout {
+                    spacing: Theme.space-xs;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        text: AppState.active-music-state-id == ""
+                            ? "New Music State"
+                            : "Edit State: \{AppState.active-music-state-id}";
+                        color: Theme.text-primary;
+                        font-size: Theme.font-md;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    if AppState.active-music-state-id == "" : BadgePill {
+                        label: "NEW";
+                        fg: Theme.accent;
+                        bg: Theme.accent-subtle;
+                        border: Theme.accent-border;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    StudioButton {
+                        label: "New State";
+                        icon: IconSet.Plus;
+                        compact: true;
+                        variant: "ghost";
+                        clicked => { AppActions.start-new-music-state(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "State ID"; }
+                    StudioLineEdit {
+                        horizontal-stretch: 1;
+                        min-width: 120px;
+                        monospace: true;
+                        read-only: AppState.active-music-state-id != "";
+                        placeholder-text: "e.g. explore";
+                        text <=> AppState.music-fsm-state-id;
+                    }
+                }
+
+                if AppState.active-music-state-id != "" : RenameStrip {
+                    label: "Rename State";
+                    new-id <=> AppState.music-state-rename-input;
+                    rename-requested(new-id) => { AppActions.rename-music-state(new-id); }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "SmartLoop Track"; }
+                    ReferencePicker {
+                        horizontal-stretch: 1;
+                        min-width: 120px;
+                        options: AppState.music-fsm-state-sound-options;
+                        current-index <=> AppState.music-fsm-state-sound-index;
+                        is-missing: AppState.music-fsm-state-sound-missing;
+                        selected(value) => { AppActions.pick-music-fsm-state-sound(value); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "Sequencer Region"; }
+                    ReferencePicker {
+                        horizontal-stretch: 1;
+                        min-width: 120px;
+                        options: AppState.music-fsm-state-region-options;
+                        current-index <=> AppState.music-fsm-state-region-index;
+                        is-missing: AppState.music-fsm-state-region-missing;
+                        selected(value) => { AppActions.pick-music-fsm-state-region(value); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "Active Snapshot"; }
+                    ReferencePicker {
+                        horizontal-stretch: 1;
+                        min-width: 120px;
+                        options: AppState.music-fsm-state-snapshot-options;
+                        current-index <=> AppState.music-fsm-state-snapshot-index;
+                        is-missing: AppState.music-fsm-state-snapshot-missing;
+                        selected(value) => { AppActions.pick-music-fsm-state-snapshot(value); }
+                    }
+                    StudioButton {
+                        label: AppState.active-music-state-id != "" ? "Save State" : "Add State";
+                        icon: IconSet.Save;
+                        variant: "primary";
+                        compact: true;
+                        clicked => { AppActions.save-music-state(); }
+                    }
+                }
+            }
+        }
+
+        // EDGES EDITOR (PER-STATE OR GLOBAL)
+        SubPanel {
+            VerticalLayout {
+                padding: Theme.space-sm;
+                spacing: 6px;
+                alignment: start;
+
+                HorizontalLayout {
+                    spacing: Theme.space-xs;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        text: AppState.music-fsm-edge-scope == 1
+                            ? "Global Edges (\{AppState.music-fsm-edges.length})"
+                            : (AppState.active-music-state-id == ""
+                                ? "State Edges (select a state)"
+                                : "Edges from '\{AppState.active-music-state-id}' (\{AppState.music-fsm-edges.length})");
+                        color: Theme.text-primary;
+                        font-size: Theme.font-md;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    StudioButton {
+                        label: "State Edges";
+                        compact: true;
+                        variant: AppState.music-fsm-edge-scope == 0 ? "primary" : "default";
+                        clicked => { AppActions.select-music-fsm-edge-scope(0); }
+                    }
+                    StudioButton {
+                        label: "Global Edges";
+                        compact: true;
+                        variant: AppState.music-fsm-edge-scope == 1 ? "primary" : "default";
+                        clicked => { AppActions.select-music-fsm-edge-scope(1); }
+                    }
+                }
+
+                if AppState.music-fsm-edge-scope == 0 && AppState.active-music-state-id == "" : Text {
+                    text: "Select or save a state above to author outgoing edges, or switch to Global Edges.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-sm;
+                    wrap: word-wrap;
+                }
+
+                if AppState.music-fsm-edges.length == 0
+                    && (AppState.music-fsm-edge-scope == 1 || AppState.active-music-state-id != "") : Text {
+                    text: "No edges in this scope yet. Configure an edge below and click Add Edge.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-sm;
+                    wrap: word-wrap;
+                }
+
+                for edge in AppState.music-fsm-edges : Rectangle {
+                    background: edge.selected ? Theme.bg-selected : Theme.bg-surface;
+                    border-color: edge.selected ? Theme.accent-border : Theme.border-subtle;
+                    border-width: 1px;
+                    border-radius: Theme.radius-sm;
+
+                    HorizontalLayout {
+                        padding: 6px;
+                        spacing: Theme.space-xs;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: "\{edge.label}  \{edge.summary}";
+                            color: Theme.text-primary;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.font-xs;
+                            font-weight: edge.selected ? 700 : 400;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                        }
+
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.Pencil;
+                            variant: edge.selected ? "accent" : "default";
+                            accessible-text: "Edit edge \{edge.label}";
+                            clicked => { AppActions.select-music-fsm-edge(edge.index); }
+                        }
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.ArrowUp;
+                            variant: "default";
+                            enabled: edge.can-move-up;
+                            accessible-text: "Move edge \{edge.label} up";
+                            clicked => { AppActions.move-music-fsm-edge-up(edge.index); }
+                        }
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.ArrowDown;
+                            variant: "default";
+                            enabled: edge.can-move-down;
+                            accessible-text: "Move edge \{edge.label} down";
+                            clicked => { AppActions.move-music-fsm-edge-down(edge.index); }
+                        }
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.Trash2;
+                            variant: "danger";
+                            accessible-text: "Remove edge \{edge.label}";
+                            clicked => { AppActions.remove-music-fsm-edge(edge.index); }
+                        }
+                    }
+                }
+
+                // EDGE DRAFT FORM
+                if AppState.music-fsm-edge-scope == 1 || AppState.active-music-state-id != "" : VerticalLayout {
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        cross-axis-alignment: center;
+                        FieldLabel { text: "Target State"; }
+                        ReferencePicker {
+                            horizontal-stretch: 1;
+                            min-width: 120px;
+                            options: AppState.music-fsm-edge-target-options;
+                            current-index <=> AppState.music-fsm-edge-target-index;
+                            is-missing: AppState.music-fsm-edge-target-missing;
+                            selected(value) => { AppActions.pick-music-fsm-edge-target(value); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        cross-axis-alignment: center;
+                        FieldLabel { text: "Sync Rule"; }
+                        StudioComboBox {
+                            width: 165px;
+                            model: ["Immediate", "NextBeat", "NextBar", "NextGridDivision", "ExactPulse"];
+                            current-index <=> AppState.music-fsm-edge-sync-rule-index;
+                        }
+                        if AppState.music-fsm-edge-sync-rule-index == 3 : FieldLabel {
+                            text: "Division";
+                            width: 60px;
+                        }
+                        if AppState.music-fsm-edge-sync-rule-index == 3 : StudioComboBox {
+                            width: 96px;
+                            model: ["1/4", "1/8", "1/16", "1/32"];
+                            current-index <=> AppState.music-fsm-edge-sync-grid-division-index;
+                        }
+                        if AppState.music-fsm-edge-sync-rule-index == 4 : FieldLabel {
+                            text: "Pulse Offset";
+                            width: 82px;
+                        }
+                        if AppState.music-fsm-edge-sync-rule-index == 4 : StudioLineEdit {
+                            width: 96px;
+                            horizontal-stretch: 0;
+                            monospace: true;
+                            placeholder-text: "0";
+                            text <=> AppState.music-fsm-edge-sync-pulse-offset;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        cross-axis-alignment: center;
+                        FieldLabel { text: "Transition Region"; }
+                        ReferencePicker {
+                            horizontal-stretch: 1;
+                            min-width: 120px;
+                            options: AppState.music-fsm-edge-transition-options;
+                            current-index <=> AppState.music-fsm-edge-transition-index;
+                            is-missing: AppState.music-fsm-edge-transition-missing;
+                            selected(value) => { AppActions.pick-music-fsm-edge-transition(value); }
+                        }
+                    }
+
+                    if AppState.music-fsm-edge-no-transition-hint != "" : Text {
+                        text: AppState.music-fsm-edge-no-transition-hint;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-xs;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        cross-axis-alignment: center;
+                        FieldLabel { text: "Stinger (opt)"; }
+                        ReferencePicker {
+                            horizontal-stretch: 1;
+                            min-width: 120px;
+                            options: AppState.music-fsm-edge-stinger-options;
+                            current-index <=> AppState.music-fsm-edge-stinger-index;
+                            is-missing: AppState.music-fsm-edge-stinger-missing;
+                            selected(value) => { AppActions.pick-music-fsm-edge-stinger(value); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        cross-axis-alignment: center;
+                        FieldLabel { text: "Crossfade (ms)"; }
+                        StudioLineEdit {
+                            width: 112px;
+                            horizontal-stretch: 0;
+                            monospace: true;
+                            placeholder-text: "opt >= 0";
+                            text <=> AppState.music-fsm-edge-crossfade;
+                        }
+                        StudioCheckBox {
+                            text: "Interruptable";
+                            checked <=> AppState.music-fsm-edge-interruptable;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+
+                    // CONDITIONS SUB-EDITOR
+                    Rectangle {
+                        background: Theme.bg-board;
+                        border-color: Theme.border-subtle;
+                        border-width: 1px;
+                        border-radius: Theme.radius-sm;
+
+                        VerticalLayout {
+                            padding: Theme.space-sm;
+                            spacing: 6px;
+
+                            Text {
+                                text: "Edge Conditions (ALL must pass · \{AppState.music-fsm-edge-conditions.length})";
+                                color: Theme.text-primary;
+                                font-size: Theme.font-sm;
+                                font-weight: 700;
+                            }
+
+                            if AppState.available-rtpc-param-ids.length == 0 : Rectangle {
+                                background: Theme.warning-subtle;
+                                border-color: Theme.warning-border;
+                                border-width: 1px;
+                                border-radius: Theme.radius-sm;
+
+                                HorizontalLayout {
+                                    padding: 6px;
+                                    spacing: Theme.space-xs;
+                                    cross-axis-alignment: center;
+
+                                    LucideIcon {
+                                        icon: IconSet.TriangleAlert;
+                                        size: Theme.icon-xs;
+                                        stroke: Theme.warning;
+                                    }
+                                    Text {
+                                        text: "RTPC Manifest is empty. Console MusicFSMRule checks rtpcManifest[param] unconditionally — declare parameters in RTPC Params first.";
+                                        color: Theme.warning;
+                                        font-size: Theme.font-xs;
+                                        horizontal-stretch: 1;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            for cond in AppState.music-fsm-edge-conditions : Rectangle {
+                                background: cond.selected ? Theme.bg-selected : Theme.bg-surface;
+                                border-color: cond.selected ? Theme.accent-border : Theme.border-subtle;
+                                border-width: 1px;
+                                border-radius: Theme.radius-badge;
+
+                                HorizontalLayout {
+                                    padding: 4px;
+                                    spacing: Theme.space-xs;
+                                    cross-axis-alignment: center;
+
+                                    Text {
+                                        text: "\{cond.label}  \{cond.summary}";
+                                        color: Theme.text-primary;
+                                        font-family: Theme.font-mono;
+                                        font-size: Theme.font-xs;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+                                    IconButton {
+                                        box-size: 20px;
+                                        icon-size: Theme.icon-xs;
+                                        icon: IconSet.Pencil;
+                                        variant: cond.selected ? "accent" : "default";
+                                        accessible-text: "Edit condition \{cond.label}";
+                                        clicked => { AppActions.select-music-fsm-condition(cond.index); }
+                                    }
+                                    IconButton {
+                                        box-size: 20px;
+                                        icon-size: Theme.icon-xs;
+                                        icon: IconSet.Trash2;
+                                        variant: "danger";
+                                        accessible-text: "Remove condition \{cond.label}";
+                                        clicked => { AppActions.remove-music-fsm-condition(cond.index); }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: Theme.space-sm;
+                                cross-axis-alignment: center;
+                                FieldLabel { text: "RTPC Param"; }
+                                if AppState.available-rtpc-param-ids.length > 0 : ReferencePicker {
+                                    horizontal-stretch: 1;
+                                    min-width: 100px;
+                                    options: AppState.music-fsm-cond-param-options;
+                                    current-index <=> AppState.music-fsm-cond-param-index;
+                                    is-missing: AppState.music-fsm-cond-param-missing;
+                                    selected(value) => { AppActions.pick-music-fsm-cond-param(value); }
+                                }
+                                if AppState.available-rtpc-param-ids.length == 0 : StudioLineEdit {
+                                    horizontal-stretch: 1;
+                                    min-width: 100px;
+                                    monospace: true;
+                                    placeholder-text: "e.g. intensity";
+                                    text <=> AppState.music-fsm-cond-param-draft;
+                                }
+                                FieldLabel { text: "Op"; width: 28px; }
+                                StudioComboBox {
+                                    width: 72px;
+                                    model: ["==", "!=", ">", ">=", "<", "<="];
+                                    current-index <=> AppState.music-fsm-cond-operator-index;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: Theme.space-sm;
+                                cross-axis-alignment: center;
+                                FieldLabel { text: "Value"; }
+                                StudioLineEdit {
+                                    width: 84px;
+                                    horizontal-stretch: 0;
+                                    monospace: true;
+                                    placeholder-text: "0.5";
+                                    text <=> AppState.music-fsm-cond-value-draft;
+                                }
+                                FieldLabel { text: "Hysteresis (opt)"; width: 100px; }
+                                StudioLineEdit {
+                                    width: 76px;
+                                    horizontal-stretch: 0;
+                                    monospace: true;
+                                    placeholder-text: "opt";
+                                    text <=> AppState.music-fsm-cond-hysteresis-draft;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                if AppState.music-fsm-selected-condition-index >= 0 : StudioButton {
+                                    label: "Cancel";
+                                    variant: "ghost";
+                                    compact: true;
+                                    clicked => { AppActions.cancel-music-fsm-condition-edit(); }
+                                }
+                                StudioButton {
+                                    label: AppState.music-fsm-selected-condition-index >= 0 ? "Update Cond" : "Add Cond";
+                                    icon: AppState.music-fsm-selected-condition-index >= 0 ? IconSet.Check : IconSet.Plus;
+                                    compact: true;
+                                    clicked => { AppActions.commit-music-fsm-condition(); }
+                                }
+                            }
+
+                            Text {
+                                text: "Note: Console 7dfbcb35 MusicConductor ignores condition hysteresis at runtime.";
+                                color: Theme.text-muted;
+                                font-size: Theme.font-xs;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        cross-axis-alignment: center;
+                        Rectangle { horizontal-stretch: 1; }
+                        if AppState.music-fsm-selected-edge-index >= 0 : StudioButton {
+                            label: "Cancel Edge Edit";
+                            icon: IconSet.X;
+                            variant: "ghost";
+                            compact: true;
+                            clicked => { AppActions.cancel-music-fsm-edge-edit(); }
+                        }
+                        StudioButton {
+                            label: AppState.music-fsm-selected-edge-index >= 0 ? "Update Edge" : "Add Edge";
+                            icon: AppState.music-fsm-selected-edge-index >= 0 ? IconSet.Check : IconSet.Plus;
+                            variant: "primary";
+                            compact: true;
+                            clicked => { AppActions.commit-music-fsm-edge(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

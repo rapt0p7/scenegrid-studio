@@ -22,7 +22,8 @@ use studio_core::operations::{
     ConditionOperator, ContainerMode, ContainerSoundUpsertInput, ContainerSourceItem,
     DiagnosticView, DuckingTarget, EventActionCondition, EventActionInput, EventActionView,
     EventView, ExportConfigUpdate, GridDivision, HistoryStateView, LayerConfig,
-    LayeredSoundUpsertInput, LeafSoundUpsertInput, OperationError, PackagingModeOption,
+    LayeredSoundUpsertInput, LeafSoundUpsertInput, MusicFsmInput, MusicStateNode,
+    MusicTransitionEdge, MusicTransitionOptions, OperationError, PackagingModeOption,
     ProjectMetadataUpdate, ProjectSnapshotView, QuantizeType, RenameEntityOutcome, RtpcBinding,
     RtpcBindings, RtpcCurve, RtpcCurvePresetType, RtpcParamUpsertInput, RtpcParamView, RtpcPoint2D,
     RtpcTargetProperty, ScattererSoundUpsertInput, ScattererSyncConfig, SequencerConfig,
@@ -31,7 +32,7 @@ use studio_core::operations::{
     SnapshotBusOverrideInput, SnapshotBusOverrideView, SnapshotFilterOverride,
     SnapshotSendOverride, SnapshotView, SoundDuckingConfig, SoundKind, SoundView, SpatialConfig,
     SpatialDistanceModel, SpatialPanningModel, SpatialSetting, SwitchSoundUpsertInput,
-    WavAssetUpsertInput, diagnostics_to_views, evaluate_rtpc_curve,
+    TransitionBlendMode, WavAssetUpsertInput, diagnostics_to_views, evaluate_rtpc_curve,
 };
 
 pub const TAB_BUSES: i32 = 0;
@@ -42,6 +43,10 @@ pub const TAB_EVENTS: i32 = 4;
 pub const TAB_ASSETS: i32 = 5;
 pub const TAB_EXPORT: i32 = 6;
 pub const TAB_RTPC: i32 = 7;
+pub const TAB_MUSIC_FSM: i32 = 8;
+
+pub const MUSIC_FSM_EDGE_SCOPE_STATE: i32 = 0;
+pub const MUSIC_FSM_EDGE_SCOPE_GLOBAL: i32 = 1;
 
 pub const MIXER_SUBVIEW_CONSOLE: i32 = 0;
 pub const MIXER_SUBVIEW_INSPECTOR: i32 = 1;
@@ -107,6 +112,24 @@ const EVENT_ACTION_LOAD_BANK_INDEX: i32 = 8;
 const EVENT_ACTION_UNLOAD_BANK_INDEX: i32 = 9;
 const EVENT_ACTION_CANCEL_PENDING_INDEX: i32 = 10;
 const EVENT_ACTION_SET_RTPC_INDEX: i32 = 11;
+const EVENT_ACTION_START_LOOP_INDEX: i32 = 12;
+const EVENT_ACTION_STOP_LOOP_INDEX: i32 = 13;
+const EVENT_ACTION_MUSIC_TRANSITION_INDEX: i32 = 14;
+const EVENT_ACTION_PLAY_STINGER_INDEX: i32 = 15;
+
+pub const OPT_QUANTIZE_UNSET_INDEX: i32 = 0;
+#[cfg(test)]
+pub const OPT_QUANTIZE_IMMEDIATE_INDEX: i32 = 1;
+#[cfg(test)]
+pub const OPT_QUANTIZE_NEXT_BAR_INDEX: i32 = 3;
+
+pub const TRI_BOOL_UNSET_INDEX: i32 = 0;
+pub const TRI_BOOL_TRUE_INDEX: i32 = 1;
+pub const TRI_BOOL_FALSE_INDEX: i32 = 2;
+
+pub const BLEND_MODE_UNSET_INDEX: i32 = 0;
+pub const BLEND_MODE_OVERLAP_INDEX: i32 = 1;
+pub const BLEND_MODE_CROSSFADE_INDEX: i32 = 2;
 
 const CONDITION_OP_EQ_INDEX: i32 = 0;
 const CONDITION_OP_NE_INDEX: i32 = 1;
@@ -159,6 +182,15 @@ const CONTAINER_MODE_SEQUENCE_INDEX: i32 = 2;
 
 pub const PICKER_NONE_LABEL: &str = "(none)";
 pub const PICKER_MISSING_PREFIX: &str = "(missing) ";
+pub const PICKER_TRANSITION_PREFIX: &str = "(transition) ";
+pub const PICKER_NON_TRANSITION_PREFIX: &str = "(non-transition) ";
+
+/// Authoring role expected by a `SmartLoop` region reference picker slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionPickerRole {
+    Loop,
+    Transition,
+}
 const DUCKING_SIDECHAIN_SUFFIX: &str = " [SC]";
 
 pub const RTPC_CONTEXT_BUS: i32 = 0;
@@ -469,6 +501,40 @@ pub struct SmartLoopTimelineSegmentView {
     pub has_tail: bool,
     pub lane_index: i32,
     pub color_index: i32,
+    pub is_transition: bool,
+    pub selected: bool,
+}
+
+/// Visual state card projection for the Music FSM overview panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicFsmStateCardView {
+    pub id: String,
+    pub is_initial: bool,
+    pub sound_id: String,
+    pub sequencer_region: String,
+    pub active_snapshot: String,
+    pub edge_count: i32,
+    pub edges_summary: String,
+    pub selected: bool,
+}
+
+/// Row projection for one edge inside the active Music FSM edge scope (state or global).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicFsmEdgeRowView {
+    pub index: i32,
+    pub label: String,
+    pub summary: String,
+    pub selected: bool,
+    pub can_move_up: bool,
+    pub can_move_down: bool,
+}
+
+/// Row projection for one condition inside the Music FSM edge draft.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MusicFsmConditionRowView {
+    pub index: i32,
+    pub label: String,
+    pub summary: String,
     pub selected: bool,
 }
 
@@ -591,6 +657,138 @@ const fn index_from_offset_mode(mode: Option<SmartLoopOffsetMode>) -> i32 {
         Some(SmartLoopOffsetMode::None) => SMART_LOOP_OFFSET_NONE_INDEX,
         Some(SmartLoopOffsetMode::Relative) => SMART_LOOP_OFFSET_RELATIVE_INDEX,
         Some(SmartLoopOffsetMode::Inverted) => SMART_LOOP_OFFSET_INVERTED_INDEX,
+    }
+}
+
+fn parse_optional_quantize_from_fields(
+    opt_quantize_index: i32,
+    grid_div_index: i32,
+    pulse_offset_raw: &str,
+    label: &str,
+) -> Result<Option<QuantizeType>, String> {
+    if opt_quantize_index == OPT_QUANTIZE_UNSET_INDEX {
+        return Ok(None);
+    }
+    let quantize_index = opt_quantize_index - 1;
+    parse_quantize_from_fields(quantize_index, grid_div_index, pulse_offset_raw, label).map(Some)
+}
+
+fn decompose_optional_quantize(q: Option<QuantizeType>) -> (i32, i32, String) {
+    match q {
+        None => (
+            OPT_QUANTIZE_UNSET_INDEX,
+            GRID_DIVISION_QUARTER_INDEX,
+            String::new(),
+        ),
+        Some(q) => {
+            let (idx, div, pulse) = decompose_quantize(q);
+            (idx + 1, div, pulse)
+        }
+    }
+}
+
+fn tri_bool_from_index(index: i32, label: &str) -> Result<Option<bool>, String> {
+    match index {
+        TRI_BOOL_UNSET_INDEX => Ok(None),
+        TRI_BOOL_TRUE_INDEX => Ok(Some(true)),
+        TRI_BOOL_FALSE_INDEX => Ok(Some(false)),
+        other => Err(format!("Invalid {label} index {other}.")),
+    }
+}
+
+const fn index_from_tri_bool(value: Option<bool>) -> i32 {
+    match value {
+        None => TRI_BOOL_UNSET_INDEX,
+        Some(true) => TRI_BOOL_TRUE_INDEX,
+        Some(false) => TRI_BOOL_FALSE_INDEX,
+    }
+}
+
+fn blend_mode_from_index(index: i32) -> Result<Option<TransitionBlendMode>, String> {
+    match index {
+        BLEND_MODE_UNSET_INDEX => Ok(None),
+        BLEND_MODE_OVERLAP_INDEX => Ok(Some(TransitionBlendMode::Overlap)),
+        BLEND_MODE_CROSSFADE_INDEX => Ok(Some(TransitionBlendMode::Crossfade)),
+        other => Err(format!("Invalid blend mode index {other}.")),
+    }
+}
+
+const fn index_from_blend_mode(mode: Option<TransitionBlendMode>) -> i32 {
+    match mode {
+        None => BLEND_MODE_UNSET_INDEX,
+        Some(TransitionBlendMode::Overlap) => BLEND_MODE_OVERLAP_INDEX,
+        Some(TransitionBlendMode::Crossfade) => BLEND_MODE_CROSSFADE_INDEX,
+    }
+}
+
+/// Formats a compact transition edge chip for Music FSM state cards and the global edge strip.
+pub fn format_music_edge_chip(edge: &MusicTransitionEdge) -> String {
+    let mut parts = vec![format!(
+        "→ {} [{}]",
+        edge.target_state,
+        format_quantize_summary(edge.sync_rule)
+    )];
+    if let Some(ref tr) = edge.transition_region_name
+        && !tr.is_empty()
+    {
+        parts.push(format!("via {tr}"));
+    }
+    if let Some(ref stinger) = edge.stinger_id
+        && !stinger.is_empty()
+    {
+        parts.push(format!("stinger:{stinger}"));
+    }
+    parts.join(" ")
+}
+
+/// Formats one `MusicTransitionEdge` for the Music FSM Edges list.
+pub fn format_music_edge_summary(edge: &MusicTransitionEdge) -> String {
+    let mut details = vec![format_quantize_summary(edge.sync_rule)];
+    if let Some(ref tr) = edge.transition_region_name
+        && !tr.is_empty()
+    {
+        details.push(format!("via {tr}"));
+    }
+    if let Some(ref stinger) = edge.stinger_id
+        && !stinger.is_empty()
+    {
+        details.push(format!("stinger={stinger}"));
+    }
+    if let Some(cf) = edge.crossfade_duration {
+        details.push(format!("xfade={}ms", format_delay_ms_display(cf)));
+    }
+    details.push(if edge.interruptable {
+        "interruptable".to_string()
+    } else {
+        "non-interruptable".to_string()
+    });
+    let cond_summary = if edge.conditions.is_empty() {
+        "ALWAYS (empty conditions)".to_string()
+    } else {
+        edge.conditions
+            .iter()
+            .map(format_condition_summary)
+            .collect::<Vec<_>>()
+            .join(" && ")
+    };
+    format!(
+        "→ {} [{}] if {}",
+        edge.target_state,
+        details.join(", "),
+        cond_summary
+    )
+}
+
+/// Formats one `ConditionConfig` predicate compactly.
+pub fn format_condition_summary(cond: &ConditionConfig) -> String {
+    match cond.hysteresis {
+        Some(h) => format!(
+            "{} {} {} (hyst={h})",
+            cond.param,
+            cond.operator.as_str(),
+            cond.value
+        ),
+        None => format!("{} {} {}", cond.param, cond.operator.as_str(), cond.value),
     }
 }
 
@@ -820,12 +1018,58 @@ pub fn format_event_action_summary(action: &EventActionView) -> String {
                 None => format!("set_rtpc({param})"),
             }
         }
-        "start_loop" | "stop_loop" | "music_transition" | "play_stinger" => {
-            if action.target.is_empty() {
-                format!("{} (deferred)", action.action_type)
+        "start_loop" => {
+            if let Some(ref reg) = action.start_region
+                && !reg.is_empty()
+            {
+                format!("start_loop({}, region={reg})", action.target)
             } else {
-                format!("{}({}) (deferred)", action.action_type, action.target)
+                format!("start_loop({})", action.target)
             }
+        }
+        "stop_loop" => format!("stop_loop({})", action.target),
+        "music_transition" => {
+            let target_region = action.target_region.as_deref().unwrap_or("");
+            if let Some(ref tr) = action.transition_region_name
+                && !tr.is_empty()
+            {
+                details.push(format!("via={tr}"));
+            }
+            if let Some(ref opts) = action.transition_options {
+                if let Some(q) = opts.quantize {
+                    details.push(format!("q={}", format_quantize_summary(q)));
+                }
+                if let Some(interval) = opts.quantize_interval {
+                    details.push(format!("interval={interval}"));
+                }
+                if let Some(cf) = opts.crossfade_duration {
+                    details.push(format!("xfade={}ms", format_delay_ms_display(cf)));
+                }
+                if let Some(tail) = opts.tail_duration {
+                    details.push(format!("tail={}ms", format_delay_ms_display(tail)));
+                }
+                if let Some(interruptable) = opts.interruptable {
+                    details.push(format!("interruptable={interruptable}"));
+                }
+                if let Some(offset_mode) = opts.offset_mode {
+                    details.push(format!("offset={}", offset_mode.as_str()));
+                }
+                if let Some(blend_mode) = opts.blend_mode {
+                    details.push(format!("blend={}", blend_mode.as_str()));
+                }
+            }
+            format!("music_transition({} → {target_region})", action.target)
+        }
+        "play_stinger" => {
+            if let Some(q) = action.quantize {
+                details.push(format!("q={}", format_quantize_summary(q)));
+            }
+            if let Some(ref ref_track) = action.reference_track_id
+                && !ref_track.is_empty()
+            {
+                details.push(format!("ref={ref_track}"));
+            }
+            format!("play_stinger({})", action.target)
         }
         _ => format!("{}({})", action.action_type, action.target),
     };
@@ -877,6 +1121,10 @@ fn event_action_type_from_index(index: i32) -> Result<&'static str, String> {
         EVENT_ACTION_UNLOAD_BANK_INDEX => Ok("unload_bank"),
         EVENT_ACTION_CANCEL_PENDING_INDEX => Ok("cancel_pending"),
         EVENT_ACTION_SET_RTPC_INDEX => Ok("set_rtpc"),
+        EVENT_ACTION_START_LOOP_INDEX => Ok("start_loop"),
+        EVENT_ACTION_STOP_LOOP_INDEX => Ok("stop_loop"),
+        EVENT_ACTION_MUSIC_TRANSITION_INDEX => Ok("music_transition"),
+        EVENT_ACTION_PLAY_STINGER_INDEX => Ok("play_stinger"),
         other => Err(format!("Invalid event action type index {other}.")),
     }
 }
@@ -895,6 +1143,10 @@ fn index_from_event_action_type(action_type: &str) -> Option<i32> {
         "unload_bank" => Some(EVENT_ACTION_UNLOAD_BANK_INDEX),
         "cancel_pending" => Some(EVENT_ACTION_CANCEL_PENDING_INDEX),
         "set_rtpc" => Some(EVENT_ACTION_SET_RTPC_INDEX),
+        "start_loop" => Some(EVENT_ACTION_START_LOOP_INDEX),
+        "stop_loop" => Some(EVENT_ACTION_STOP_LOOP_INDEX),
+        "music_transition" => Some(EVENT_ACTION_MUSIC_TRANSITION_INDEX),
+        "play_stinger" => Some(EVENT_ACTION_PLAY_STINGER_INDEX),
         _ => None,
     }
 }
@@ -1508,7 +1760,7 @@ pub struct SoundFormState {
     pub smart_loop_beats_per_bar: String,
     pub smart_loop_crossfade: String,
     pub smart_loop_regions: BTreeMap<String, SmartLoopRegion>,
-    /// Studio-only transition region IDs preserved non-destructively until M8.2b UI lands.
+    /// Studio-only transition region IDs edited via the `Transition Region` checkbox.
     pub smart_loop_transition_regions: BTreeSet<String>,
     pub smart_loop_selected_region_id: Option<String>,
     pub smart_loop_region_id_draft: String,
@@ -1516,6 +1768,7 @@ pub struct SoundFormState {
     pub smart_loop_region_end_draft: String,
     pub smart_loop_region_pre_entry_draft: String,
     pub smart_loop_region_tail_draft: String,
+    pub smart_loop_region_is_transition_draft: bool,
     pub smart_loop_region_rename_input: String,
     pub smart_loop_magnets: Vec<SmartLoopMagnetConfig>,
     pub smart_loop_selected_magnet_index: Option<usize>,
@@ -1607,6 +1860,75 @@ pub struct EventFormState {
     pub condition_operator_index: i32,
     pub condition_value: String,
     pub condition_hysteresis: String,
+    pub start_region: String,
+    pub target_region: String,
+    pub transition_region_name: String,
+    pub mt_quantize_index: i32,
+    pub mt_grid_division_index: i32,
+    pub mt_pulse_offset: String,
+    pub mt_quantize_interval: String,
+    pub mt_crossfade_duration: String,
+    pub mt_tail_duration: String,
+    pub mt_interruptable_index: i32,
+    pub mt_offset_mode_index: i32,
+    pub mt_blend_mode_index: i32,
+    pub stinger_quantize_index: i32,
+    pub stinger_grid_division_index: i32,
+    pub stinger_pulse_offset: String,
+    pub stinger_reference_track_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct MusicFsmFormState {
+    pub state_id: String,
+    pub selected_state_id: Option<String>,
+    pub state_sound_id: String,
+    pub state_sequencer_region: String,
+    pub state_active_snapshot: String,
+    pub edge_scope: i32,
+    pub selected_edge_index: Option<usize>,
+    pub edge_target_state: String,
+    pub edge_sync_rule_index: i32,
+    pub edge_sync_grid_division_index: i32,
+    pub edge_sync_pulse_offset: String,
+    pub edge_transition_region: String,
+    pub edge_stinger_id: String,
+    pub edge_crossfade_duration: String,
+    pub edge_interruptable: bool,
+    pub edge_conditions: Vec<ConditionConfig>,
+    pub selected_condition_index: Option<usize>,
+    pub cond_param_draft: String,
+    pub cond_operator_index: i32,
+    pub cond_value_draft: String,
+    pub cond_hysteresis_draft: String,
+}
+
+impl Default for MusicFsmFormState {
+    fn default() -> Self {
+        Self {
+            state_id: String::new(),
+            selected_state_id: None,
+            state_sound_id: String::new(),
+            state_sequencer_region: String::new(),
+            state_active_snapshot: String::new(),
+            edge_scope: MUSIC_FSM_EDGE_SCOPE_STATE,
+            selected_edge_index: None,
+            edge_target_state: String::new(),
+            edge_sync_rule_index: QUANTIZE_NEXT_BAR_INDEX,
+            edge_sync_grid_division_index: GRID_DIVISION_QUARTER_INDEX,
+            edge_sync_pulse_offset: String::new(),
+            edge_transition_region: String::new(),
+            edge_stinger_id: String::new(),
+            edge_crossfade_duration: String::new(),
+            edge_interruptable: true,
+            edge_conditions: Vec::new(),
+            selected_condition_index: None,
+            cond_param_draft: String::new(),
+            cond_operator_index: CONDITION_OP_GTE_INDEX,
+            cond_value_draft: "0.5".to_string(),
+            cond_hysteresis_draft: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1666,6 +1988,7 @@ pub struct DesktopController {
     pub bank_form: BankFormState,
     pub snapshot_form: SnapshotFormState,
     pub event_form: EventFormState,
+    pub music_fsm_form: MusicFsmFormState,
     pub rtpc_form: RtpcParamFormState,
     pub bus_rtpc_draft: RtpcBindingEditorState,
     pub snapshot_rtpc_draft: RtpcBindingEditorState,
@@ -1677,6 +2000,7 @@ pub struct DesktopController {
     pub bank_rename_input: String,
     pub snapshot_rename_input: String,
     pub event_rename_input: String,
+    pub music_state_rename_input: String,
     pub rtpc_rename_input: String,
     pub bus_filter: String,
     pub sound_filter: String,
@@ -1692,6 +2016,7 @@ pub struct DesktopController {
     pub explorer_snapshots_expanded: bool,
     pub explorer_events_expanded: bool,
     pub explorer_rtpc_expanded: bool,
+    pub explorer_music_fsm_expanded: bool,
     pub explorer_assets_expanded: bool,
     pub diagnostics_dock_expanded: bool,
     pub status_banner: String,
@@ -1752,6 +2077,7 @@ impl DesktopController {
             },
             snapshot_form: default_snapshot_form(),
             event_form: EventFormState::default(),
+            music_fsm_form: MusicFsmFormState::default(),
             rtpc_form: RtpcParamFormState::default(),
             bus_rtpc_draft: RtpcBindingEditorState::default(),
             snapshot_rtpc_draft: RtpcBindingEditorState::default(),
@@ -1763,6 +2089,7 @@ impl DesktopController {
             bank_rename_input: String::new(),
             snapshot_rename_input: String::new(),
             event_rename_input: String::new(),
+            music_state_rename_input: String::new(),
             rtpc_rename_input: String::new(),
             bus_filter: String::new(),
             sound_filter: String::new(),
@@ -1778,6 +2105,7 @@ impl DesktopController {
             explorer_snapshots_expanded: true,
             explorer_events_expanded: true,
             explorer_rtpc_expanded: true,
+            explorer_music_fsm_expanded: true,
             explorer_assets_expanded: true,
             diagnostics_dock_expanded,
             status_banner: "New Milestone 1 project initialized.".to_string(),
@@ -2312,6 +2640,7 @@ impl DesktopController {
         };
         self.reset_snapshot_form();
         self.reset_event_form();
+        self.reset_music_fsm_form();
         self.reset_rtpc_form();
         self.asset_form = AssetFormState::default();
         self.batch_import = BatchWavImportState::default();
@@ -2860,6 +3189,7 @@ impl DesktopController {
         self.sound_form.smart_loop_region_end_draft.clear();
         self.sound_form.smart_loop_region_pre_entry_draft = "0".to_string();
         self.sound_form.smart_loop_region_tail_draft = "0".to_string();
+        self.sound_form.smart_loop_region_is_transition_draft = false;
         self.sound_form.smart_loop_region_rename_input.clear();
     }
 
@@ -3974,6 +4304,10 @@ impl DesktopController {
         self.sound_form.smart_loop_region_pre_entry_draft =
             format_delay_ms_display(region.pre_entry);
         self.sound_form.smart_loop_region_tail_draft = format_delay_ms_display(region.tail);
+        self.sound_form.smart_loop_region_is_transition_draft = self
+            .sound_form
+            .smart_loop_transition_regions
+            .contains(trimmed);
         self.sound_form.smart_loop_region_rename_input.clear();
         true
     }
@@ -4072,6 +4406,7 @@ impl DesktopController {
         };
 
         let region = SmartLoopRegion::new(start_sample, end_sample, pre_entry, tail);
+        let is_transition = self.sound_form.smart_loop_region_is_transition_draft;
         let status = if let Some(old_id) = self.sound_form.smart_loop_selected_region_id.take() {
             if old_id != new_id && self.sound_form.smart_loop_regions.contains_key(&new_id) {
                 self.sound_form.smart_loop_selected_region_id = Some(old_id);
@@ -4084,14 +4419,17 @@ impl DesktopController {
             self.sound_form
                 .smart_loop_regions
                 .insert(new_id.clone(), region);
-            if self
-                .sound_form
+            self.sound_form
                 .smart_loop_transition_regions
-                .remove(&old_id)
-            {
+                .remove(&old_id);
+            if is_transition {
                 self.sound_form
                     .smart_loop_transition_regions
                     .insert(new_id.clone());
+            } else {
+                self.sound_form
+                    .smart_loop_transition_regions
+                    .remove(&new_id);
             }
             format!("Updated SmartLoop region '{new_id}'.")
         } else {
@@ -4100,6 +4438,15 @@ impl DesktopController {
                 .smart_loop_regions
                 .insert(new_id.clone(), region)
                 .is_some();
+            if is_transition {
+                self.sound_form
+                    .smart_loop_transition_regions
+                    .insert(new_id.clone());
+            } else {
+                self.sound_form
+                    .smart_loop_transition_regions
+                    .remove(&new_id);
+            }
             if replaced {
                 format!("Updated SmartLoop region '{new_id}'.")
             } else {
@@ -4155,13 +4502,62 @@ impl DesktopController {
                 self.finish_mutation(banner);
                 self.select_sound(&sound_id);
                 let _ = self.load_smart_loop_region_draft(&outcome.new_id);
+                self.reload_music_fsm_after_cross_rename();
+                self.reload_selected_event_after_cross_rename();
             }
             Err(err) => self.handle_operation_error(err),
         }
     }
 
+    #[cfg(test)]
     pub fn smart_loop_region_ids(&self) -> Vec<String> {
         self.sound_form.smart_loop_regions.keys().cloned().collect()
+    }
+
+    pub fn smart_loop_loop_region_ids(&self) -> Vec<String> {
+        self.sound_form
+            .smart_loop_regions
+            .keys()
+            .filter(|id| !self.sound_form.smart_loop_transition_regions.contains(*id))
+            .cloned()
+            .collect()
+    }
+
+    pub fn smart_loop_transition_region_ids(&self) -> Vec<String> {
+        self.sound_form
+            .smart_loop_regions
+            .keys()
+            .filter(|id| self.sound_form.smart_loop_transition_regions.contains(*id))
+            .cloned()
+            .collect()
+    }
+
+    fn saved_smart_loop_partitioned_regions(
+        &self,
+        sound_id: &str,
+    ) -> (Vec<String>, Vec<String>, bool) {
+        let trimmed = sound_id.trim();
+        let Some(sound) = self
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == trimmed && s.kind == SoundKind::SmartLoop)
+        else {
+            return (Vec::new(), Vec::new(), false);
+        };
+        let Some(ref sl) = sound.smart_loop else {
+            return (Vec::new(), Vec::new(), true);
+        };
+        let mut loop_ids = Vec::new();
+        let mut transition_ids = Vec::new();
+        for (region_id, region) in &sl.regions {
+            if region.is_transition {
+                transition_ids.push(region_id.clone());
+            } else {
+                loop_ids.push(region_id.clone());
+            }
+        }
+        (loop_ids, transition_ids, true)
     }
 
     pub fn smart_loop_timeline_view(&self) -> SmartLoopTimelineView {
@@ -4290,13 +4686,26 @@ impl DesktopController {
                 (0.0, 0.0, 0.0, 0.0, false, 0.0, false)
             };
 
-            segments.push(SmartLoopTimelineSegmentView {
-                region_id: region_id.clone(),
-                label: format!(
+            let is_transition = self
+                .sound_form
+                .smart_loop_transition_regions
+                .contains(region_id);
+            let label = if is_transition {
+                format!(
+                    "[TRN] {region_id} ({}..{})",
+                    format_sample_display(start),
+                    format_sample_display(end)
+                )
+            } else {
+                format!(
                     "{region_id} ({}..{})",
                     format_sample_display(start),
                     format_sample_display(end)
-                ),
+                )
+            };
+            segments.push(SmartLoopTimelineSegmentView {
+                region_id: region_id.clone(),
+                label,
                 start_pct,
                 width_pct,
                 pre_start_pct,
@@ -4306,6 +4715,7 @@ impl DesktopController {
                 has_tail,
                 lane_index,
                 color_index: (idx % 4) as i32,
+                is_transition,
                 selected: selected_id == Some(region_id.as_str()),
             });
         }
@@ -5272,15 +5682,45 @@ impl DesktopController {
         self.event_form.condition_operator_index = CONDITION_OP_EQ_INDEX;
         self.event_form.condition_value.clear();
         self.event_form.condition_hysteresis.clear();
+        self.event_form.start_region.clear();
+        self.event_form.target_region.clear();
+        self.event_form.transition_region_name.clear();
+        self.event_form.mt_quantize_index = OPT_QUANTIZE_UNSET_INDEX;
+        self.event_form.mt_grid_division_index = GRID_DIVISION_QUARTER_INDEX;
+        self.event_form.mt_pulse_offset.clear();
+        self.event_form.mt_quantize_interval.clear();
+        self.event_form.mt_crossfade_duration.clear();
+        self.event_form.mt_tail_duration.clear();
+        self.event_form.mt_interruptable_index = TRI_BOOL_UNSET_INDEX;
+        self.event_form.mt_offset_mode_index = SMART_LOOP_OFFSET_UNSET_INDEX;
+        self.event_form.mt_blend_mode_index = BLEND_MODE_UNSET_INDEX;
+        self.event_form.stinger_quantize_index = OPT_QUANTIZE_UNSET_INDEX;
+        self.event_form.stinger_grid_division_index = GRID_DIVISION_QUARTER_INDEX;
+        self.event_form.stinger_pulse_offset.clear();
+        self.event_form.stinger_reference_track_id.clear();
     }
 
     pub fn set_event_action_type_index(&mut self, index: i32) {
         self.event_form.action_index =
-            if (EVENT_ACTION_PLAY_INDEX..=EVENT_ACTION_SET_RTPC_INDEX).contains(&index) {
+            if (EVENT_ACTION_PLAY_INDEX..=EVENT_ACTION_PLAY_STINGER_INDEX).contains(&index) {
                 index
             } else {
                 EVENT_ACTION_PLAY_INDEX
             };
+    }
+
+    pub fn event_music_transition_interruptable_quirk_active(&self) -> bool {
+        if self.event_form.action_index != EVENT_ACTION_MUSIC_TRANSITION_INDEX
+            || self.event_form.mt_interruptable_index != TRI_BOOL_UNSET_INDEX
+        {
+            return false;
+        }
+        self.event_form.mt_quantize_index != OPT_QUANTIZE_UNSET_INDEX
+            || !self.event_form.mt_quantize_interval.trim().is_empty()
+            || !self.event_form.mt_crossfade_duration.trim().is_empty()
+            || !self.event_form.mt_tail_duration.trim().is_empty()
+            || self.event_form.mt_offset_mode_index != SMART_LOOP_OFFSET_UNSET_INDEX
+            || self.event_form.mt_blend_mode_index != BLEND_MODE_UNSET_INDEX
     }
 
     fn selected_event_action_view(&self) -> Option<&EventActionView> {
@@ -5404,7 +5844,101 @@ impl DesktopController {
                 input.param = Some(param);
                 input.value = Some(value);
             }
-            _ => unreachable!("event_action_type_from_index only returns the 12 supported types"),
+            "start_loop" => {
+                let target = self.event_form.target.trim().to_string();
+                if target.is_empty() {
+                    return Err("start_loop target SmartLoop Sound ID is required.".to_string());
+                }
+                let start_region = self.event_form.start_region.trim().to_string();
+                if start_region.is_empty() {
+                    return Err("start_loop startRegion is required.".to_string());
+                }
+                input.target = target;
+                input.start_region = Some(start_region);
+            }
+            "stop_loop" => {
+                let target = self.event_form.target.trim().to_string();
+                if target.is_empty() {
+                    return Err("stop_loop target SmartLoop Sound ID is required.".to_string());
+                }
+                input.target = target;
+            }
+            "music_transition" => {
+                let target = self.event_form.target.trim().to_string();
+                if target.is_empty() {
+                    return Err(
+                        "music_transition target SmartLoop Sound ID is required.".to_string()
+                    );
+                }
+                let target_region = self.event_form.target_region.trim().to_string();
+                if target_region.is_empty() {
+                    return Err("music_transition targetRegion is required.".to_string());
+                }
+                let quantize = parse_optional_quantize_from_fields(
+                    self.event_form.mt_quantize_index,
+                    self.event_form.mt_grid_division_index,
+                    &self.event_form.mt_pulse_offset,
+                    "music_transition options.quantize",
+                )?;
+                let quantize_interval = parse_optional_f64(
+                    &self.event_form.mt_quantize_interval,
+                    "music_transition options.quantizeInterval",
+                )?;
+                let crossfade_duration = parse_optional_f64(
+                    &self.event_form.mt_crossfade_duration,
+                    "music_transition options.crossfadeDuration",
+                )?;
+                let tail_duration = parse_optional_f64(
+                    &self.event_form.mt_tail_duration,
+                    "music_transition options.tailDuration",
+                )?;
+                let interruptable = tri_bool_from_index(
+                    self.event_form.mt_interruptable_index,
+                    "music_transition options.interruptable",
+                )?;
+                let offset_mode = offset_mode_from_index(self.event_form.mt_offset_mode_index)?;
+                let blend_mode = blend_mode_from_index(self.event_form.mt_blend_mode_index)?;
+
+                input.target = target;
+                input.target_region = Some(target_region);
+                input.transition_region_name =
+                    optional_trimmed(&self.event_form.transition_region_name);
+                if quantize.is_some()
+                    || quantize_interval.is_some()
+                    || crossfade_duration.is_some()
+                    || tail_duration.is_some()
+                    || interruptable.is_some()
+                    || offset_mode.is_some()
+                    || blend_mode.is_some()
+                {
+                    input.transition_options = Some(MusicTransitionOptions {
+                        quantize,
+                        quantize_interval,
+                        crossfade_duration,
+                        tail_duration,
+                        interruptable,
+                        offset_mode,
+                        blend_mode,
+                    });
+                }
+            }
+            "play_stinger" => {
+                let target = self.event_form.target.trim().to_string();
+                if target.is_empty() {
+                    return Err("play_stinger target Sound ID is required.".to_string());
+                }
+                let quantize = parse_optional_quantize_from_fields(
+                    self.event_form.stinger_quantize_index,
+                    self.event_form.stinger_grid_division_index,
+                    &self.event_form.stinger_pulse_offset,
+                    "play_stinger quantize",
+                )?;
+                input.target = target;
+                input.quantize = quantize;
+                input.reference_track_id =
+                    optional_trimmed(&self.event_form.stinger_reference_track_id);
+            }
+            _ => unreachable!("event_action_type_from_index only returns the 16 supported types"),
         }
 
         Ok(input)
@@ -5468,6 +6002,45 @@ impl DesktopController {
                 "set_rtpc" => {
                     self.event_form.rtpc_param = act.param.unwrap_or(act.target);
                     self.event_form.rtpc_value = format_opt_f64(act.value);
+                }
+                "start_loop" => {
+                    self.event_form.target = act.target;
+                    self.event_form.start_region = act.start_region.unwrap_or_default();
+                }
+                "stop_loop" => {
+                    self.event_form.target = act.target;
+                }
+                "music_transition" => {
+                    self.event_form.target = act.target;
+                    self.event_form.target_region = act.target_region.unwrap_or_default();
+                    self.event_form.transition_region_name =
+                        act.transition_region_name.unwrap_or_default();
+                    if let Some(opts) = act.transition_options {
+                        let (q_idx, div_idx, pulse) = decompose_optional_quantize(opts.quantize);
+                        self.event_form.mt_quantize_index = q_idx;
+                        self.event_form.mt_grid_division_index = div_idx;
+                        self.event_form.mt_pulse_offset = pulse;
+                        self.event_form.mt_quantize_interval =
+                            format_opt_f64(opts.quantize_interval);
+                        self.event_form.mt_crossfade_duration =
+                            format_opt_f64(opts.crossfade_duration);
+                        self.event_form.mt_tail_duration = format_opt_f64(opts.tail_duration);
+                        self.event_form.mt_interruptable_index =
+                            index_from_tri_bool(opts.interruptable);
+                        self.event_form.mt_offset_mode_index =
+                            index_from_offset_mode(opts.offset_mode);
+                        self.event_form.mt_blend_mode_index =
+                            index_from_blend_mode(opts.blend_mode);
+                    }
+                }
+                "play_stinger" => {
+                    self.event_form.target = act.target;
+                    let (q_idx, div_idx, pulse) = decompose_optional_quantize(act.quantize);
+                    self.event_form.stinger_quantize_index = q_idx;
+                    self.event_form.stinger_grid_division_index = div_idx;
+                    self.event_form.stinger_pulse_offset = pulse;
+                    self.event_form.stinger_reference_track_id =
+                        act.reference_track_id.unwrap_or_default();
                 }
                 _ => {}
             }
@@ -5732,6 +6305,907 @@ impl DesktopController {
             }
             Err(err) => self.handle_operation_error(err),
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Interactive Music FSM Authoring (Milestone 8.2b)
+    // ------------------------------------------------------------------
+
+    pub fn music_fsm_enabled(&self) -> bool {
+        self.snapshot.music_fsm.is_some()
+    }
+
+    pub fn available_music_state_ids(&self) -> Vec<String> {
+        self.snapshot
+            .music_fsm
+            .as_ref()
+            .map_or_default(|fsm| fsm.states.keys().cloned().collect())
+    }
+
+    pub fn active_music_state_id(&self) -> Option<&str> {
+        let fsm = self.snapshot.music_fsm.as_ref()?;
+        let trimmed = self.music_fsm_form.state_id.trim();
+        if !trimmed.is_empty() && fsm.states.contains_key(trimmed) {
+            return Some(trimmed);
+        }
+        let selected = self
+            .music_fsm_form
+            .selected_state_id
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("");
+        if !selected.is_empty() && fsm.states.contains_key(selected) {
+            return Some(selected);
+        }
+        None
+    }
+
+    pub fn explorer_music_states(&self) -> Vec<(&String, &MusicStateNode)> {
+        let Some(ref fsm) = self.snapshot.music_fsm else {
+            return Vec::new();
+        };
+        let needle = self.explorer_filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return fsm.states.iter().collect();
+        }
+        fsm.states
+            .iter()
+            .filter(|(state_id, node)| matches_music_state_filter(state_id, node, &needle))
+            .collect()
+    }
+
+    fn music_fsm_input_from_snapshot(&self) -> MusicFsmInput {
+        match self.snapshot.music_fsm {
+            Some(ref fsm) => MusicFsmInput {
+                initial_state: fsm.initial_state.clone(),
+                global_edges: fsm.global_edges.clone(),
+                states: fsm.states.clone(),
+            },
+            None => MusicFsmInput::default(),
+        }
+    }
+
+    pub fn reset_music_fsm_form(&mut self) {
+        self.music_fsm_form = MusicFsmFormState::default();
+        self.music_state_rename_input.clear();
+    }
+
+    fn clear_music_fsm_condition_draft(&mut self) {
+        self.music_fsm_form.selected_condition_index = None;
+        self.music_fsm_form.cond_param_draft.clear();
+        self.music_fsm_form.cond_operator_index = CONDITION_OP_GTE_INDEX;
+        self.music_fsm_form.cond_value_draft = "0.5".to_string();
+        self.music_fsm_form.cond_hysteresis_draft.clear();
+    }
+
+    fn clear_music_fsm_edge_draft(&mut self) {
+        self.music_fsm_form.selected_edge_index = None;
+        self.music_fsm_form.edge_target_state.clear();
+        self.music_fsm_form.edge_sync_rule_index = QUANTIZE_NEXT_BAR_INDEX;
+        self.music_fsm_form.edge_sync_grid_division_index = GRID_DIVISION_QUARTER_INDEX;
+        self.music_fsm_form.edge_sync_pulse_offset.clear();
+        self.music_fsm_form.edge_transition_region.clear();
+        self.music_fsm_form.edge_stinger_id.clear();
+        self.music_fsm_form.edge_crossfade_duration.clear();
+        self.music_fsm_form.edge_interruptable = true;
+        self.music_fsm_form.edge_conditions.clear();
+        self.clear_music_fsm_condition_draft();
+    }
+
+    pub fn enable_music_fsm(&mut self) {
+        if self.music_fsm_enabled() {
+            self.set_status_info("Music FSM is already enabled.");
+            return;
+        }
+        match self.core.set_music_fsm(MusicFsmInput::default()) {
+            Ok(()) => {
+                self.finish_mutation("Enabled Interactive Music FSM.");
+                self.start_new_music_state();
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn clear_music_fsm(&mut self) {
+        if !self.music_fsm_enabled() {
+            self.set_status_info("Music FSM is already disabled.");
+            return;
+        }
+        match self.core.clear_music_fsm() {
+            Ok(()) => {
+                self.reset_music_fsm_form();
+                self.finish_mutation(
+                    "Cleared Interactive Music FSM (music-fsm.json / MusicFSM.ts will be omitted on export).",
+                );
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn pick_music_fsm_initial_state(&mut self, selection: &str) {
+        if !self.music_fsm_enabled() {
+            self.set_error_banner("Enable Music FSM before setting an initial state.");
+            return;
+        }
+        let state_ids = self.available_music_state_ids();
+        let next_initial = decode_reference_picker_selection(selection, &state_ids);
+        let mut input = self.music_fsm_input_from_snapshot();
+        input.initial_state = next_initial.clone();
+        match self.core.set_music_fsm(input) {
+            Ok(()) => {
+                self.finish_mutation(format!("Set Music FSM initial state to '{next_initial}'."));
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn start_new_music_state(&mut self) {
+        self.active_tab = TAB_MUSIC_FSM;
+        self.explorer_music_fsm_expanded = true;
+        let default_sound = self
+            .snapshot
+            .music_fsm
+            .as_ref()
+            .and_then(|fsm| fsm.states.values().next().map(|n| n.sound_id.clone()))
+            .filter(|id| !id.is_empty())
+            .or_else(|| self.available_smart_loop_sound_ids().into_iter().next())
+            .unwrap_or_default();
+        let default_region = if default_sound.is_empty() {
+            String::new()
+        } else {
+            let (loop_ids, _, _) = self.saved_smart_loop_partitioned_regions(&default_sound);
+            loop_ids.into_iter().next().unwrap_or_default()
+        };
+        self.music_fsm_form.state_id.clear();
+        self.music_fsm_form.selected_state_id = None;
+        self.music_fsm_form.state_sound_id = default_sound;
+        self.music_fsm_form.state_sequencer_region = default_region;
+        self.music_fsm_form.state_active_snapshot.clear();
+        self.music_state_rename_input.clear();
+        self.clear_music_fsm_edge_draft();
+        self.set_status_info("Ready to add a new Music FSM state.");
+    }
+
+    pub fn select_music_state(&mut self, state_id: &str) {
+        let trimmed = state_id.trim();
+        let Some(node) = self
+            .snapshot
+            .music_fsm
+            .as_ref()
+            .and_then(|fsm| fsm.states.get(trimmed))
+            .cloned()
+        else {
+            return;
+        };
+        self.music_fsm_form.state_id = trimmed.to_string();
+        self.music_fsm_form.selected_state_id = Some(trimmed.to_string());
+        self.music_fsm_form.state_sound_id = node.sound_id;
+        self.music_fsm_form.state_sequencer_region = node.sequencer_region;
+        self.music_fsm_form.state_active_snapshot = node.active_snapshot.unwrap_or_default();
+        self.music_fsm_form.edge_scope = MUSIC_FSM_EDGE_SCOPE_STATE;
+        self.music_state_rename_input.clear();
+        self.clear_music_fsm_edge_draft();
+    }
+
+    pub fn explorer_select_music_state(&mut self, state_id: &str) {
+        self.active_tab = TAB_MUSIC_FSM;
+        self.explorer_music_fsm_expanded = true;
+        if let Some(ref fsm) = self.snapshot.music_fsm
+            && let Some(node) = fsm.states.get(state_id)
+        {
+            let needle = self.explorer_filter.trim().to_lowercase();
+            if !needle.is_empty() && !matches_music_state_filter(state_id, node, &needle) {
+                self.explorer_filter.clear();
+            }
+            self.select_music_state(state_id);
+            self.set_status_info(format!("Selected Music FSM state '{state_id}'."));
+        }
+    }
+
+    pub fn save_music_state(&mut self) {
+        if !self.music_fsm_enabled() {
+            self.set_error_banner("Enable Music FSM before saving a state.");
+            return;
+        }
+        let state_id = self.music_fsm_form.state_id.trim().to_string();
+        if state_id.is_empty() {
+            self.set_error_banner("Enter a State ID before saving.");
+            return;
+        }
+        let sound_id = self.music_fsm_form.state_sound_id.trim().to_string();
+        if sound_id.is_empty() {
+            self.set_error_banner("Select a SmartLoop Track for this Music FSM state.");
+            return;
+        }
+        let sequencer_region = self
+            .music_fsm_form
+            .state_sequencer_region
+            .trim()
+            .to_string();
+        if sequencer_region.is_empty() {
+            self.set_error_banner("Select a Sequencer Region for this Music FSM state.");
+            return;
+        }
+        let active_snapshot = optional_trimmed(&self.music_fsm_form.state_active_snapshot);
+
+        let mut input = self.music_fsm_input_from_snapshot();
+        let existing_edges = input
+            .states
+            .get(&state_id)
+            .map_or_default(|node| node.edges.clone());
+        let is_update = input.states.contains_key(&state_id);
+        input.states.insert(
+            state_id.clone(),
+            MusicStateNode {
+                id: state_id.clone(),
+                sound_id,
+                sequencer_region,
+                active_snapshot,
+                edges: existing_edges,
+            },
+        );
+        if input.initial_state.trim().is_empty() {
+            input.initial_state = state_id.clone();
+        }
+        match self.core.set_music_fsm(input) {
+            Ok(()) => {
+                let verb = if is_update { "Updated" } else { "Added" };
+                self.finish_mutation(format!("{verb} Music FSM state '{state_id}'."));
+                self.select_music_state(&state_id);
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn remove_music_state(&mut self, state_id: &str) {
+        if !self.music_fsm_enabled() {
+            return;
+        }
+        let trimmed = state_id.trim();
+        let mut input = self.music_fsm_input_from_snapshot();
+        if input.states.remove(trimmed).is_none() {
+            self.set_error_banner(format!("Music FSM state '{trimmed}' was not found."));
+            return;
+        }
+        if input.initial_state == trimmed {
+            input.initial_state = input.states.keys().next().cloned().unwrap_or_default();
+        }
+        let was_selected = self.music_fsm_form.selected_state_id.as_deref() == Some(trimmed)
+            || self.music_fsm_form.state_id.trim() == trimmed;
+        match self.core.set_music_fsm(input) {
+            Ok(()) => {
+                self.finish_mutation(format!("Removed Music FSM state '{trimmed}'."));
+                if was_selected {
+                    if let Some(first_state) = self.available_music_state_ids().into_iter().next() {
+                        self.select_music_state(&first_state);
+                    } else {
+                        self.start_new_music_state();
+                    }
+                }
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn rename_selected_music_state(&mut self, new_id: &str) {
+        let Some(old_id) = self.active_music_state_id().map(ToString::to_string) else {
+            self.set_error_banner("Select an existing Music FSM state before renaming.");
+            return;
+        };
+        match self.core.rename_music_state(&old_id, new_id) {
+            Ok(outcome) if !outcome.changed => {
+                self.set_status_info(format!(
+                    "Music FSM state ID is already '{}' (no changes made).",
+                    outcome.old_id
+                ));
+            }
+            Ok(outcome) => {
+                self.finish_mutation(format_rename_banner("Music FSM state", &outcome));
+                if let Some(ref fsm) = self.snapshot.music_fsm
+                    && let Some(node) = fsm.states.get(&outcome.new_id)
+                {
+                    let needle = self.explorer_filter.trim().to_lowercase();
+                    if !needle.is_empty()
+                        && !matches_music_state_filter(&outcome.new_id, node, &needle)
+                    {
+                        self.explorer_filter.clear();
+                    }
+                }
+                self.select_music_state(&outcome.new_id);
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn select_music_fsm_edge_scope(&mut self, scope: i32) {
+        self.music_fsm_form.edge_scope = if scope == MUSIC_FSM_EDGE_SCOPE_GLOBAL {
+            MUSIC_FSM_EDGE_SCOPE_GLOBAL
+        } else {
+            MUSIC_FSM_EDGE_SCOPE_STATE
+        };
+        self.clear_music_fsm_edge_draft();
+    }
+
+    fn load_music_fsm_edge_into_draft(&mut self, scope: i32, idx: usize) -> bool {
+        let edge = match self.snapshot.music_fsm.as_ref() {
+            Some(fsm) if scope == MUSIC_FSM_EDGE_SCOPE_GLOBAL => fsm.global_edges.get(idx).cloned(),
+            Some(fsm) => {
+                let state_id = self.active_music_state_id();
+                state_id.and_then(|id| fsm.states.get(id)?.edges.get(idx).cloned())
+            }
+            None => None,
+        };
+        let Some(edge) = edge else {
+            return false;
+        };
+        let (sync_idx, div_idx, pulse) = decompose_quantize(edge.sync_rule);
+        self.music_fsm_form.edge_scope = scope;
+        self.music_fsm_form.selected_edge_index = Some(idx);
+        self.music_fsm_form.edge_target_state = edge.target_state;
+        self.music_fsm_form.edge_sync_rule_index = sync_idx;
+        self.music_fsm_form.edge_sync_grid_division_index = div_idx;
+        self.music_fsm_form.edge_sync_pulse_offset = pulse;
+        self.music_fsm_form.edge_transition_region =
+            edge.transition_region_name.unwrap_or_default();
+        self.music_fsm_form.edge_stinger_id = edge.stinger_id.unwrap_or_default();
+        self.music_fsm_form.edge_crossfade_duration = format_opt_f64(edge.crossfade_duration);
+        self.music_fsm_form.edge_interruptable = edge.interruptable;
+        self.music_fsm_form.edge_conditions = edge.conditions;
+        self.clear_music_fsm_condition_draft();
+        true
+    }
+
+    pub fn select_music_fsm_edge(&mut self, index: i32) {
+        let Ok(idx) = usize::try_from(index) else {
+            self.set_error_banner(format!("Invalid Music FSM edge index {index}."));
+            return;
+        };
+        let scope = self.music_fsm_form.edge_scope;
+        if self.load_music_fsm_edge_into_draft(scope, idx) {
+            self.set_status_info(format!("Editing Music FSM edge #{}.", idx + 1));
+        } else {
+            self.set_error_banner(format!("Music FSM edge #{} was not found.", idx + 1));
+        }
+    }
+
+    pub fn cancel_music_fsm_edge_edit(&mut self) {
+        self.clear_music_fsm_edge_draft();
+        self.set_status_info("Cancelled Music FSM edge edit.");
+    }
+
+    pub fn commit_music_fsm_edge(&mut self) {
+        if !self.music_fsm_enabled() {
+            self.set_error_banner("Enable Music FSM before adding or updating edges.");
+            return;
+        }
+        let target_state = self.music_fsm_form.edge_target_state.trim().to_string();
+        if target_state.is_empty() {
+            self.set_error_banner("Select a Target State for this transition edge.");
+            return;
+        }
+        let sync_rule = match parse_quantize_from_fields(
+            self.music_fsm_form.edge_sync_rule_index,
+            self.music_fsm_form.edge_sync_grid_division_index,
+            &self.music_fsm_form.edge_sync_pulse_offset,
+            "Music FSM edge syncRule",
+        ) {
+            Ok(rule) => rule,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let crossfade_duration = match parse_optional_f64(
+            &self.music_fsm_form.edge_crossfade_duration,
+            "Music FSM edge crossfade (ms)",
+        ) {
+            Ok(Some(v)) if !v.is_finite() || v < 0.0 => {
+                self.set_error_banner(format!(
+                    "Music FSM edge crossfade (ms) must be finite and >= 0.0, got {v}."
+                ));
+                return;
+            }
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+
+        let edge = MusicTransitionEdge {
+            target_state,
+            conditions: self.music_fsm_form.edge_conditions.clone(),
+            sync_rule,
+            interruptable: self.music_fsm_form.edge_interruptable,
+            crossfade_duration,
+            transition_region_name: optional_trimmed(&self.music_fsm_form.edge_transition_region),
+            stinger_id: optional_trimmed(&self.music_fsm_form.edge_stinger_id),
+        };
+
+        let scope = self.music_fsm_form.edge_scope;
+        let selected_idx = self.music_fsm_form.selected_edge_index;
+        let mut input = self.music_fsm_input_from_snapshot();
+        let target_vec = if scope == MUSIC_FSM_EDGE_SCOPE_GLOBAL {
+            &mut input.global_edges
+        } else {
+            let Some(state_id) = self.active_music_state_id().map(ToString::to_string) else {
+                self.set_error_banner("Save or select a Music FSM state before editing its edges.");
+                return;
+            };
+            let Some(node) = input.states.get_mut(&state_id) else {
+                self.set_error_banner(format!("Music FSM state '{state_id}' was not found."));
+                return;
+            };
+            &mut node.edges
+        };
+
+        let action_word = if let Some(idx) = selected_idx
+            && idx < target_vec.len()
+        {
+            target_vec[idx] = edge;
+            "Updated"
+        } else {
+            target_vec.push(edge);
+            "Added"
+        };
+
+        let scope_label = if scope == MUSIC_FSM_EDGE_SCOPE_GLOBAL {
+            "global edge"
+        } else {
+            "state edge"
+        };
+        match self.core.set_music_fsm(input) {
+            Ok(()) => {
+                self.clear_music_fsm_edge_draft();
+                self.finish_mutation(format!("{action_word} Music FSM {scope_label}."));
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn remove_music_fsm_edge(&mut self, index: i32) {
+        let Ok(idx) = usize::try_from(index) else {
+            self.set_error_banner(format!("Invalid Music FSM edge index {index}."));
+            return;
+        };
+        let scope = self.music_fsm_form.edge_scope;
+        let mut input = self.music_fsm_input_from_snapshot();
+        let target_vec = if scope == MUSIC_FSM_EDGE_SCOPE_GLOBAL {
+            &mut input.global_edges
+        } else {
+            let Some(state_id) = self.active_music_state_id().map(ToString::to_string) else {
+                return;
+            };
+            let Some(node) = input.states.get_mut(&state_id) else {
+                return;
+            };
+            &mut node.edges
+        };
+        if idx >= target_vec.len() {
+            self.set_error_banner(format!("Music FSM edge #{} was not found.", idx + 1));
+            return;
+        }
+        target_vec.remove(idx);
+        match self.core.set_music_fsm(input) {
+            Ok(()) => {
+                if self.music_fsm_form.selected_edge_index == Some(idx) {
+                    self.clear_music_fsm_edge_draft();
+                } else if let Some(sel) = self.music_fsm_form.selected_edge_index
+                    && sel > idx
+                {
+                    self.music_fsm_form.selected_edge_index = Some(sel - 1);
+                }
+                self.finish_mutation(format!("Removed Music FSM edge #{}.", idx + 1));
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn move_music_fsm_edge_up(&mut self, index: i32) {
+        self.move_music_fsm_edge(index, true);
+    }
+
+    pub fn move_music_fsm_edge_down(&mut self, index: i32) {
+        self.move_music_fsm_edge(index, false);
+    }
+
+    fn move_music_fsm_edge(&mut self, index: i32, move_earlier: bool) {
+        let Ok(idx) = usize::try_from(index) else {
+            self.set_error_banner(format!("Invalid Music FSM edge index {index}."));
+            return;
+        };
+        let scope = self.music_fsm_form.edge_scope;
+        let mut input = self.music_fsm_input_from_snapshot();
+        let target_vec = if scope == MUSIC_FSM_EDGE_SCOPE_GLOBAL {
+            &mut input.global_edges
+        } else {
+            let Some(state_id) = self.active_music_state_id().map(ToString::to_string) else {
+                return;
+            };
+            let Some(node) = input.states.get_mut(&state_id) else {
+                return;
+            };
+            &mut node.edges
+        };
+        if idx >= target_vec.len() {
+            return;
+        }
+        let new_idx = if move_earlier {
+            if idx == 0 {
+                return;
+            }
+            idx - 1
+        } else {
+            if idx + 1 >= target_vec.len() {
+                return;
+            }
+            idx + 1
+        };
+        target_vec.swap(idx, new_idx);
+        match self.core.set_music_fsm(input) {
+            Ok(()) => {
+                if self.music_fsm_form.selected_edge_index == Some(idx) {
+                    self.music_fsm_form.selected_edge_index = Some(new_idx);
+                } else if self.music_fsm_form.selected_edge_index == Some(new_idx) {
+                    self.music_fsm_form.selected_edge_index = Some(idx);
+                }
+                self.finish_mutation(format!(
+                    "Moved Music FSM edge #{} to #{}.",
+                    idx + 1,
+                    new_idx + 1
+                ));
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn select_music_fsm_condition(&mut self, index: i32) {
+        let Ok(idx) = usize::try_from(index) else {
+            return;
+        };
+        let Some(cond) = self.music_fsm_form.edge_conditions.get(idx).cloned() else {
+            return;
+        };
+        self.music_fsm_form.selected_condition_index = Some(idx);
+        self.music_fsm_form.cond_param_draft = cond.param;
+        self.music_fsm_form.cond_operator_index = index_from_condition_operator(cond.operator);
+        self.music_fsm_form.cond_value_draft = cond.value.to_string();
+        self.music_fsm_form.cond_hysteresis_draft = format_opt_f64(cond.hysteresis);
+    }
+
+    pub fn cancel_music_fsm_condition_edit(&mut self) {
+        self.clear_music_fsm_condition_draft();
+    }
+
+    pub fn commit_music_fsm_condition(&mut self) {
+        let param = self.music_fsm_form.cond_param_draft.trim().to_string();
+        if param.is_empty() {
+            self.set_error_banner("Condition RTPC Param ID is required.");
+            return;
+        }
+        let operator = match condition_operator_from_index(self.music_fsm_form.cond_operator_index)
+        {
+            Ok(op) => op,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let value =
+            match parse_required_f64(&self.music_fsm_form.cond_value_draft, "Condition value") {
+                Ok(v) if v.is_finite() => v,
+                Ok(v) => {
+                    self.set_error_banner(format!("Condition value must be finite, got {v}."));
+                    return;
+                }
+                Err(msg) => {
+                    self.set_error_banner(msg);
+                    return;
+                }
+            };
+        let hysteresis = match parse_optional_f64(
+            &self.music_fsm_form.cond_hysteresis_draft,
+            "Condition hysteresis",
+        ) {
+            Ok(Some(h)) if !h.is_finite() || h < 0.0 => {
+                self.set_error_banner(format!(
+                    "Condition hysteresis must be finite and >= 0.0, got {h}."
+                ));
+                return;
+            }
+            Ok(h) => h,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let cond = EventActionCondition::new(param, operator, value, hysteresis);
+        if let Some(idx) = self.music_fsm_form.selected_condition_index
+            && idx < self.music_fsm_form.edge_conditions.len()
+        {
+            self.music_fsm_form.edge_conditions[idx] = cond;
+            self.set_status_info(format!(
+                "Updated edge condition #{} (click Update/Add Edge to commit).",
+                idx + 1
+            ));
+        } else {
+            self.music_fsm_form.edge_conditions.push(cond);
+            self.set_status_info("Added edge condition (click Update/Add Edge to commit).");
+        }
+        self.clear_music_fsm_condition_draft();
+    }
+
+    pub fn remove_music_fsm_condition(&mut self, index: i32) {
+        let Ok(idx) = usize::try_from(index) else {
+            return;
+        };
+        if idx >= self.music_fsm_form.edge_conditions.len() {
+            return;
+        }
+        self.music_fsm_form.edge_conditions.remove(idx);
+        if self.music_fsm_form.selected_condition_index == Some(idx) {
+            self.clear_music_fsm_condition_draft();
+        } else if let Some(sel) = self.music_fsm_form.selected_condition_index
+            && sel > idx
+        {
+            self.music_fsm_form.selected_condition_index = Some(sel - 1);
+        }
+        self.set_status_info("Removed edge condition (click Update/Add Edge to commit).");
+    }
+
+    fn reconcile_music_fsm_form(&mut self) {
+        let Some(ref fsm) = self.snapshot.music_fsm else {
+            self.reset_music_fsm_form();
+            return;
+        };
+        let prev_state_id = self.music_fsm_form.selected_state_id.clone().or_else(|| {
+            let id = self.music_fsm_form.state_id.trim();
+            (!id.is_empty()).then(|| id.to_string())
+        });
+        let prev_scope = self.music_fsm_form.edge_scope;
+        let prev_edge_idx = self.music_fsm_form.selected_edge_index;
+
+        if let Some(ref state_id) = prev_state_id
+            && fsm.states.contains_key(state_id)
+        {
+            self.select_music_state(state_id);
+        } else if let Some(first_state) = fsm.states.keys().next().cloned() {
+            self.select_music_state(&first_state);
+        } else {
+            self.music_fsm_form.state_id.clear();
+            self.music_fsm_form.selected_state_id = None;
+            self.music_fsm_form.state_sequencer_region.clear();
+            self.music_fsm_form.state_active_snapshot.clear();
+        }
+        self.music_fsm_form.edge_scope = prev_scope;
+        if let Some(edge_idx) = prev_edge_idx {
+            let _ = self.load_music_fsm_edge_into_draft(prev_scope, edge_idx);
+        }
+    }
+
+    fn reload_music_fsm_after_cross_rename(&mut self) {
+        if self.music_fsm_enabled() {
+            self.reconcile_music_fsm_form();
+        }
+    }
+
+    pub fn music_fsm_initial_state_picker(&self) -> ReferencePickerOptions {
+        let current = self
+            .snapshot
+            .music_fsm
+            .as_ref()
+            .map_or_default(|fsm| fsm.initial_state.as_str());
+        build_reference_picker_options(&self.available_music_state_ids(), current, false)
+    }
+
+    pub fn music_fsm_state_sound_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_smart_loop_sound_ids(),
+            &self.music_fsm_form.state_sound_id,
+            false,
+        )
+    }
+
+    pub fn pick_music_fsm_state_sound(&mut self, selection: &str) {
+        let loop_ids = self.available_smart_loop_sound_ids();
+        self.music_fsm_form.state_sound_id =
+            decode_reference_picker_selection(selection, &loop_ids);
+    }
+
+    pub fn music_fsm_state_region_picker(&self) -> ReferencePickerOptions {
+        let (loop_ids, transition_ids, _) =
+            self.saved_smart_loop_partitioned_regions(&self.music_fsm_form.state_sound_id);
+        build_role_filtered_region_picker_options(
+            &loop_ids,
+            &transition_ids,
+            &self.music_fsm_form.state_sequencer_region,
+            RegionPickerRole::Loop,
+            false,
+        )
+    }
+
+    pub fn pick_music_fsm_state_region(&mut self, selection: &str) {
+        let (loop_ids, _, _) =
+            self.saved_smart_loop_partitioned_regions(&self.music_fsm_form.state_sound_id);
+        self.music_fsm_form.state_sequencer_region =
+            decode_role_filtered_region_selection(selection, &loop_ids);
+    }
+
+    pub fn music_fsm_state_snapshot_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_snapshot_ids(),
+            &self.music_fsm_form.state_active_snapshot,
+            true,
+        )
+    }
+
+    pub fn pick_music_fsm_state_snapshot(&mut self, selection: &str) {
+        let snap_ids = self.available_snapshot_ids();
+        self.music_fsm_form.state_active_snapshot =
+            decode_reference_picker_selection(selection, &snap_ids);
+    }
+
+    pub fn music_fsm_edge_target_state_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_music_state_ids(),
+            &self.music_fsm_form.edge_target_state,
+            false,
+        )
+    }
+
+    pub fn pick_music_fsm_edge_target_state(&mut self, selection: &str) {
+        let state_ids = self.available_music_state_ids();
+        self.music_fsm_form.edge_target_state =
+            decode_reference_picker_selection(selection, &state_ids);
+    }
+
+    fn music_fsm_edge_target_sound_id(&self) -> Option<&str> {
+        let fsm = self.snapshot.music_fsm.as_ref()?;
+        let target = self.music_fsm_form.edge_target_state.trim();
+        fsm.states.get(target).map(|node| node.sound_id.as_str())
+    }
+
+    pub fn music_fsm_edge_transition_region_picker(&self) -> ReferencePickerOptions {
+        let target_sound = self.music_fsm_edge_target_sound_id().unwrap_or("");
+        let (loop_ids, transition_ids, _) = self.saved_smart_loop_partitioned_regions(target_sound);
+        build_role_filtered_region_picker_options(
+            &loop_ids,
+            &transition_ids,
+            &self.music_fsm_form.edge_transition_region,
+            RegionPickerRole::Transition,
+            true,
+        )
+    }
+
+    pub fn pick_music_fsm_edge_transition_region(&mut self, selection: &str) {
+        let target_sound = self.music_fsm_edge_target_sound_id().unwrap_or("");
+        let (_, transition_ids, _) = self.saved_smart_loop_partitioned_regions(target_sound);
+        self.music_fsm_form.edge_transition_region =
+            decode_role_filtered_region_selection(selection, &transition_ids);
+    }
+
+    pub fn music_fsm_edge_no_transition_hint(&self) -> String {
+        let Some(target_sound) = self.music_fsm_edge_target_sound_id() else {
+            return String::new();
+        };
+        let (loop_ids, transition_ids, is_sl) =
+            self.saved_smart_loop_partitioned_regions(target_sound);
+        if !is_sl {
+            return String::new();
+        }
+        format_no_transition_regions_hint(
+            target_sound,
+            !loop_ids.is_empty() || !transition_ids.is_empty(),
+            transition_ids.len(),
+        )
+    }
+
+    pub fn music_fsm_edge_stinger_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_sound_ids(),
+            &self.music_fsm_form.edge_stinger_id,
+            true,
+        )
+    }
+
+    pub fn pick_music_fsm_edge_stinger(&mut self, selection: &str) {
+        let sound_ids = self.available_sound_ids();
+        self.music_fsm_form.edge_stinger_id =
+            decode_reference_picker_selection(selection, &sound_ids);
+    }
+
+    pub fn music_fsm_cond_param_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_rtpc_param_ids(),
+            &self.music_fsm_form.cond_param_draft,
+            false,
+        )
+    }
+
+    pub fn pick_music_fsm_cond_param(&mut self, selection: &str) {
+        let param_ids = self.available_rtpc_param_ids();
+        self.music_fsm_form.cond_param_draft =
+            decode_reference_picker_selection(selection, &param_ids);
+    }
+
+    pub fn music_fsm_state_cards(&self) -> Vec<MusicFsmStateCardView> {
+        let Some(ref fsm) = self.snapshot.music_fsm else {
+            return Vec::new();
+        };
+        let active_id = self.active_music_state_id();
+        fsm.states
+            .iter()
+            .map(|(state_id, node)| {
+                let edges_summary = if node.edges.is_empty() {
+                    "No outgoing edges".to_string()
+                } else {
+                    node.edges
+                        .iter()
+                        .map(format_music_edge_chip)
+                        .collect::<Vec<_>>()
+                        .join("   ")
+                };
+                MusicFsmStateCardView {
+                    id: state_id.clone(),
+                    is_initial: fsm.initial_state == *state_id,
+                    sound_id: node.sound_id.clone(),
+                    sequencer_region: node.sequencer_region.clone(),
+                    active_snapshot: node.active_snapshot.clone().unwrap_or_default(),
+                    edge_count: node.edges.len() as i32,
+                    edges_summary,
+                    selected: active_id == Some(state_id.as_str()),
+                }
+            })
+            .collect()
+    }
+
+    pub fn music_fsm_global_edge_chips(&self) -> Vec<String> {
+        self.snapshot.music_fsm.as_ref().map_or_default(|fsm| {
+            fsm.global_edges
+                .iter()
+                .map(format_music_edge_chip)
+                .collect()
+        })
+    }
+
+    pub fn music_fsm_active_edge_rows(&self) -> Vec<MusicFsmEdgeRowView> {
+        let edges: &[MusicTransitionEdge] = match self.snapshot.music_fsm.as_ref() {
+            Some(fsm) if self.music_fsm_form.edge_scope == MUSIC_FSM_EDGE_SCOPE_GLOBAL => {
+                &fsm.global_edges
+            }
+            Some(fsm) => self
+                .active_music_state_id()
+                .and_then(|id| fsm.states.get(id))
+                .map_or_default(|node| node.edges.as_slice()),
+            None => &[],
+        };
+        let total = edges.len();
+        edges
+            .iter()
+            .enumerate()
+            .map(|(idx, edge)| MusicFsmEdgeRowView {
+                index: idx as i32,
+                label: format!("#{}", idx + 1),
+                summary: format_music_edge_summary(edge),
+                selected: self.music_fsm_form.selected_edge_index == Some(idx),
+                can_move_up: idx > 0,
+                can_move_down: idx + 1 < total,
+            })
+            .collect()
+    }
+
+    pub fn music_fsm_condition_rows(&self) -> Vec<MusicFsmConditionRowView> {
+        self.music_fsm_form
+            .edge_conditions
+            .iter()
+            .enumerate()
+            .map(|(idx, cond)| MusicFsmConditionRowView {
+                index: idx as i32,
+                label: format!("#{}", idx + 1),
+                summary: format_condition_summary(cond),
+                selected: self.music_fsm_form.selected_condition_index == Some(idx),
+            })
+            .collect()
     }
 
     pub fn reset_rtpc_form(&mut self) {
@@ -6422,6 +7896,7 @@ impl DesktopController {
             TAB_SNAPSHOTS => self.explorer_snapshots_expanded = !self.explorer_snapshots_expanded,
             TAB_EVENTS => self.explorer_events_expanded = !self.explorer_events_expanded,
             TAB_RTPC => self.explorer_rtpc_expanded = !self.explorer_rtpc_expanded,
+            TAB_MUSIC_FSM => self.explorer_music_fsm_expanded = !self.explorer_music_fsm_expanded,
             TAB_ASSETS => self.explorer_assets_expanded = !self.explorer_assets_expanded,
             _ => {}
         }
@@ -6436,6 +7911,7 @@ impl DesktopController {
             TAB_SNAPSHOTS => self.explorer_snapshots_expanded = expanded,
             TAB_EVENTS => self.explorer_events_expanded = expanded,
             TAB_RTPC => self.explorer_rtpc_expanded = expanded,
+            TAB_MUSIC_FSM => self.explorer_music_fsm_expanded = expanded,
             TAB_ASSETS => self.explorer_assets_expanded = expanded,
             _ => {}
         }
@@ -6515,6 +7991,15 @@ impl DesktopController {
             TAB_SNAPSHOTS => self.start_new_snapshot(),
             TAB_EVENTS => self.start_new_event(),
             TAB_RTPC => self.start_new_rtpc_param(),
+            TAB_MUSIC_FSM => {
+                if !self.music_fsm_enabled() {
+                    self.active_tab = TAB_MUSIC_FSM;
+                    self.explorer_music_fsm_expanded = true;
+                    self.enable_music_fsm();
+                } else {
+                    self.start_new_music_state();
+                }
+            }
             TAB_ASSETS => self.start_new_asset(),
             TAB_EXPORT => self.active_tab = TAB_EXPORT,
             _ => {}
@@ -6641,6 +8126,7 @@ impl DesktopController {
             TAB_SNAPSHOTS => self.active_snapshot_id().map(ToString::to_string),
             TAB_EVENTS => self.active_event_id().map(ToString::to_string),
             TAB_RTPC => self.active_rtpc_id().map(ToString::to_string),
+            TAB_MUSIC_FSM => self.active_music_state_id().map(ToString::to_string),
             TAB_ASSETS => {
                 let stem = self.asset_form.stem.trim();
                 self.snapshot
@@ -7105,23 +8591,99 @@ impl DesktopController {
                     ));
                 }
             }
-            _ => {
-                self.active_tab = TAB_EXPORT;
-                if field_path.starts_with("sequencer") {
+            "music_state" => {
+                self.active_tab = TAB_MUSIC_FSM;
+                self.explorer_music_fsm_expanded = true;
+                if let Some(edge_idx) = parse_music_fsm_global_edge_index(field_path) {
+                    self.music_fsm_form.edge_scope = MUSIC_FSM_EDGE_SCOPE_GLOBAL;
+                    let _ =
+                        self.load_music_fsm_edge_into_draft(MUSIC_FSM_EDGE_SCOPE_GLOBAL, edge_idx);
                     self.set_status_info(format!(
-                        "Jumped to Project & Export sequencer settings ({field_path}) ({}).",
+                        "Jumped to Music FSM global edge #{} ({}).",
+                        edge_idx + 1,
                         diag.code
                     ));
-                } else if field_path.is_empty() {
+                } else if let Some((state_id, maybe_edge_idx)) =
+                    parse_music_fsm_state_and_edge(field_path)
+                {
+                    if let Some(ref fsm) = self.snapshot.music_fsm
+                        && let Some(node) = fsm.states.get(&state_id)
+                    {
+                        if !explorer_needle.is_empty()
+                            && !matches_music_state_filter(&state_id, node, &explorer_needle)
+                        {
+                            self.explorer_filter.clear();
+                        }
+                        self.select_music_state(&state_id);
+                        if let Some(edge_idx) = maybe_edge_idx {
+                            self.music_fsm_form.edge_scope = MUSIC_FSM_EDGE_SCOPE_STATE;
+                            let _ = self.load_music_fsm_edge_into_draft(
+                                MUSIC_FSM_EDGE_SCOPE_STATE,
+                                edge_idx,
+                            );
+                            self.set_status_info(format!(
+                                "Jumped to Music FSM state '{state_id}' edge #{} ({}).",
+                                edge_idx + 1,
+                                diag.code
+                            ));
+                        } else {
+                            self.set_status_info(format!(
+                                "Jumped to Music FSM state '{state_id}' ({}).",
+                                diag.code
+                            ));
+                        }
+                    } else {
+                        self.set_status_info(format!(
+                            "Switched to Music FSM tab; state '{state_id}' is not in the current project ({}).",
+                            diag.code
+                        ));
+                    }
+                } else if let Some(ref fsm) = self.snapshot.music_fsm
+                    && let Some(node) = fsm.states.get(entity_id)
+                {
+                    if !explorer_needle.is_empty()
+                        && !matches_music_state_filter(entity_id, node, &explorer_needle)
+                    {
+                        self.explorer_filter.clear();
+                    }
+                    self.select_music_state(entity_id);
                     self.set_status_info(format!(
-                        "Switched to Export tab for diagnostic '{}'.",
+                        "Jumped to Music FSM state '{entity_id}' ({}).",
                         diag.code
                     ));
                 } else {
                     self.set_status_info(format!(
-                        "Switched to Export tab for diagnostic '{}' ({field_path}).",
+                        "Switched to Music FSM tab for diagnostic '{}' ({field_path}).",
                         diag.code
                     ));
+                }
+            }
+            _ => {
+                if field_path.starts_with("music_fsm") {
+                    self.active_tab = TAB_MUSIC_FSM;
+                    self.explorer_music_fsm_expanded = true;
+                    self.set_status_info(format!(
+                        "Jumped to Music FSM ({field_path}) ({}).",
+                        diag.code
+                    ));
+                } else {
+                    self.active_tab = TAB_EXPORT;
+                    if field_path.starts_with("sequencer") {
+                        self.set_status_info(format!(
+                            "Jumped to Project & Export sequencer settings ({field_path}) ({}).",
+                            diag.code
+                        ));
+                    } else if field_path.is_empty() {
+                        self.set_status_info(format!(
+                            "Switched to Export tab for diagnostic '{}'.",
+                            diag.code
+                        ));
+                    } else {
+                        self.set_status_info(format!(
+                            "Switched to Export tab for diagnostic '{}' ({field_path}).",
+                            diag.code
+                        ));
+                    }
                 }
             }
         }
@@ -7185,6 +8747,11 @@ impl DesktopController {
             self.select_rtpc_param(&first_rtpc);
         } else {
             self.reset_rtpc_form();
+        }
+        if let Some(first_state) = self.available_music_state_ids().into_iter().next() {
+            self.select_music_state(&first_state);
+        } else {
+            self.reset_music_fsm_form();
         }
         if let Some(first_asset) = self.snapshot.assets.first().map(|a| a.stem.clone()) {
             self.select_asset(&first_asset);
@@ -7361,16 +8928,18 @@ impl DesktopController {
         self.sync_rtpc_draft_for_context(RtpcEditorContext::Bus, prev_bus_rtpc_target);
         self.sync_rtpc_draft_for_context(RtpcEditorContext::SnapshotBus, prev_snap_rtpc_target);
         self.sync_rtpc_draft_for_context(RtpcEditorContext::Sound, prev_sound_rtpc_target);
+        self.reconcile_music_fsm_form();
         self.clear_rename_inputs();
     }
 
-    fn clear_rename_inputs(&mut self) {
+    pub fn clear_rename_inputs(&mut self) {
         self.bus_rename_input.clear();
         self.sound_rename_input.clear();
         self.sound_form.smart_loop_region_rename_input.clear();
         self.bank_rename_input.clear();
         self.snapshot_rename_input.clear();
         self.event_rename_input.clear();
+        self.music_state_rename_input.clear();
         self.rtpc_rename_input.clear();
     }
 
@@ -7536,6 +9105,25 @@ impl DesktopController {
             {
                 self.sound_form.smart_loop_selected_region_id = Some(to.to_string());
             }
+            if self.music_fsm_form.state_sound_id.trim() == sound_id
+                && self.music_fsm_form.state_sequencer_region.trim() == from
+            {
+                self.music_fsm_form.state_sequencer_region = to.to_string();
+            }
+            if self.music_fsm_form.edge_transition_region.trim() == from {
+                self.music_fsm_form.edge_transition_region = to.to_string();
+            }
+            if self.event_form.target.trim() == sound_id {
+                if self.event_form.start_region.trim() == from {
+                    self.event_form.start_region = to.to_string();
+                }
+                if self.event_form.target_region.trim() == from {
+                    self.event_form.target_region = to.to_string();
+                }
+                if self.event_form.transition_region_name.trim() == from {
+                    self.event_form.transition_region_name = to.to_string();
+                }
+            }
             return;
         }
         let Some((kind, old_id, new_id)) = parse_rename_history_label(label) else {
@@ -7568,6 +9156,15 @@ impl DesktopController {
                 if self.sound_form.scatterer_sync_reference_track_id.trim() == from {
                     self.sound_form.scatterer_sync_reference_track_id = to.to_string();
                 }
+                if self.music_fsm_form.state_sound_id.trim() == from {
+                    self.music_fsm_form.state_sound_id = to.to_string();
+                }
+                if self.music_fsm_form.edge_stinger_id.trim() == from {
+                    self.music_fsm_form.edge_stinger_id = to.to_string();
+                }
+                if self.event_form.stinger_reference_track_id.trim() == from {
+                    self.event_form.stinger_reference_track_id = to.to_string();
+                }
             }
             "bank" => {
                 if self.bank_form.id.trim() == from {
@@ -7584,6 +9181,9 @@ impl DesktopController {
                 if self.mixer_preview_snapshot_id.trim() == from {
                     self.mixer_preview_snapshot_id = to.to_string();
                 }
+                if self.music_fsm_form.state_active_snapshot.trim() == from {
+                    self.music_fsm_form.state_active_snapshot = to.to_string();
+                }
             }
             "event" => {
                 if self.event_form.id.trim() == from {
@@ -7591,6 +9191,17 @@ impl DesktopController {
                 }
                 if self.event_form.selected_event_id.trim() == from {
                     self.event_form.selected_event_id = to.to_string();
+                }
+            }
+            "musicFSM state" => {
+                if self.music_fsm_form.state_id.trim() == from {
+                    self.music_fsm_form.state_id = to.to_string();
+                }
+                if self.music_fsm_form.selected_state_id.as_deref() == Some(from) {
+                    self.music_fsm_form.selected_state_id = Some(to.to_string());
+                }
+                if self.music_fsm_form.edge_target_state.trim() == from {
+                    self.music_fsm_form.edge_target_state = to.to_string();
                 }
             }
             "RTPC param" => {
@@ -7608,6 +9219,14 @@ impl DesktopController {
                 }
                 if self.event_form.condition_param.trim() == from {
                     self.event_form.condition_param = to.to_string();
+                }
+                if self.music_fsm_form.cond_param_draft.trim() == from {
+                    self.music_fsm_form.cond_param_draft = to.to_string();
+                }
+                for cond in &mut self.music_fsm_form.edge_conditions {
+                    if cond.param.trim() == from {
+                        cond.param = to.to_string();
+                    }
                 }
             }
             _ => {}
@@ -7737,6 +9356,7 @@ impl DesktopController {
                 if let Some(bank_id) = prev_bank_id {
                     self.select_bank(&bank_id);
                 }
+                self.reload_music_fsm_after_cross_rename();
                 self.reload_selected_event_after_cross_rename();
             }
             Err(err) => self.handle_operation_error(err),
@@ -7832,6 +9452,7 @@ impl DesktopController {
                     &prev_send_target,
                 );
                 self.snapshot_rename_input.clear();
+                self.reload_music_fsm_after_cross_rename();
                 self.reload_selected_event_after_cross_rename();
             }
             Err(err) => self.handle_operation_error(err),
@@ -7942,6 +9563,10 @@ impl DesktopController {
                     if self.event_form.condition_param.trim() == old_id {
                         self.event_form.condition_param = outcome.new_id.clone();
                     }
+                }
+                self.reload_music_fsm_after_cross_rename();
+                if self.music_fsm_form.cond_param_draft.trim() == old_id {
+                    self.music_fsm_form.cond_param_draft = outcome.new_id.clone();
                 }
                 for draft in [
                     &mut self.bus_rtpc_draft,
@@ -8104,45 +9729,57 @@ impl DesktopController {
     }
 
     pub fn smart_loop_magnet_region_picker(&self) -> ReferencePickerOptions {
-        build_reference_picker_options(
-            &self.smart_loop_region_ids(),
+        build_role_filtered_region_picker_options(
+            &self.smart_loop_loop_region_ids(),
+            &self.smart_loop_transition_region_ids(),
             &self.sound_form.smart_loop_magnet_region_draft,
+            RegionPickerRole::Loop,
             false,
         )
     }
 
     pub fn pick_smart_loop_magnet_region(&mut self, selection: &str) {
-        let region_ids = self.smart_loop_region_ids();
+        let loop_ids = self.smart_loop_loop_region_ids();
         self.sound_form.smart_loop_magnet_region_draft =
-            decode_reference_picker_selection(selection, &region_ids);
+            decode_role_filtered_region_selection(selection, &loop_ids);
     }
 
     pub fn smart_loop_magnet_target_region_picker(&self) -> ReferencePickerOptions {
-        build_reference_picker_options(
-            &self.smart_loop_region_ids(),
+        build_role_filtered_region_picker_options(
+            &self.smart_loop_loop_region_ids(),
+            &self.smart_loop_transition_region_ids(),
             &self.sound_form.smart_loop_magnet_target_region_draft,
+            RegionPickerRole::Loop,
             false,
         )
     }
 
     pub fn pick_smart_loop_magnet_target_region(&mut self, selection: &str) {
-        let region_ids = self.smart_loop_region_ids();
+        let loop_ids = self.smart_loop_loop_region_ids();
         self.sound_form.smart_loop_magnet_target_region_draft =
-            decode_reference_picker_selection(selection, &region_ids);
+            decode_role_filtered_region_selection(selection, &loop_ids);
     }
 
     pub fn smart_loop_magnet_transition_region_picker(&self) -> ReferencePickerOptions {
-        build_reference_picker_options(
-            &self.smart_loop_region_ids(),
+        build_role_filtered_region_picker_options(
+            &self.smart_loop_loop_region_ids(),
+            &self.smart_loop_transition_region_ids(),
             &self.sound_form.smart_loop_magnet_transition_region_draft,
+            RegionPickerRole::Transition,
             true,
         )
     }
 
     pub fn pick_smart_loop_magnet_transition_region(&mut self, selection: &str) {
-        let region_ids = self.smart_loop_region_ids();
+        let transition_ids = self.smart_loop_transition_region_ids();
         self.sound_form.smart_loop_magnet_transition_region_draft =
-            decode_reference_picker_selection(selection, &region_ids);
+            decode_role_filtered_region_selection(selection, &transition_ids);
+    }
+
+    pub fn smart_loop_magnet_no_transition_hint(&self) -> String {
+        let has_any = !self.sound_form.smart_loop_regions.is_empty();
+        let tr_count = self.smart_loop_transition_region_ids().len();
+        format_no_transition_regions_hint(self.sound_form.id.trim(), has_any, tr_count)
     }
 
     pub fn smart_loop_magnet_cond_param_picker(&self) -> ReferencePickerOptions {
@@ -8205,7 +9842,11 @@ impl DesktopController {
             EVENT_ACTION_PLAY_INDEX
             | EVENT_ACTION_STOP_INDEX
             | EVENT_ACTION_PAUSE_INDEX
-            | EVENT_ACTION_RESUME_INDEX => self.available_sound_ids(),
+            | EVENT_ACTION_RESUME_INDEX
+            | EVENT_ACTION_PLAY_STINGER_INDEX => self.available_sound_ids(),
+            EVENT_ACTION_START_LOOP_INDEX
+            | EVENT_ACTION_STOP_LOOP_INDEX
+            | EVENT_ACTION_MUSIC_TRANSITION_INDEX => self.available_smart_loop_sound_ids(),
             EVENT_ACTION_TRIGGER_EVENT_INDEX => self.available_event_ids(),
             EVENT_ACTION_LOAD_BANK_INDEX | EVENT_ACTION_UNLOAD_BANK_INDEX => {
                 self.available_bank_ids()
@@ -8222,6 +9863,86 @@ impl DesktopController {
     pub fn pick_event_target(&mut self, selection: &str) {
         let available_ids = self.event_target_available_ids();
         self.event_form.target = decode_reference_picker_selection(selection, &available_ids);
+    }
+
+    pub fn event_start_region_picker(&self) -> ReferencePickerOptions {
+        let (loop_ids, transition_ids, _) =
+            self.saved_smart_loop_partitioned_regions(&self.event_form.target);
+        build_role_filtered_region_picker_options(
+            &loop_ids,
+            &transition_ids,
+            &self.event_form.start_region,
+            RegionPickerRole::Loop,
+            false,
+        )
+    }
+
+    pub fn pick_event_start_region(&mut self, selection: &str) {
+        let (loop_ids, _, _) = self.saved_smart_loop_partitioned_regions(&self.event_form.target);
+        self.event_form.start_region = decode_role_filtered_region_selection(selection, &loop_ids);
+    }
+
+    pub fn event_target_region_picker(&self) -> ReferencePickerOptions {
+        let (loop_ids, transition_ids, _) =
+            self.saved_smart_loop_partitioned_regions(&self.event_form.target);
+        build_role_filtered_region_picker_options(
+            &loop_ids,
+            &transition_ids,
+            &self.event_form.target_region,
+            RegionPickerRole::Loop,
+            false,
+        )
+    }
+
+    pub fn pick_event_target_region(&mut self, selection: &str) {
+        let (loop_ids, _, _) = self.saved_smart_loop_partitioned_regions(&self.event_form.target);
+        self.event_form.target_region = decode_role_filtered_region_selection(selection, &loop_ids);
+    }
+
+    pub fn event_transition_region_picker(&self) -> ReferencePickerOptions {
+        let (loop_ids, transition_ids, _) =
+            self.saved_smart_loop_partitioned_regions(&self.event_form.target);
+        build_role_filtered_region_picker_options(
+            &loop_ids,
+            &transition_ids,
+            &self.event_form.transition_region_name,
+            RegionPickerRole::Transition,
+            true,
+        )
+    }
+
+    pub fn pick_event_transition_region(&mut self, selection: &str) {
+        let (_, transition_ids, _) =
+            self.saved_smart_loop_partitioned_regions(&self.event_form.target);
+        self.event_form.transition_region_name =
+            decode_role_filtered_region_selection(selection, &transition_ids);
+    }
+
+    pub fn event_music_transition_no_transition_hint(&self) -> String {
+        let (loop_ids, transition_ids, is_sl) =
+            self.saved_smart_loop_partitioned_regions(&self.event_form.target);
+        if !is_sl {
+            return String::new();
+        }
+        format_no_transition_regions_hint(
+            self.event_form.target.trim(),
+            !loop_ids.is_empty() || !transition_ids.is_empty(),
+            transition_ids.len(),
+        )
+    }
+
+    pub fn event_stinger_ref_track_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_smart_loop_sound_ids(),
+            &self.event_form.stinger_reference_track_id,
+            true,
+        )
+    }
+
+    pub fn pick_event_stinger_ref_track(&mut self, selection: &str) {
+        let loop_ids = self.available_smart_loop_sound_ids();
+        self.event_form.stinger_reference_track_id =
+            decode_reference_picker_selection(selection, &loop_ids);
     }
 
     pub fn event_snapshot_name_picker(&self) -> ReferencePickerOptions {
@@ -9035,7 +10756,7 @@ impl DesktopController {
     }
 
     pub fn select_tab(&mut self, tab: i32) {
-        if (TAB_BUSES..=TAB_RTPC).contains(&tab) {
+        if (TAB_BUSES..=TAB_MUSIC_FSM).contains(&tab) {
             self.active_tab = tab;
         }
     }
@@ -9563,6 +11284,117 @@ fn decode_reference_picker_selection(selection: &str, available_ids: &[String]) 
     } else {
         selection.trim().to_string()
     }
+}
+
+/// Builds a role-filtered `SmartLoop` region picker that lists ONLY regions matching `role`
+/// while preserving any existing mismatched or missing saved value visibly with an explicit prefix.
+pub fn build_role_filtered_region_picker_options(
+    loop_regions: &[String],
+    transition_regions: &[String],
+    current_value: &str,
+    role: RegionPickerRole,
+    optional: bool,
+) -> ReferencePickerOptions {
+    let (preferred, alternate, mismatch_prefix) = match role {
+        RegionPickerRole::Loop => (loop_regions, transition_regions, PICKER_TRANSITION_PREFIX),
+        RegionPickerRole::Transition => (
+            transition_regions,
+            loop_regions,
+            PICKER_NON_TRANSITION_PREFIX,
+        ),
+    };
+    let trimmed = current_value.trim();
+    if trimmed.is_empty() || preferred.iter().any(|id| id == trimmed) {
+        return build_reference_picker_options(preferred, trimmed, optional);
+    }
+
+    let prefix = if alternate.iter().any(|id| id == trimmed) {
+        mismatch_prefix
+    } else {
+        PICKER_MISSING_PREFIX
+    };
+    let mut options = Vec::with_capacity(preferred.len() + 2);
+    let selected_index = if optional {
+        options.push(PICKER_NONE_LABEL.to_string());
+        1
+    } else {
+        0
+    };
+    options.push(format!("{prefix}{trimmed}"));
+    options.extend(preferred.iter().cloned());
+    ReferencePickerOptions {
+        options,
+        selected_index,
+        is_missing: true,
+    }
+}
+
+fn decode_role_filtered_region_selection(selection: &str, preferred: &[String]) -> String {
+    if preferred.iter().any(|id| id == selection) {
+        selection.to_string()
+    } else if selection == PICKER_NONE_LABEL {
+        String::new()
+    } else if let Some(raw) = selection.strip_prefix(PICKER_TRANSITION_PREFIX) {
+        raw.to_string()
+    } else if let Some(raw) = selection.strip_prefix(PICKER_NON_TRANSITION_PREFIX) {
+        raw.to_string()
+    } else if let Some(raw) = selection.strip_prefix(PICKER_MISSING_PREFIX) {
+        raw.to_string()
+    } else {
+        selection.trim().to_string()
+    }
+}
+
+fn format_no_transition_regions_hint(
+    sound_id: &str,
+    has_any_regions: bool,
+    transition_count: usize,
+) -> String {
+    if transition_count > 0 || (!has_any_regions && sound_id.is_empty()) {
+        return String::new();
+    }
+    if sound_id.is_empty() {
+        "No regions are marked as Transition Regions yet (check 'Transition Region (Studio-only)' on bridge regions).".to_string()
+    } else {
+        format!(
+            "SmartLoop '{sound_id}' has no regions marked as Transition Regions (check 'Transition Region (Studio-only)' on bridge regions)."
+        )
+    }
+}
+
+fn matches_music_state_filter(state_id: &str, node: &MusicStateNode, needle_lower: &str) -> bool {
+    contains_case_insensitive(state_id, needle_lower)
+        || contains_case_insensitive(&node.sound_id, needle_lower)
+        || contains_case_insensitive(&node.sequencer_region, needle_lower)
+        || node
+            .active_snapshot
+            .as_deref()
+            .is_some_and(|s| contains_case_insensitive(s, needle_lower))
+        || node
+            .edges
+            .iter()
+            .any(|e| contains_case_insensitive(&e.target_state, needle_lower))
+}
+
+fn parse_music_fsm_global_edge_index(field_path: &str) -> Option<usize> {
+    let after_bracket = field_path.strip_prefix("music_fsm.globalEdges[")?;
+    let (idx_str, _) = after_bracket.split_once(']')?;
+    idx_str.parse::<usize>().ok()
+}
+
+fn parse_music_fsm_state_and_edge(field_path: &str) -> Option<(String, Option<usize>)> {
+    let rest = field_path.strip_prefix("music_fsm.states.")?;
+    if rest.is_empty() {
+        return None;
+    }
+    if let Some((state_id, edge_tail)) = rest.split_once(".edges[") {
+        let edge_idx = edge_tail
+            .split_once(']')
+            .and_then(|(idx_str, _)| idx_str.parse::<usize>().ok());
+        return (!state_id.is_empty()).then(|| (state_id.to_string(), edge_idx));
+    }
+    let state_id = rest.split('.').next()?;
+    (!state_id.is_empty()).then(|| (state_id.to_string(), None))
 }
 
 fn contains_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
@@ -15767,10 +17599,10 @@ mod tests {
         );
         assert_eq!(
             format_event_action_summary(&mixed_view.actions[2]),
-            "start_loop(bgm_loop) (deferred)"
+            "start_loop(bgm_loop, region=intro)"
         );
 
-        // Selecting set_rtpc now loads into the M7.1b editor; only the 4 M8 music actions remain guarded read-only.
+        // Selecting set_rtpc and all 4 music actions now loads directly into their typed editors.
         ctrl.select_event("mixed_evt");
         ctrl.select_event_action(1);
         assert!(!ctrl.status_is_error);
@@ -15780,40 +17612,29 @@ mod tests {
         assert_eq!(ctrl.event_form.rtpc_value, "80");
         assert!(ctrl.selected_deferred_event_action_notice().is_empty());
 
-        for (idx, expected_target, expected_type) in [
-            (2, "bgm_loop", "start_loop"),
-            (3, "bgm_loop", "stop_loop"),
-            (4, "bgm_loop", "music_transition"),
-            (5, "sting", "play_stinger"),
+        for (idx, expected_target, expected_idx) in [
+            (2, "bgm_loop", EVENT_ACTION_START_LOOP_INDEX),
+            (3, "bgm_loop", EVENT_ACTION_STOP_LOOP_INDEX),
+            (4, "bgm_loop", EVENT_ACTION_MUSIC_TRANSITION_INDEX),
+            (5, "sting", EVENT_ACTION_PLAY_STINGER_INDEX),
         ] {
             ctrl.select_event_action(idx);
             assert!(!ctrl.status_is_error);
             assert!(!ctrl.has_unsaved_changes);
+            assert_eq!(ctrl.event_form.action_index, expected_idx);
             assert_eq!(ctrl.event_form.target, expected_target);
-            let notice = ctrl.selected_deferred_event_action_notice();
-            assert!(
-                notice.contains(expected_type),
-                "expected deferred notice for {expected_type}, got: {notice}"
-            );
-
-            // Attempting to save over a deferred action refuses cleanly with zero mutation.
-            let before_events = ctrl.snapshot.events.clone();
-            ctrl.save_event_action();
-            assert!(ctrl.status_is_error);
-            assert!(!ctrl.has_unsaved_changes);
-            assert_eq!(ctrl.snapshot.events, before_events);
+            assert!(ctrl.selected_deferred_event_action_notice().is_empty());
         }
 
-        // Attempting unindexed save over a single-action deferred event also refuses with zero mutation.
-        let before_events = ctrl.snapshot.events.clone();
+        // Unindexed save over single_deferred updates it cleanly (all 16 event actions are first-class).
         ctrl.event_form.id = "single_deferred".to_string();
         ctrl.event_form.selected_action_index = None;
         ctrl.event_form.action_index = EVENT_ACTION_PLAY_INDEX;
         ctrl.event_form.target = "click".to_string();
         ctrl.save_event_action();
-        assert!(ctrl.status_is_error);
-        assert!(!ctrl.has_unsaved_changes);
-        assert_eq!(ctrl.snapshot.events, before_events);
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        ctrl.undo();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
 
         // Editing play/stop action #0 in mixed_evt preserves or updates delay, probability, and tags.
         ctrl.select_event("mixed_evt");
@@ -21863,23 +23684,20 @@ mod tests {
         m8_ctrl.open_project();
         assert!(!m8_ctrl.status_is_error, "{}", m8_ctrl.status_banner);
         let snap_before = m8_ctrl.snapshot.events.clone();
-        for music_action in [
-            "start_loop",
-            "stop_loop",
-            "music_transition",
-            "play_stinger",
+        for (music_action, expected_idx) in [
+            ("start_loop", EVENT_ACTION_START_LOOP_INDEX),
+            ("stop_loop", EVENT_ACTION_STOP_LOOP_INDEX),
+            ("music_transition", EVENT_ACTION_MUSIC_TRANSITION_INDEX),
+            ("play_stinger", EVENT_ACTION_PLAY_STINGER_INDEX),
         ] {
             let evt_id = format!("m8_{music_action}");
             m8_ctrl.select_event(&evt_id);
             m8_ctrl.select_event_action(0);
-            let notice = m8_ctrl.selected_deferred_event_action_notice();
             assert!(
-                notice.contains("M8 (Music)") && notice.contains(music_action),
-                "unexpected notice for {music_action}: {notice}"
+                m8_ctrl.selected_deferred_event_action_notice().is_empty(),
+                "expected no deferred notice for {music_action}"
             );
-            m8_ctrl.save_event_action();
-            assert!(m8_ctrl.status_is_error);
-            assert!(m8_ctrl.status_banner.contains("read-only"));
+            assert_eq!(m8_ctrl.event_form.action_index, expected_idx);
             assert_eq!(m8_ctrl.snapshot.events, snap_before);
         }
         let _ = fs::remove_dir_all(&root);
@@ -24183,17 +26001,684 @@ mod tests {
                 .contains("bridge")
         );
 
-        // All 4 music event actions remain guarded read-only in the M8.1b event editor.
-        for evt_id in ["ev_start", "ev_stop", "ev_trans", "ev_sting"] {
+        // All 4 music event actions are now editable first-class variants (no read-only notice).
+        for (evt_id, expected_idx) in [
+            ("ev_start", EVENT_ACTION_START_LOOP_INDEX),
+            ("ev_stop", EVENT_ACTION_STOP_LOOP_INDEX),
+            ("ev_trans", EVENT_ACTION_MUSIC_TRANSITION_INDEX),
+            ("ev_sting", EVENT_ACTION_PLAY_STINGER_INDEX),
+        ] {
             reloaded.select_event(evt_id);
             reloaded.select_event_action(0);
-            assert!(!reloaded.selected_deferred_event_action_notice().is_empty());
+            assert!(reloaded.selected_deferred_event_action_notice().is_empty());
+            assert_eq!(reloaded.event_form.action_index, expected_idx);
             reloaded.save_event_action();
-            assert!(reloaded.status_is_error);
-            assert!(reloaded.status_banner.contains("read-only"));
+            assert!(!reloaded.status_is_error, "{}", reloaded.status_banner);
         }
         assert_eq!(reloaded.core.project().unwrap().events, original_events);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn desktop_controller_m8_2b_smart_loop_transition_checkbox_and_role_filtered_pickers() {
+        let mut ctrl = DesktopController::new();
+        ctrl.core
+            .upsert_rtpc_param_from_input(RtpcParamUpsertInput {
+                id: "intensity".to_string(),
+                default_value: Some(0.0),
+                attack: None,
+                release: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_smart_loop_sound_from_input(SmartLoopSoundInput {
+                id: "score".to_string(),
+                bus_id: "master".to_string(),
+                asset_stem: Some("score".to_string()),
+                source_path: Some("score.wav".to_string()),
+                bank_id: Some("music_bank".to_string()),
+                manifest_priority_high: true,
+                chunk_is_looping: true,
+                regions: BTreeMap::from([
+                    (
+                        "explore".to_string(),
+                        SmartLoopRegionInput::new(0.0, 44_100.0, 0.0, 0.0),
+                    ),
+                    (
+                        "combat".to_string(),
+                        SmartLoopRegionInput::new(44_100.0, 88_200.0, 0.0, 0.0),
+                    ),
+                ]),
+                bpm: Some(120.0),
+                beats_per_bar: Some(4.0),
+                crossfade: Some(100.0),
+                magnets: Vec::new(),
+            })
+            .unwrap();
+        ctrl.refresh_snapshot("loaded", false);
+        ctrl.select_sound("score");
+
+        // Hint appears when no regions are marked as transition regions.
+        assert!(!ctrl.smart_loop_magnet_no_transition_hint().is_empty());
+
+        // Add a transition region via the checkbox draft.
+        ctrl.sound_form.smart_loop_region_id_draft = "bridge".to_string();
+        ctrl.sound_form.smart_loop_region_start_draft = "22050".to_string();
+        ctrl.sound_form.smart_loop_region_end_draft = "44100".to_string();
+        ctrl.sound_form.smart_loop_region_is_transition_draft = true;
+        ctrl.commit_smart_loop_region();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert!(
+            ctrl.sound_form
+                .smart_loop_transition_regions
+                .contains("bridge")
+        );
+        assert!(ctrl.smart_loop_magnet_no_transition_hint().is_empty());
+
+        // Timeline segment reflects is_transition flag and [TRN] label.
+        let timeline = ctrl.smart_loop_timeline_view();
+        let bridge_seg = timeline
+            .segments
+            .iter()
+            .find(|s| s.region_id == "bridge")
+            .unwrap();
+        assert!(bridge_seg.is_transition);
+        assert!(bridge_seg.label.starts_with("[TRN] bridge"));
+        let explore_seg = timeline
+            .segments
+            .iter()
+            .find(|s| s.region_id == "explore")
+            .unwrap();
+        assert!(!explore_seg.is_transition);
+
+        // Role-filtered magnet pickers exclude mismatched roles.
+        let src_picker = ctrl.smart_loop_magnet_region_picker();
+        assert!(src_picker.options.contains(&"explore".to_string()));
+        assert!(src_picker.options.contains(&"combat".to_string()));
+        assert!(!src_picker.options.contains(&"bridge".to_string()));
+
+        let tr_picker = ctrl.smart_loop_magnet_transition_region_picker();
+        assert_eq!(tr_picker.options, vec!["(none)", "bridge"]);
+        assert!(!tr_picker.is_missing);
+
+        // Mismatched existing values are visibly preserved with explicit prefixes.
+        ctrl.sound_form.smart_loop_magnet_region_draft = "bridge".to_string();
+        let mismatched_src = ctrl.smart_loop_magnet_region_picker();
+        assert!(mismatched_src.is_missing);
+        assert_eq!(mismatched_src.options[0], "(transition) bridge");
+        ctrl.pick_smart_loop_magnet_region("(transition) bridge");
+        assert_eq!(ctrl.sound_form.smart_loop_magnet_region_draft, "bridge");
+
+        ctrl.sound_form.smart_loop_magnet_transition_region_draft = "explore".to_string();
+        let mismatched_tr = ctrl.smart_loop_magnet_transition_region_picker();
+        assert!(mismatched_tr.is_missing);
+        assert_eq!(mismatched_tr.options[1], "(non-transition) explore");
+        ctrl.pick_smart_loop_magnet_transition_region("(non-transition) explore");
+        assert_eq!(
+            ctrl.sound_form.smart_loop_magnet_transition_region_draft,
+            "explore"
+        );
+
+        ctrl.sound_form.smart_loop_magnet_target_region_draft = "ghost".to_string();
+        let missing_target = ctrl.smart_loop_magnet_target_region_picker();
+        assert!(missing_target.is_missing);
+        assert_eq!(missing_target.options[0], "(missing) ghost");
+
+        // Toggling transition checkbox off persists cleanly on save.
+        ctrl.select_smart_loop_region("bridge");
+        assert!(ctrl.sound_form.smart_loop_region_is_transition_draft);
+        ctrl.sound_form.smart_loop_region_is_transition_draft = false;
+        ctrl.commit_smart_loop_region();
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert!(
+            !ctrl.core.project().unwrap().sounds["score"]
+                .smart_loop
+                .as_ref()
+                .unwrap()
+                .transition_regions
+                .contains("bridge")
+        );
+    }
+
+    #[test]
+    fn desktop_controller_m8_2b_music_fsm_lifecycle_edges_rename_and_undo_redo() {
+        let mut ctrl = DesktopController::new();
+        ctrl.core
+            .upsert_rtpc_param_from_input(RtpcParamUpsertInput {
+                id: "tension".to_string(),
+                default_value: Some(0.0),
+                attack: None,
+                release: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_snapshot_bus_gain(SnapshotBusGainInput {
+                snapshot_id: "combat_mix".to_string(),
+                bus_id: "master".to_string(),
+                gain: 0.9,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+                id: "sting".to_string(),
+                bus_id: "master".to_string(),
+                asset_stem: Some("sting".to_string()),
+                source_path: None,
+                bank_id: Some("music_bank".to_string()),
+                manifest_priority_high: false,
+                is_loop: false,
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                voice_priority: None,
+                voice_virtualization: None,
+                chunk_is_looping: false,
+                ducking: None,
+                tail: None,
+                spatial: None,
+                has_panner: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_smart_loop_sound_from_input(SmartLoopSoundInput {
+                id: "score".to_string(),
+                bus_id: "master".to_string(),
+                asset_stem: Some("score".to_string()),
+                source_path: None,
+                bank_id: Some("music_bank".to_string()),
+                manifest_priority_high: true,
+                chunk_is_looping: true,
+                regions: BTreeMap::from([
+                    (
+                        "explore".to_string(),
+                        SmartLoopRegionInput::new(0.0, 44_100.0, 0.0, 0.0),
+                    ),
+                    (
+                        "combat".to_string(),
+                        SmartLoopRegionInput::new(44_100.0, 88_200.0, 0.0, 0.0),
+                    ),
+                    (
+                        "bridge".to_string(),
+                        SmartLoopRegionInput::new(22_050.0, 44_100.0, 0.0, 0.0)
+                            .with_is_transition(true),
+                    ),
+                ]),
+                bpm: Some(120.0),
+                beats_per_bar: Some(4.0),
+                crossfade: None,
+                magnets: Vec::new(),
+            })
+            .unwrap();
+        ctrl.refresh_snapshot("loaded", false);
+        assert!(!ctrl.music_fsm_enabled());
+
+        // Enable Music FSM + single-step Undo/Redo.
+        ctrl.enable_music_fsm();
+        assert!(ctrl.music_fsm_enabled());
+        assert_eq!(ctrl.active_tab, TAB_MUSIC_FSM);
+        ctrl.undo();
+        assert!(!ctrl.music_fsm_enabled());
+        ctrl.redo();
+        assert!(ctrl.music_fsm_enabled());
+
+        // Add 'explore' state (becomes initialState automatically).
+        ctrl.music_fsm_form.state_id = "explore".to_string();
+        ctrl.pick_music_fsm_state_sound("score");
+        let reg_picker = ctrl.music_fsm_state_region_picker();
+        assert!(!reg_picker.options.contains(&"bridge".to_string()));
+        ctrl.pick_music_fsm_state_region("explore");
+        ctrl.save_music_state();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Add 'combat' state with activeSnapshot.
+        ctrl.start_new_music_state();
+        ctrl.music_fsm_form.state_id = "combat".to_string();
+        ctrl.pick_music_fsm_state_sound("score");
+        ctrl.pick_music_fsm_state_region("combat");
+        ctrl.pick_music_fsm_state_snapshot("combat_mix");
+        ctrl.save_music_state();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.available_music_state_ids(), vec!["combat", "explore"]);
+        assert_eq!(
+            ctrl.snapshot.music_fsm.as_ref().unwrap().initial_state,
+            "explore"
+        );
+
+        // Switch initial state cleanly.
+        ctrl.pick_music_fsm_initial_state("combat");
+        assert_eq!(
+            ctrl.snapshot.music_fsm.as_ref().unwrap().initial_state,
+            "combat"
+        );
+        ctrl.undo();
+        assert_eq!(
+            ctrl.snapshot.music_fsm.as_ref().unwrap().initial_state,
+            "explore"
+        );
+
+        // Add outgoing edge explore -> combat via bridge with stinger + RTPC condition.
+        ctrl.select_music_state("explore");
+        ctrl.pick_music_fsm_edge_target_state("combat");
+        let edge_tr_picker = ctrl.music_fsm_edge_transition_region_picker();
+        assert_eq!(edge_tr_picker.options, vec!["(none)", "bridge"]);
+        ctrl.pick_music_fsm_edge_transition_region("bridge");
+        ctrl.pick_music_fsm_edge_stinger("sting");
+        ctrl.music_fsm_form.edge_sync_rule_index = QUANTIZE_NEXT_GRID_INDEX;
+        ctrl.music_fsm_form.edge_sync_grid_division_index = GRID_DIVISION_EIGHTH_INDEX;
+        ctrl.music_fsm_form.edge_crossfade_duration = "250".to_string();
+        ctrl.music_fsm_form.edge_interruptable = true;
+        ctrl.pick_music_fsm_cond_param("tension");
+        ctrl.music_fsm_form.cond_operator_index = CONDITION_OP_GTE_INDEX;
+        ctrl.music_fsm_form.cond_value_draft = "0.7".to_string();
+        ctrl.commit_music_fsm_condition();
+        ctrl.commit_music_fsm_edge();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Add a global edge -> explore.
+        ctrl.select_music_fsm_edge_scope(MUSIC_FSM_EDGE_SCOPE_GLOBAL);
+        ctrl.pick_music_fsm_edge_target_state("explore");
+        ctrl.music_fsm_form.edge_sync_rule_index = QUANTIZE_NEXT_BAR_INDEX;
+        ctrl.pick_music_fsm_cond_param("tension");
+        ctrl.music_fsm_form.cond_operator_index = CONDITION_OP_LT_INDEX;
+        ctrl.music_fsm_form.cond_value_draft = "0.2".to_string();
+        ctrl.commit_music_fsm_condition();
+        ctrl.commit_music_fsm_edge();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.music_fsm_global_edge_chips().len(), 1);
+
+        // Rename 'explore' -> 'calm' atomically updates initialState & globalEdge target.
+        ctrl.select_music_state("explore");
+        ctrl.rename_selected_music_state("calm");
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        let fsm = ctrl.snapshot.music_fsm.as_ref().unwrap();
+        assert_eq!(fsm.initial_state, "calm");
+        assert!(fsm.states.contains_key("calm"));
+        assert!(!fsm.states.contains_key("explore"));
+        assert_eq!(fsm.states["calm"].id, "calm");
+        assert_eq!(fsm.global_edges[0].target_state, "calm");
+        assert_eq!(ctrl.active_music_state_id(), Some("calm"));
+
+        // Single-step Undo/Redo follows rename cleanly.
+        ctrl.undo();
+        assert_eq!(ctrl.active_music_state_id(), Some("explore"));
+        assert_eq!(
+            ctrl.snapshot.music_fsm.as_ref().unwrap().initial_state,
+            "explore"
+        );
+        ctrl.redo();
+        assert_eq!(ctrl.active_music_state_id(), Some("calm"));
+
+        // Clear Music FSM & single-step Undo/Redo.
+        ctrl.clear_music_fsm();
+        assert!(!ctrl.music_fsm_enabled());
+        ctrl.undo();
+        assert!(ctrl.music_fsm_enabled());
+        assert_eq!(ctrl.available_music_state_ids(), vec!["calm", "combat"]);
+        ctrl.redo();
+        assert!(!ctrl.music_fsm_enabled());
+        ctrl.undo();
+        assert!(ctrl.music_fsm_enabled());
+    }
+
+    #[test]
+    fn desktop_controller_m8_2b_all_four_music_event_actions_and_role_pickers() {
+        let mut ctrl = DesktopController::new();
+        ctrl.core
+            .upsert_rtpc_param_from_input(RtpcParamUpsertInput {
+                id: "phase".to_string(),
+                default_value: Some(0.0),
+                attack: None,
+                release: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+                id: "sting".to_string(),
+                bus_id: "master".to_string(),
+                asset_stem: Some("sting".to_string()),
+                source_path: None,
+                bank_id: Some("music_bank".to_string()),
+                manifest_priority_high: false,
+                is_loop: false,
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                voice_priority: None,
+                voice_virtualization: None,
+                chunk_is_looping: false,
+                ducking: None,
+                tail: None,
+                spatial: None,
+                has_panner: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_smart_loop_sound_from_input(SmartLoopSoundInput {
+                id: "score".to_string(),
+                bus_id: "master".to_string(),
+                asset_stem: Some("score".to_string()),
+                source_path: None,
+                bank_id: Some("music_bank".to_string()),
+                manifest_priority_high: true,
+                chunk_is_looping: true,
+                regions: BTreeMap::from([
+                    (
+                        "intro".to_string(),
+                        SmartLoopRegionInput::new(0.0, 44_100.0, 0.0, 0.0),
+                    ),
+                    (
+                        "boss".to_string(),
+                        SmartLoopRegionInput::new(44_100.0, 88_200.0, 0.0, 0.0),
+                    ),
+                    (
+                        "fill".to_string(),
+                        SmartLoopRegionInput::new(22_050.0, 44_100.0, 0.0, 0.0)
+                            .with_is_transition(true),
+                    ),
+                ]),
+                bpm: Some(120.0),
+                beats_per_bar: Some(4.0),
+                crossfade: None,
+                magnets: Vec::new(),
+            })
+            .unwrap();
+        ctrl.refresh_snapshot("loaded", false);
+
+        // 1. start_loop (SmartLoop-only target + loop-only region picker + shared metadata).
+        ctrl.event_form.id = "ev_music".to_string();
+        ctrl.set_event_action_type_index(EVENT_ACTION_START_LOOP_INDEX);
+        let sl_targets = ctrl.event_target_picker();
+        assert_eq!(sl_targets.options, vec!["(none)", "score"]);
+        ctrl.pick_event_target("score");
+        let start_regs = ctrl.event_start_region_picker();
+        assert!(start_regs.options.contains(&"intro".to_string()));
+        assert!(!start_regs.options.contains(&"fill".to_string()));
+        ctrl.pick_event_start_region("intro");
+        ctrl.event_form.delay = "25".to_string();
+        ctrl.event_form.probability = "0.9".to_string();
+        ctrl.event_form.tags = "music".to_string();
+        ctrl.event_form.condition_enabled = true;
+        ctrl.pick_event_condition_param("phase");
+        ctrl.event_form.condition_operator_index = CONDITION_OP_GTE_INDEX;
+        ctrl.event_form.condition_value = "1".to_string();
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // 2. stop_loop.
+        ctrl.reset_event_form();
+        ctrl.event_form.id = "ev_music".to_string();
+        ctrl.set_event_action_type_index(EVENT_ACTION_STOP_LOOP_INDEX);
+        ctrl.pick_event_target("score");
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // 3. music_transition (role-filtered targetRegion & transitionRegionName + options quirk flag).
+        ctrl.reset_event_form();
+        ctrl.event_form.id = "ev_music".to_string();
+        ctrl.set_event_action_type_index(EVENT_ACTION_MUSIC_TRANSITION_INDEX);
+        ctrl.pick_event_target("score");
+        let target_regs = ctrl.event_target_region_picker();
+        assert!(!target_regs.options.contains(&"fill".to_string()));
+        let trans_regs = ctrl.event_transition_region_picker();
+        assert_eq!(trans_regs.options, vec!["(none)", "fill"]);
+        ctrl.pick_event_target_region("boss");
+        ctrl.pick_event_transition_region("fill");
+        ctrl.event_form.mt_quantize_index = OPT_QUANTIZE_NEXT_BAR_INDEX;
+        assert!(ctrl.event_music_transition_interruptable_quirk_active());
+        ctrl.event_form.mt_interruptable_index = TRI_BOOL_TRUE_INDEX;
+        assert!(!ctrl.event_music_transition_interruptable_quirk_active());
+        ctrl.event_form.mt_crossfade_duration = "200".to_string();
+        ctrl.event_form.mt_offset_mode_index = SMART_LOOP_OFFSET_RELATIVE_INDEX;
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // 4. play_stinger (any sound target + optional quantize + SmartLoop referenceTrackId).
+        ctrl.reset_event_form();
+        ctrl.event_form.id = "ev_music".to_string();
+        ctrl.set_event_action_type_index(EVENT_ACTION_PLAY_STINGER_INDEX);
+        assert!(
+            ctrl.event_target_picker()
+                .options
+                .contains(&"sting".to_string())
+        );
+        ctrl.pick_event_target("sting");
+        ctrl.event_form.stinger_quantize_index = OPT_QUANTIZE_IMMEDIATE_INDEX;
+        ctrl.pick_event_stinger_ref_track("score");
+        ctrl.add_event_action();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Verify all 4 actions round-trip through snapshot and Undo/Redo cleanly.
+        let evt = ctrl
+            .snapshot
+            .events
+            .iter()
+            .find(|e| e.id == "ev_music")
+            .unwrap();
+        assert_eq!(evt.actions.len(), 4);
+        assert_eq!(evt.actions[0].action_type, "start_loop");
+        assert_eq!(evt.actions[0].start_region.as_deref(), Some("intro"));
+        assert_eq!(evt.actions[0].delay, Some(25.0));
+        assert_eq!(evt.actions[0].tags, vec!["music"]);
+        assert_eq!(evt.actions[1].action_type, "stop_loop");
+        assert_eq!(evt.actions[2].action_type, "music_transition");
+        assert_eq!(evt.actions[2].target_region.as_deref(), Some("boss"));
+        assert_eq!(
+            evt.actions[2].transition_region_name.as_deref(),
+            Some("fill")
+        );
+        assert_eq!(
+            evt.actions[2]
+                .transition_options
+                .as_ref()
+                .unwrap()
+                .interruptable,
+            Some(true)
+        );
+        assert_eq!(evt.actions[3].action_type, "play_stinger");
+        assert_eq!(evt.actions[3].quantize, Some(QuantizeType::Immediate));
+        assert_eq!(evt.actions[3].reference_track_id.as_deref(), Some("score"));
+
+        ctrl.undo();
+        assert_eq!(
+            ctrl.snapshot
+                .events
+                .iter()
+                .find(|e| e.id == "ev_music")
+                .unwrap()
+                .actions
+                .len(),
+            3
+        );
+        ctrl.redo();
+        assert_eq!(
+            ctrl.snapshot
+                .events
+                .iter()
+                .find(|e| e.id == "ev_music")
+                .unwrap()
+                .actions
+                .len(),
+            4
+        );
+    }
+
+    #[test]
+    fn desktop_controller_m8_2b_diagnostics_navigation_and_cross_rename_sync() {
+        let mut ctrl = DesktopController::new();
+        ctrl.core
+            .upsert_rtpc_param_from_input(RtpcParamUpsertInput {
+                id: "tension".to_string(),
+                default_value: Some(0.0),
+                attack: None,
+                release: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_snapshot_bus_gain(SnapshotBusGainInput {
+                snapshot_id: "combat_mix".to_string(),
+                bus_id: "master".to_string(),
+                gain: 0.9,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+                id: "sting".to_string(),
+                bus_id: "master".to_string(),
+                asset_stem: Some("sting".to_string()),
+                source_path: None,
+                bank_id: Some("music_bank".to_string()),
+                manifest_priority_high: false,
+                is_loop: false,
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                voice_priority: None,
+                voice_virtualization: None,
+                chunk_is_looping: false,
+                ducking: None,
+                tail: None,
+                spatial: None,
+                has_panner: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_smart_loop_sound_from_input(SmartLoopSoundInput {
+                id: "score".to_string(),
+                bus_id: "master".to_string(),
+                asset_stem: Some("score".to_string()),
+                source_path: None,
+                bank_id: Some("music_bank".to_string()),
+                manifest_priority_high: true,
+                chunk_is_looping: true,
+                regions: BTreeMap::from([
+                    (
+                        "explore".to_string(),
+                        SmartLoopRegionInput::new(0.0, 44_100.0, 0.0, 0.0),
+                    ),
+                    (
+                        "bridge".to_string(),
+                        SmartLoopRegionInput::new(22_050.0, 44_100.0, 0.0, 0.0)
+                            .with_is_transition(true),
+                    ),
+                ]),
+                bpm: Some(120.0),
+                beats_per_bar: Some(4.0),
+                crossfade: None,
+                magnets: Vec::new(),
+            })
+            .unwrap();
+        ctrl.core
+            .set_music_fsm(MusicFsmInput {
+                initial_state: "explore".to_string(),
+                global_edges: vec![MusicTransitionEdge {
+                    target_state: "explore".to_string(),
+                    conditions: vec![EventActionCondition::new(
+                        "tension",
+                        ConditionOperator::Gt,
+                        0.5,
+                        Some(0.1),
+                    )],
+                    sync_rule: QuantizeType::NextBar,
+                    interruptable: true,
+                    crossfade_duration: None,
+                    transition_region_name: Some("bridge".to_string()),
+                    stinger_id: Some("sting".to_string()),
+                }],
+                states: BTreeMap::from([(
+                    "explore".to_string(),
+                    MusicStateNode {
+                        id: "explore".to_string(),
+                        sound_id: "score".to_string(),
+                        // Intentionally uses transition region to trigger SmartLoopRegionRoleMismatch
+                        sequencer_region: "bridge".to_string(),
+                        active_snapshot: Some("combat_mix".to_string()),
+                        edges: vec![MusicTransitionEdge {
+                            target_state: "explore".to_string(),
+                            conditions: Vec::new(),
+                            sync_rule: QuantizeType::Immediate,
+                            interruptable: true,
+                            crossfade_duration: None,
+                            transition_region_name: None,
+                            stinger_id: Some("sting".to_string()),
+                        }],
+                    },
+                )]),
+            })
+            .unwrap();
+        ctrl.refresh_snapshot("loaded", false);
+
+        // Diagnostic navigation for state role mismatch -> jumps to TAB_MUSIC_FSM & selects state.
+        let role_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| d.code == "smart_loop_region_role_mismatch")
+            .expect("expected SmartLoopRegionRoleMismatch diagnostic");
+        ctrl.active_tab = TAB_BUSES;
+        ctrl.navigate_to_diagnostic(role_idx);
+        assert_eq!(ctrl.active_tab, TAB_MUSIC_FSM);
+        assert_eq!(ctrl.active_music_state_id(), Some("explore"));
+
+        // Diagnostic navigation for global edge hysteresis warning -> selects global scope + edge 0.
+        let hyst_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| {
+                d.code == "music_fsm_hysteresis_ignored_quirk"
+                    && d.field_path.starts_with("music_fsm.globalEdges[0]")
+            })
+            .expect("expected globalEdges hysteresis quirk diagnostic");
+        ctrl.active_tab = TAB_BUSES;
+        ctrl.navigate_to_diagnostic(hyst_idx);
+        assert_eq!(ctrl.active_tab, TAB_MUSIC_FSM);
+        assert_eq!(ctrl.music_fsm_form.edge_scope, MUSIC_FSM_EDGE_SCOPE_GLOBAL);
+        assert_eq!(ctrl.music_fsm_form.selected_edge_index, Some(0));
+
+        // Cross-rename synchronization: RTPC, Sound, Snapshot, SmartLoop region.
+        ctrl.select_music_state("explore");
+        ctrl.select_rtpc_param("tension");
+        ctrl.rename_selected_rtpc("heat");
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(
+            ctrl.snapshot.music_fsm.as_ref().unwrap().global_edges[0].conditions[0].param,
+            "heat"
+        );
+
+        ctrl.select_sound("score");
+        ctrl.rename_selected_sound("main_score");
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.music_fsm_form.state_sound_id, "main_score");
+
+        ctrl.select_snapshot("combat_mix");
+        ctrl.rename_selected_snapshot("battle_mix");
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.music_fsm_form.state_active_snapshot, "battle_mix");
+
+        ctrl.select_sound("main_score");
+        ctrl.select_smart_loop_region("bridge");
+        ctrl.rename_selected_smart_loop_region("bridge_v2");
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.music_fsm_form.state_sequencer_region, "bridge_v2");
+        assert_eq!(
+            ctrl.snapshot.music_fsm.as_ref().unwrap().global_edges[0]
+                .transition_region_name
+                .as_deref(),
+            Some("bridge_v2")
+        );
+
+        // Project-level music_fsm diagnostic jumps to TAB_MUSIC_FSM rather than TAB_EXPORT.
+        ctrl.diagnostics.push(DiagnosticView {
+            severity: "warning".to_string(),
+            code: "music_fsm_multi_smart_loop_quirk".to_string(),
+            entity_type: "project".to_string(),
+            entity_id: "musicFSM".to_string(),
+            field_path: "music_fsm.states".to_string(),
+            message: "test".to_string(),
+        });
+        let proj_idx = ctrl.diagnostics.len() - 1;
+        ctrl.active_tab = TAB_BUSES;
+        ctrl.navigate_to_diagnostic(proj_idx);
+        assert_eq!(ctrl.active_tab, TAB_MUSIC_FSM);
     }
 }
