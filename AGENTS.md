@@ -43,11 +43,11 @@ SceneGrid Studio is a local Rust + Slint authoring tool targeting SceneGrid Cons
 - **Workspace & toolchain constraints:** Respect `Cargo.toml` (`edition = "2024"`, `resolver = "3"`, `rust-version = "1.100.1"`), `.cargo/config.toml` (Windows MSVC stack flag `/STACK:8000000` for Slint debug builds), and any `rust-toolchain.toml` if added. Do not adopt standard-library APIs or language features newer than the workspace's target MSRV/edition.
 - **Minimal dependencies:** Avoid adding dependencies unless clearly necessary; justify any addition and verify MSRV/license compatibility across workspace targets.
 - **Consistent APIs & diagnostics:** Preserve `OperationError`, `ValidationReport`, `Diagnostic`, `DiagnosticCode`, and `EntityType` conventions when adding validation or operations.
-- **Focused tests:** Add targeted unit and integration tests for new logic, including negative tests for validation rules, malformed/unsupported WAVs, filesystem collisions, and path-handling edge cases (see `crates/studio-core/tests/` and `crates/studio-desktop/src/controller.rs`).
+- **Focused tests:** Add targeted unit and integration tests for new logic, including negative tests for validation rules, malformed/unsupported WAVs, filesystem collisions, and path-handling edge cases (see `crates/studio-core/tests/` and `crates/studio-desktop/src/controller.rs`). `proptest` is configured in `[dev-dependencies]` for `studio-core` and `studio-mcp` (see `crates/studio-core/tests/proptest_*.rs` and `crates/studio-mcp/tests/proptest_*.rs`); add or extend property tests when changing parsers (`wav.rs`, `protocol.rs`), PCM/stem helpers (`pcm.rs`), graph/rename/undo-redo/export invariants, or `WorkspaceBoundary`, keep case counts fast for CI, and commit `proptest-regressions/` files only when guarding a real regression.
 - **Slint UI workflow (`slint = "1.19"`):**
   - Keep `ui/main.slint` and `ui/types.slint` declarative and thin (`AppState` / `AppActions` bound cleanly in `src/main.rs`).
   - When authoring or reviewing `.slint` files, consult the installed Slint skill/plugin (and Slint documentation MCP server if available), keeping syntax aligned with pinned `slint = "1.19"`.
-  - Compile the desktop crate as part of workspace verification (`cargo build --workspace`). Run `slint-viewer --check crates/studio-desktop/ui/main.slint` too when `slint-viewer` is installed locally.
+  - Compile the desktop crate as part of workspace verification (`cargo build --workspace`). Because `crates/studio-desktop/build.rs` injects `@lucide` from `lucide-slint`, running `slint-viewer --check` locally requires passing `-L lucide=<lucide-slint-dir>/lucide.slint` against `crates/studio-desktop` (which picks up `edition: "1.19"` from `slint-project.json`); `cargo build --workspace` / `cargo build -p scenegrid-studio` remains the authoritative Slint compile check.
 - **No lint/test shortcuts:** Never add blanket `#[allow(...)]` suppressions or relax/skip assertions to force a green check. Prefer `#[expect(lint, reason = "...")]` when a narrow suppression is genuinely justified.
 
 ---
@@ -118,6 +118,13 @@ cargo test --workspace --all-features --locked
 cargo build --workspace --locked
 ```
 
+Optional targeted mutation testing (configured in `.cargo/mutants.toml` for pure-Rust crates `studio-core` and `studio-mcp` only — never run on `scenegrid-studio` / Slint, never add `cargo-mutants`, `cargo-gc`, or `slint-viewer` to any `Cargo.toml`, and never stage `mutants.out*/`):
+
+```sh
+cargo mutants -p studio-core -p studio-mcp --in-diff <diff-file>
+cargo mutants -p studio-core -p studio-mcp -f <source-file>
+```
+
 ### External Compatibility & TypeScript Checks
 
 ```sh
@@ -146,6 +153,7 @@ node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --fail-on
   4. Real exported package `--package-dir` verification & `tsc --noEmit`;
   5. Interactive manual desktop GUI testing (mouse/window/native dialogs).
 - If external checks cannot run (missing `../scenegrid-console`, unbuilt engine `dist/`, missing Node/dependencies, sandbox/network limits), report the exact blocker rather than guessing results. Never create `package-lock.json` or modify manifests just to run a one-off check.
+- On Windows, if a live `studio-mcp.exe` MCP server process is running from `target/debug/studio-mcp.exe`, do **not** terminate it; verify `studio-mcp` tests and builds with a temporary `--target-dir` outside tracked folders and remove that temporary directory afterward.
 
 ---
 

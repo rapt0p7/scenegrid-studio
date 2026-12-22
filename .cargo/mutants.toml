@@ -1,0 +1,15 @@
+# Mutation testing defaults for SceneGrid Studio.
+# Scoped to the fast pure-Rust crates (`studio-core` and `studio-mcp`), skipping
+# `studio-desktop` so Slint compilation does not bottleneck runs.
+
+exclude_globs = [
+    "crates/studio-desktop/**",
+]
+
+exclude_re = [
+    "impl (?:core::fmt::|std::fmt::|fmt::)?Display for",
+    "impl (?:core::fmt::|std::fmt::|fmt::)?Debug for",
+]
+
+additional_cargo_args = ["--all-features", "--locked"]
+test_package = ["studio-core", "studio-mcp"]

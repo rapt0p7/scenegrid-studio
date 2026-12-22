@@ -1,0 +1,78 @@
+name: Mutation Testing
+
+on:
+  workflow_dispatch:
+    inputs:
+      file:
+        description: Optional source file glob/path (leave empty for full studio-core + studio-mcp run)
+        required: false
+        default: ""
+        type: string
+  schedule:
+    - cron: "0 4 * * 0"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "crates/studio-core/**"
+      - "crates/studio-mcp/**"
+      - ".cargo/mutants.toml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mutants:
+    name: Mutants (studio-core & studio-mcp)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+
+      - name: Run cargo-mutants
+        shell: bash
+        env:
+          INPUT_FILE: ${{ inputs.file }}
+          GITHUB_BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            git diff "origin/${GITHUB_BASE_REF}...HEAD" -- crates/studio-core/src crates/studio-mcp/src > pr.diff
+            if [[ -s pr.diff ]]; then
+              cargo mutants -p studio-core -p studio-mcp --in-diff pr.diff --no-shuffle
+            else
+              echo "No source changes under crates/studio-core/src or crates/studio-mcp/src; skipping mutation testing."
+            fi
+          elif [[ -n "${INPUT_FILE}" ]]; then
+            cargo mutants -p studio-core -p studio-mcp -f "${INPUT_FILE}" --no-shuffle
+          else
+            cargo mutants -p studio-core -p studio-mcp --no-shuffle
+          fi
+
+      - name: Upload mutation testing results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-out
+          path: mutants.out
+          if-no-files-found: ignore
