@@ -17,9 +17,9 @@ use operations::{
     ExportConfigUpdate, ExportOutcomeView, ExportPlanPreview, HistoryActionOutcome,
     HistoryStateView, LayeredSoundUpsertInput, LeafSoundUpsertInput, OperationError,
     ProjectMetadataUpdate, ProjectSnapshotView, ProjectSummaryView, RenameEntityOutcome,
-    RtpcParamUpsertInput, RtpcParamView, ScattererSoundUpsertInput, SnapshotBusGainInput,
-    SnapshotBusOverrideInput, SnapshotBusOverrideView, SnapshotView, SoundView,
-    SwitchSoundUpsertInput, WavAssetUpsertInput, diagnostics_to_views,
+    RtpcParamUpsertInput, RtpcParamView, ScattererSoundUpsertInput, SequencerConfigView,
+    SmartLoopSoundInput, SnapshotBusGainInput, SnapshotBusOverrideInput, SnapshotBusOverrideView,
+    SnapshotView, SoundView, SwitchSoundUpsertInput, WavAssetUpsertInput, diagnostics_to_views,
 };
 use scenegrid::export::{
     self, ExportBundle, ValidatedWavAsset, WavAssetPlan, WavPackageExportPlan,
@@ -30,7 +30,8 @@ use scenegrid::model::{
     BankConfig, BusConfig, CliAliasMetadata, ContainerConfig, ContainerSourceItem, DuckingTarget,
     EventAction, EventActionCondition, EventActionKind, EventConfig, ExportPackagingMode,
     ExportSettings, LayerConfig, LayeredConfig, ManifestPriority, RtpcBinding, RtpcBindings,
-    RtpcParamConfig, RtpcTargetProperty, ScattererConfig, SnapshotBusConfig, SnapshotConfig,
+    RtpcParamConfig, RtpcTargetProperty, ScattererConfig, ScattererSyncConfig, SequencerConfig,
+    SmartLoopConfig, SmartLoopMagnetConfig, SnapshotBusConfig, SnapshotConfig,
     SnapshotSendOverride, SoundConfig, SoundDuckingConfig, SoundKind, StopOptions, StudioProject,
     SwitchConfig, VariationConfig, VoiceConfig, VoiceVirtualization, WavAssetSpec,
 };
@@ -562,7 +563,7 @@ impl StudioCore {
                 .sounds
                 .remove(old_id)
                 .expect("sound existence verified above");
-            if sound.kind == SoundKind::Leaf {
+            if sound.kind.owns_wav_asset() {
                 sound.explicit_stem_mapping = sound.asset_stem != new_id;
             }
             project.sounds.insert(new_id.to_string(), sound);
@@ -1200,6 +1201,16 @@ impl StudioCore {
                     switch.switch_group = new_id.to_string();
                     updated_locations.push(format!("sounds.{sound_id}.switch.switch_group"));
                 }
+                if let Some(smart_loop) = sound.smart_loop.as_mut() {
+                    for (idx, magnet) in smart_loop.magnets.iter_mut().enumerate() {
+                        if magnet.condition.param == old_id {
+                            magnet.condition.param = new_id.to_string();
+                            updated_locations.push(format!(
+                                "sounds.{sound_id}.smart_loop.magnets[{idx}].condition.param"
+                            ));
+                        }
+                    }
+                }
             }
 
             for (event_id, event) in &mut project.events {
@@ -1399,11 +1410,13 @@ impl StudioCore {
             SoundKind::SmartLoop => {
                 let mut report = ValidationReport::default();
                 report.push_error(
-                    DiagnosticCode::DeferredFeatureUnsupported,
+                    DiagnosticCode::UnsupportedRtpcTarget,
                     EntityType::Sound,
                     &sound_id,
                     format!("sounds.{sound_id}.rtpc.{}", target.as_str()),
-                    format!("Sound '{sound_id}' uses deferred Milestone kind 'SmartLoop'."),
+                    format!(
+                        "SmartLoop sound '{sound_id}' does not support inline rtpc bindings in SceneGrid Console's TS/schema contract (use smartLoop.magnets[].condition)."
+                    ),
                 );
                 return Err(OperationError::ValidationFailed(report));
             }
@@ -1982,12 +1995,16 @@ impl StudioCore {
         let _ = self.project_ref()?;
 
         let sources = normalize_source_items(input.sources);
+        let sync = input.sync.map(|s| ScattererSyncConfig {
+            quantize: s.quantize,
+            reference_track_id: s.reference_track_id.trim().to_string(),
+        });
         let mut sound = SoundConfig::scatterer(ScattererConfig {
             sources,
             spawn_rate: input.spawn_rate,
             scatter_distance: input.scatter_distance,
             max_polyphony: input.max_polyphony,
-            sync: None,
+            sync,
         });
         sound.variation = build_variation(input.pitch_var, input.volume_var, input.random_offset);
         sound.ducking = normalize_ducking(input.ducking);
@@ -1999,6 +2016,227 @@ impl StudioCore {
                 sound.rtpc = existing.rtpc.clone();
             }
             project.sounds.insert(id, sound);
+            Ok(())
+        })
+    }
+
+    /// Creates or updates a `SmartLoop` sound (direct 1:1 WAV ownership, required `bus_id`, single-bank membership).
+    pub fn upsert_smart_loop_sound_from_input(
+        &mut self,
+        input: SmartLoopSoundInput,
+    ) -> Result<(), OperationError> {
+        let id = input.id.trim().to_string();
+        ensure_non_empty_id(EntityType::Sound, &id)?;
+        let _ = self.project_ref()?;
+        let bus_id = input.bus_id.trim().to_string();
+        let stem = input
+            .asset_stem
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| id.clone());
+
+        let wav_asset = if let Some(source_path) = input
+            .source_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(build_wav_asset_spec(
+                self.project_dir.as_deref(),
+                WavAssetUpsertInput {
+                    stem: stem.clone(),
+                    source_path: source_path.to_string(),
+                },
+            )?)
+        } else {
+            None
+        };
+
+        let regions = input
+            .regions
+            .into_iter()
+            .map(|(region_id, region)| (region_id.trim().to_string(), region.into()))
+            .collect();
+
+        let magnets = input
+            .magnets
+            .into_iter()
+            .map(|magnet| SmartLoopMagnetConfig {
+                region: magnet.region.trim().to_string(),
+                target_region: magnet.target_region.trim().to_string(),
+                condition: EventActionCondition::new(
+                    magnet.condition.param.trim(),
+                    magnet.condition.operator,
+                    magnet.condition.value,
+                    magnet.condition.hysteresis,
+                ),
+                quantize: magnet.quantize,
+                transition_region_name: normalize_optional_trimmed(magnet.transition_region_name),
+                crossfade_duration: magnet.crossfade_duration,
+                tail_duration: magnet.tail_duration,
+                offset_mode: magnet.offset_mode,
+            })
+            .collect();
+
+        let mut sound = SoundConfig::smart_loop(
+            bus_id,
+            stem.clone(),
+            SmartLoopConfig {
+                regions,
+                bpm: input.bpm,
+                beats_per_bar: input.beats_per_bar,
+                crossfade: input.crossfade,
+                magnets,
+            },
+        );
+        sound.explicit_stem_mapping = stem != id;
+        sound.manifest_priority = if input.manifest_priority_high {
+            ManifestPriority::High
+        } else {
+            ManifestPriority::Low
+        };
+        sound.cli_alias = if input.chunk_is_looping {
+            Some(CliAliasMetadata {
+                chunk_is_looping: Some(true),
+                force_structured: false,
+            })
+        } else {
+            None
+        };
+
+        let bank_id = normalize_optional_trimmed(input.bank_id);
+        let label = format!("Upsert smart_loop sound '{id}'");
+        self.mutate_project(label, |project| {
+            if let Some((asset_stem, spec)) = wav_asset {
+                project.assets.insert(asset_stem, spec);
+            }
+            project.sounds.insert(id.clone(), sound);
+
+            if let Some(bank_id) = bank_id {
+                assign_sound_exclusively_to_bank(project, &bank_id, &id);
+            }
+            Ok(())
+        })
+    }
+
+    /// Atomically renames a region inside a `SmartLoop` sound and updates all intra-SmartLoop magnet references
+    /// (`regions` key, `magnets[i].region`, `target_region`, and `transition_region_name`).
+    pub fn rename_smart_loop_region(
+        &mut self,
+        sound_id: &str,
+        old_region_id: &str,
+        new_region_id: &str,
+    ) -> Result<RenameEntityOutcome, OperationError> {
+        let project = self.project_ref()?;
+        let sound_id = sound_id.trim();
+        ensure_non_empty_id(EntityType::Sound, sound_id)?;
+        let (old_region_id, new_region_id) =
+            validate_rename_ids(EntityType::Sound, old_region_id, new_region_id)?;
+
+        let Some(sound) = project.sounds.get(sound_id) else {
+            return Err(OperationError::EntityNotFound {
+                entity_type: EntityType::Sound,
+                id: sound_id.to_string(),
+            });
+        };
+        if sound.kind != SoundKind::SmartLoop {
+            let mut report = ValidationReport::default();
+            report.push_error(
+                DiagnosticCode::InvalidSoundOption,
+                EntityType::Sound,
+                sound_id,
+                format!("sounds.{sound_id}.kind"),
+                format!(
+                    "Cannot rename SmartLoop region on sound '{sound_id}' of kind {:?}.",
+                    sound.kind
+                ),
+            );
+            return Err(OperationError::ValidationFailed(report));
+        }
+        let Some(ref sl) = sound.smart_loop else {
+            return Err(OperationError::EntityNotFound {
+                entity_type: EntityType::Sound,
+                id: format!("{sound_id}.smart_loop"),
+            });
+        };
+        if !sl.regions.contains_key(old_region_id) {
+            return Err(OperationError::EntityNotFound {
+                entity_type: EntityType::Sound,
+                id: format!("{sound_id}.smart_loop.regions.{old_region_id}"),
+            });
+        }
+        if old_region_id == new_region_id {
+            return Ok(noop_rename_outcome(EntityType::Sound, old_region_id));
+        }
+        if sl.regions.contains_key(new_region_id) {
+            return Err(OperationError::EntityAlreadyExists {
+                entity_type: EntityType::Sound,
+                id: format!("{sound_id}.smart_loop.regions.{new_region_id}"),
+            });
+        }
+
+        let label =
+            format!("Rename smart_loop '{sound_id}' region '{old_region_id}' -> '{new_region_id}'");
+        self.mutate_project(label, |project| {
+            let sl = project
+                .sounds
+                .get_mut(sound_id)
+                .and_then(|s| s.smart_loop.as_mut())
+                .expect("smart_loop existence verified above");
+            let region = sl
+                .regions
+                .remove(old_region_id)
+                .expect("region existence verified above");
+            sl.regions.insert(new_region_id.to_string(), region);
+
+            let mut updated_locations = Vec::new();
+            for (idx, magnet) in sl.magnets.iter_mut().enumerate() {
+                if magnet.region == old_region_id {
+                    magnet.region = new_region_id.to_string();
+                    updated_locations.push(format!(
+                        "sounds.{sound_id}.smart_loop.magnets[{idx}].region"
+                    ));
+                }
+                if magnet.target_region == old_region_id {
+                    magnet.target_region = new_region_id.to_string();
+                    updated_locations.push(format!(
+                        "sounds.{sound_id}.smart_loop.magnets[{idx}].targetRegion"
+                    ));
+                }
+                if magnet.transition_region_name.as_deref() == Some(old_region_id) {
+                    magnet.transition_region_name = Some(new_region_id.to_string());
+                    updated_locations.push(format!(
+                        "sounds.{sound_id}.smart_loop.magnets[{idx}].transitionRegionName"
+                    ));
+                }
+            }
+
+            Ok(RenameEntityOutcome {
+                entity_type: EntityType::Sound,
+                old_id: old_region_id.to_string(),
+                new_id: new_region_id.to_string(),
+                changed: true,
+                updated_references: updated_locations.len(),
+                updated_locations,
+            })
+        })
+    }
+
+    /// Sets the optional top-level sequencer timing configuration (`sequencer.ppqn`).
+    pub fn set_sequencer_config(&mut self, config: SequencerConfig) -> Result<(), OperationError> {
+        let label = format!("Set sequencer ppqn to {}", config.ppqn.as_u16());
+        self.mutate_project(label, |project| {
+            project.sequencer = Some(config);
+            Ok(())
+        })
+    }
+
+    /// Clears the optional top-level sequencer configuration so `"sequencer"` is omitted on export.
+    pub fn clear_sequencer_config(&mut self) -> Result<(), OperationError> {
+        self.mutate_project("Clear sequencer config", |project| {
+            project.sequencer = None;
             Ok(())
         })
     }
@@ -2372,6 +2610,9 @@ impl StudioCore {
             ram_quota_mb: project.export_settings.ram_quota_mb,
             global_voice_limit: project.export_settings.global_voice_limit,
             seed: project.export_settings.seed,
+            sequencer: project
+                .sequencer
+                .map(|seq| SequencerConfigView { ppqn: seq.ppqn }),
         };
 
         let buses = project
@@ -2418,7 +2659,7 @@ impl StudioCore {
                     ),
                     None => (None, String::new()),
                 };
-                let manifest_priority = if sound.kind == SoundKind::Leaf {
+                let manifest_priority = if sound.kind.owns_wav_asset() {
                     match sound.manifest_priority {
                         ManifestPriority::Low => "low".to_string(),
                         ManifestPriority::High => "high".to_string(),
@@ -2457,6 +2698,7 @@ impl StudioCore {
                     layered: sound.layered.clone(),
                     switch: sound.switch.clone(),
                     scatterer: sound.scatterer.clone(),
+                    smart_loop: sound.smart_loop.clone(),
                     rtpc: sound.rtpc.clone(),
                 }
             })
@@ -2526,6 +2768,9 @@ impl StudioCore {
             snapshots,
             events,
             rtpc_params,
+            sequencer: project
+                .sequencer
+                .map(|seq| SequencerConfigView { ppqn: seq.ppqn }),
             assets,
             diagnostics,
         })
@@ -2558,14 +2803,18 @@ impl StudioCore {
                 && stems_with_sources.contains(diag.entity_id.as_str()))
         });
 
+        let mut parsed_by_stem = BTreeMap::<String, ValidatedWavAsset>::new();
         for stem in stems_with_sources {
-            let _ = export::inspect_wav_asset_into_report(
+            if let Some(parsed) = export::inspect_wav_asset_into_report(
                 project,
                 self.project_dir.as_deref(),
                 stem,
                 &mut report,
-            );
+            ) {
+                parsed_by_stem.insert(stem.to_string(), parsed);
+            }
         }
+        export::revalidate_smart_loop_wav_bounds_and_rate(project, &parsed_by_stem, &mut report);
 
         report
     }
@@ -2687,7 +2936,7 @@ impl StudioCore {
         let mut referenced_stems = BTreeSet::new();
 
         for (sound_id, sound) in &project.sounds {
-            if sound.kind != SoundKind::Leaf {
+            if !sound.kind.owns_wav_asset() {
                 continue;
             }
             referenced_stems.insert(sound.asset_stem.as_str());

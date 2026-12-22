@@ -9,11 +9,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 use studio_core::operations::{
     BankUpsertInput, BiquadFilterType, BusFilterConfig, BusSidechainConfig, BusUpsertInput,
-    DuckingTarget, EventActionInput, ExportConfigUpdate, HistoryActionOutcome, HistoryStateView,
-    LeafSoundUpsertInput, OperationError, PackagingModeOption, ProjectMetadataUpdate,
-    SnapshotBusGainInput, SnapshotBusOverrideInput, SnapshotFilterOverride, SnapshotSendOverride,
-    SoundDuckingConfig, SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting,
-    WavAssetUpsertInput,
+    ConditionOperator, ContainerSourceItem, DuckingTarget, EventActionCondition, EventActionInput,
+    ExportConfigUpdate, HistoryActionOutcome, HistoryStateView, LeafSoundUpsertInput,
+    OperationError, PackagingModeOption, ProjectMetadataUpdate, QuantizeType,
+    ScattererSoundUpsertInput, ScattererSyncConfig, SequencerConfig, SequencerPpqn,
+    SmartLoopMagnetInput, SmartLoopRegionInput, SmartLoopSoundInput, SnapshotBusGainInput,
+    SnapshotBusOverrideInput, SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig,
+    SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting, WavAssetUpsertInput,
 };
 use studio_core::scenegrid::model::{
     BankConfig, BusConfig, EventAction, EventConfig, ExportPackagingMode, ExportSettings,
@@ -511,6 +513,71 @@ fn every_project_mutating_method_records_undoable_history() {
     })
     .unwrap();
     check_step(&mut core, "Update project metadata");
+
+    // 38-42: M8.1a SmartLoop, rename_smart_loop_region, Scatterer.sync, set/clear_sequencer_config
+    core.upsert_smart_loop_sound_from_input(SmartLoopSoundInput {
+        id: "loop1".to_string(),
+        bus_id: "master".to_string(),
+        asset_stem: Some("ping".to_string()),
+        source_path: None,
+        bank_id: Some("b1".to_string()),
+        manifest_priority_high: false,
+        chunk_is_looping: false,
+        regions: BTreeMap::from([
+            (
+                "intro".to_string(),
+                SmartLoopRegionInput::new(0.0, 100.0, 0.0, 0.0),
+            ),
+            (
+                "loop".to_string(),
+                SmartLoopRegionInput::new(100.0, 200.0, 10.0, 20.0),
+            ),
+        ]),
+        bpm: Some(120.0),
+        beats_per_bar: Some(4.0),
+        crossfade: Some(50.0),
+        magnets: vec![SmartLoopMagnetInput {
+            region: "intro".to_string(),
+            target_region: "loop".to_string(),
+            condition: EventActionCondition::new("intensity", ConditionOperator::Gte, 0.5, None),
+            quantize: QuantizeType::NextBar,
+            transition_region_name: None,
+            crossfade_duration: None,
+            tail_duration: None,
+            offset_mode: None,
+        }],
+    })
+    .unwrap();
+    check_step(&mut core, "Upsert smart_loop sound 'loop1'");
+    core.rename_smart_loop_region("loop1", "loop", "main_loop")
+        .unwrap();
+    check_step(
+        &mut core,
+        "Rename smart_loop 'loop1' region 'loop' -> 'main_loop'",
+    );
+    core.upsert_scatterer_sound_from_input(ScattererSoundUpsertInput {
+        id: "sct_sync".to_string(),
+        sources: vec![ContainerSourceItem::SoundId("s1".to_string())],
+        spawn_rate: [100.0, 200.0],
+        scatter_distance: None,
+        max_polyphony: None,
+        sync: Some(ScattererSyncConfig {
+            quantize: QuantizeType::NextBeat,
+            reference_track_id: "loop1".to_string(),
+        }),
+        pitch_var: None,
+        volume_var: None,
+        random_offset: None,
+        ducking: None,
+        tail: None,
+    })
+    .unwrap();
+    check_step(&mut core, "Upsert scatterer sound 'sct_sync'");
+    core.set_sequencer_config(SequencerConfig::new(SequencerPpqn::Ppqn480))
+        .unwrap();
+    check_step(&mut core, "Set sequencer ppqn to 480");
+    core.clear_sequencer_config().unwrap();
+    check_step(&mut core, "Clear sequencer config");
 
     let final_project = core.project().unwrap().clone();
     while core.history_state().can_undo {

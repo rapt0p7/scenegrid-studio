@@ -14,7 +14,7 @@ use studio_core::operations::{
     EventAction, EventActionInput, ExportConfigUpdate, ExportOutcomeView, ExportPlanPreview,
     HistoryActionOutcome, HistoryStateView, LayeredSoundUpsertInput, LeafSoundUpsertInput,
     OperationError, ProjectMetadataUpdate, ProjectSnapshotView, RenameEntityOutcome,
-    RtpcParamUpsertInput, ScattererSoundUpsertInput, SnapshotBusGainInput,
+    RtpcParamUpsertInput, ScattererSoundUpsertInput, SmartLoopSoundInput, SnapshotBusGainInput,
     SnapshotBusOverrideInput, SwitchSoundUpsertInput, WavAssetUpsertInput,
 };
 use studio_core::scenegrid::export::{
@@ -22,7 +22,8 @@ use studio_core::scenegrid::export::{
 };
 use studio_core::scenegrid::model::{
     BankConfig, BusConfig, EventConfig, ExportPackagingMode, ExportSettings, RtpcBinding,
-    RtpcParamConfig, RtpcTargetProperty, SnapshotConfig, SoundConfig, StudioProject, WavAssetSpec,
+    RtpcParamConfig, RtpcTargetProperty, SequencerConfig, SnapshotConfig, SoundConfig,
+    StudioProject, WavAssetSpec,
 };
 use studio_core::scenegrid::validation::ValidationReport;
 
@@ -224,6 +225,35 @@ impl<'a> McpAdapter<'a> {
         input: ScattererSoundUpsertInput,
     ) -> Result<(), OperationError> {
         self.core.upsert_scatterer_sound_from_input(input)
+    }
+
+    /// Creates or updates a `SmartLoop` sound via `StudioCore`.
+    pub fn upsert_smart_loop_sound_from_input(
+        &mut self,
+        input: SmartLoopSoundInput,
+    ) -> Result<(), OperationError> {
+        self.core.upsert_smart_loop_sound_from_input(input)
+    }
+
+    /// Atomically renames a region inside a `SmartLoop` sound via `StudioCore`.
+    pub fn rename_smart_loop_region(
+        &mut self,
+        sound_id: &str,
+        old_region_id: &str,
+        new_region_id: &str,
+    ) -> Result<RenameEntityOutcome, OperationError> {
+        self.core
+            .rename_smart_loop_region(sound_id, old_region_id, new_region_id)
+    }
+
+    /// Sets the optional top-level sequencer timing configuration via `StudioCore`.
+    pub fn set_sequencer_config(&mut self, config: SequencerConfig) -> Result<(), OperationError> {
+        self.core.set_sequencer_config(config)
+    }
+
+    /// Clears the optional top-level sequencer timing configuration via `StudioCore`.
+    pub fn clear_sequencer_config(&mut self) -> Result<(), OperationError> {
+        self.core.clear_sequencer_config()
     }
 
     /// Removes an existing sound via `StudioCore`.

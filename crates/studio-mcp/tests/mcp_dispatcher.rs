@@ -118,7 +118,9 @@ fn list_tools_catalog_is_complete_unique_deterministic_and_dispatchable() {
         "upsert_layered_sound",
         "upsert_switch_sound",
         "upsert_scatterer_sound",
+        "upsert_smart_loop_sound",
         "rename_sound",
+        "rename_smart_loop_region",
         "remove_sound",
         "upsert_wav_asset",
         "remove_wav_asset",
@@ -147,6 +149,8 @@ fn list_tools_catalog_is_complete_unique_deterministic_and_dispatchable() {
         "remove_snapshot_bus_rtpc_binding",
         "upsert_sound_rtpc_binding",
         "remove_sound_rtpc_binding",
+        "set_sequencer_config",
+        "clear_sequencer_config",
         "preflight_diagnostics",
         "update_export_config",
         "plan_wav_package_export",
@@ -1757,6 +1761,7 @@ fn switch_and_scatterer_tools_author_refactor_undo_redo_and_match_direct_core_by
         spawn_rate: [150.0, 450.0],
         scatter_distance: Some([2.0, 12.0]),
         max_polyphony: Some(4),
+        sync: None,
         pitch_var: None,
         volume_var: None,
         random_offset: None,
@@ -2394,4 +2399,128 @@ fn dispatcher_m7_2_inline_rtpc_bindings_7site_rename_bus_rename_and_export_parit
         d.core().save_project_to_string().unwrap(),
         core.save_project_to_string().unwrap()
     );
+}
+
+#[test]
+fn m8_1a_smart_loop_scatterer_sync_sequencer_and_boundary_checks() {
+    let ws = TempDirGuard::new("m8-1a-dispatcher");
+    write_pcm_wav(&ws.path.join("audio/loop_bed.wav"), 88_200, 2, 44_100);
+    write_pcm_wav(&ws.path.join("audio/sparkle.wav"), 44_100, 1, 44_100);
+
+    let mut d = McpToolDispatcher::new(&ws.path).unwrap();
+    d.call_tool("create_project", json!({ "project_name": "m8-1a-mcp" }))
+        .unwrap();
+    d.call_tool("upsert_bus", json!({ "id": "music", "gain": 1.0 }))
+        .unwrap();
+    d.call_tool("upsert_rtpc_param", json!({ "id": "tension" }))
+        .unwrap();
+
+    // WorkspaceBoundary rejects out-of-workspace source_path on upsert_smart_loop_sound.
+    let escape = d
+        .call_tool(
+            "upsert_smart_loop_sound",
+            json!({
+                "id": "escape_sl",
+                "bus_id": "music",
+                "source_path": "../escape.wav",
+                "regions": { "a": [0, 100] }
+            }),
+        )
+        .unwrap_err();
+    assert_matches!(escape, McpToolError::PathOutsideWorkspace { .. });
+
+    // Invalid sequencer.ppqn rejected at deserialization.
+    let bad_ppqn = d
+        .call_tool("set_sequencer_config", json!({ "ppqn": 123 }))
+        .unwrap_err();
+    assert_matches!(bad_ppqn, McpToolError::InvalidArguments { .. });
+
+    d.call_tool(
+        "upsert_leaf_sound",
+        json!({
+            "id": "sparkle",
+            "bus_id": "music",
+            "source_path": "audio/sparkle.wav",
+            "bank_id": "core"
+        }),
+    )
+    .unwrap();
+    d.call_tool(
+        "upsert_smart_loop_sound",
+        json!({
+            "id": "loop_bed",
+            "bus_id": "music",
+            "source_path": "audio/loop_bed.wav",
+            "bank_id": "core",
+            "regions": {
+                "explore": [0, 44100],
+                "combat": [44100, 88200, 100.0, 200.0]
+            },
+            "bpm": 120.0,
+            "beats_per_bar": 4.0,
+            "crossfade": 120.0,
+            "magnets": [{
+                "region": "explore",
+                "targetRegion": "combat",
+                "condition": { "param": "tension", "operator": ">=", "value": 0.6 },
+                "quantize": "NextBar",
+                "offsetMode": "Relative"
+            }]
+        }),
+    )
+    .unwrap();
+    d.call_tool(
+        "upsert_scatterer_sound",
+        json!({
+            "id": "sparkles",
+            "sources": ["sparkle"],
+            "spawn_rate": [200.0, 600.0],
+            "sync": {
+                "quantize": { "type": "NextGridDivision", "division": "1/8" },
+                "referenceTrackId": "loop_bed"
+            }
+        }),
+    )
+    .unwrap();
+    d.call_tool("set_sequencer_config", json!({ "ppqn": 480 }))
+        .unwrap();
+
+    let renamed = d
+        .call_tool(
+            "rename_smart_loop_region",
+            json!({
+                "sound_id": "loop_bed",
+                "old_region_id": "combat",
+                "new_region_id": "battle"
+            }),
+        )
+        .unwrap();
+    assert_eq!(renamed["changed"], json!(true));
+    assert_eq!(renamed["sound_id"], json!("loop_bed"));
+    assert_eq!(renamed["updated_references"], json!(1));
+
+    let diag = d.call_tool("preflight_diagnostics", json!({})).unwrap();
+    assert_eq!(diag["is_valid"], json!(true));
+    assert_eq!(diag["error_count"], json!(0));
+    assert_eq!(diag["warning_count"], json!(0));
+
+    let out_dir = ws.path.join("out");
+    d.call_tool("export_wav_package", json!({ "output_dir": "out" }))
+        .unwrap();
+    let cfg: Value =
+        serde_json::from_str(&fs::read_to_string(out_dir.join("scenegrid.config.json")).unwrap())
+            .unwrap();
+    assert_eq!(cfg["sequencer"], json!({ "ppqn": 480 }));
+    assert_eq!(
+        cfg["soundMap"]["loop_bed"]["smartLoop"]["regions"]["explore"],
+        json!([0, 44100, 0.0, 0.0])
+    );
+    assert_eq!(
+        cfg["soundMap"]["loop_bed"]["smartLoop"]["regions"]["battle"],
+        json!([44100, 88200, 100.0, 200.0])
+    );
+
+    d.call_tool("clear_sequencer_config", json!({})).unwrap();
+    let snap = d.call_tool("get_project_snapshot", json!({})).unwrap();
+    assert!(snap.get("sequencer").is_none());
 }

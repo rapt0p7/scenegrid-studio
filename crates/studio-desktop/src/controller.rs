@@ -3409,12 +3409,21 @@ impl DesktopController {
             }
         };
 
+        let preserved_sync = self
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == trimmed_id && s.kind == SoundKind::Scatterer)
+            .and_then(|s| s.scatterer.as_ref())
+            .and_then(|cfg| cfg.sync.clone());
+
         let input = ScattererSoundUpsertInput {
             id: self.sound_form.id.clone(),
             sources: self.sound_form.scatterer_sources.clone(),
             spawn_rate: [spawn_min, spawn_max],
             scatter_distance,
             max_polyphony,
+            sync: preserved_sync,
             pitch_var: variation.pitch_var,
             volume_var: variation.volume_var,
             random_offset: variation.random_offset,
@@ -19085,6 +19094,7 @@ mod tests {
                 spawn_rate: [200.0, 600.0],
                 scatter_distance: Some([2.0, 8.0]),
                 max_polyphony: Some(4),
+                sync: None,
                 pitch_var: None,
                 volume_var: None,
                 random_offset: None,
@@ -21622,5 +21632,215 @@ mod tests {
         assert!(!sfx.has_rtpc);
         assert!(!sfx.rtpc_is_override);
         assert_eq!(sfx.rtpc_badge, "");
+    }
+
+    #[test]
+    fn desktop_controller_losslessly_preserves_smart_loop_scatterer_sync_and_sequencer() {
+        use studio_core::operations::{
+            ConditionOperator, EventActionCondition, QuantizeType, ScattererSoundUpsertInput,
+            ScattererSyncConfig, SequencerConfig, SequencerPpqn, SmartLoopMagnetInput,
+            SmartLoopRegionInput, SmartLoopSoundInput,
+        };
+
+        let root = temp_dir("m8-1a-preserve");
+        let wav_dir = root.join("wav");
+        fs::create_dir_all(&wav_dir).unwrap();
+        fs::write(
+            wav_dir.join("loop_bed.wav"),
+            make_test_wav(2, 44_100, 16, 44_100),
+        )
+        .unwrap();
+        fs::write(
+            wav_dir.join("chirp.wav"),
+            make_test_wav(1, 44_100, 16, 4_410),
+        )
+        .unwrap();
+        let proj_path = root.join("preserve.studio.json");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_name_input = "M8.1a Preserve".to_string();
+        ctrl.apply_metadata();
+        assert!(ctrl.save_project_as_to_path(&proj_path.to_string_lossy()));
+
+        ctrl.core
+            .upsert_rtpc_param_from_input(RtpcParamUpsertInput {
+                id: "intensity".to_string(),
+                default_value: Some(0.0),
+                attack: None,
+                release: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_smart_loop_sound_from_input(SmartLoopSoundInput {
+                id: "loop_bed".to_string(),
+                bus_id: "master".to_string(),
+                asset_stem: Some("loop_bed".to_string()),
+                source_path: Some("wav/loop_bed.wav".to_string()),
+                bank_id: Some("core".to_string()),
+                manifest_priority_high: true,
+                chunk_is_looping: true,
+                regions: BTreeMap::from([
+                    (
+                        "a".to_string(),
+                        SmartLoopRegionInput::new(0.0, 22_050.0, 0.0, 0.0),
+                    ),
+                    (
+                        "b".to_string(),
+                        SmartLoopRegionInput::new(22_050.0, 44_100.0, 10.0, 20.0),
+                    ),
+                ]),
+                bpm: Some(120.0),
+                beats_per_bar: Some(4.0),
+                crossfade: Some(100.0),
+                magnets: vec![SmartLoopMagnetInput {
+                    region: "a".to_string(),
+                    target_region: "b".to_string(),
+                    condition: EventActionCondition::new(
+                        "intensity",
+                        ConditionOperator::Gte,
+                        0.5,
+                        None,
+                    ),
+                    quantize: QuantizeType::NextBar,
+                    transition_region_name: None,
+                    crossfade_duration: None,
+                    tail_duration: None,
+                    offset_mode: None,
+                }],
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+                id: "chirp".to_string(),
+                bus_id: "master".to_string(),
+                asset_stem: None,
+                source_path: Some("wav/chirp.wav".to_string()),
+                bank_id: Some("core".to_string()),
+                manifest_priority_high: false,
+                is_loop: false,
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                voice_priority: None,
+                voice_virtualization: None,
+                chunk_is_looping: false,
+                ducking: None,
+                tail: None,
+                spatial: None,
+                has_panner: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_scatterer_sound_from_input(ScattererSoundUpsertInput {
+                id: "birds_sct".to_string(),
+                sources: vec![ContainerSourceItem::SoundId("chirp".to_string())],
+                spawn_rate: [100.0, 400.0],
+                scatter_distance: None,
+                max_polyphony: Some(2),
+                sync: Some(ScattererSyncConfig {
+                    quantize: QuantizeType::NextBeat,
+                    reference_track_id: "loop_bed".to_string(),
+                }),
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                ducking: None,
+                tail: None,
+            })
+            .unwrap();
+        ctrl.core
+            .set_sequencer_config(SequencerConfig::new(SequencerPpqn::Ppqn480))
+            .unwrap();
+        ctrl.refresh_snapshot("Seeded M8.1a state.", false);
+
+        let initial_smart_loop = ctrl.core.project().unwrap().sounds["loop_bed"].clone();
+        let initial_sync = ctrl.core.project().unwrap().sounds["birds_sct"]
+            .scatterer
+            .as_ref()
+            .unwrap()
+            .sync
+            .clone();
+        let initial_seq = ctrl.core.project().unwrap().sequencer;
+
+        // 1. Attempt to edit SmartLoop -> blocked cleanly, state preserved.
+        ctrl.select_sound("loop_bed");
+        ctrl.sound_form.stem = "corrupted".to_string();
+        ctrl.save_sound();
+        assert!(ctrl.status_is_error);
+        assert_eq!(
+            ctrl.core.project().unwrap().sounds["loop_bed"],
+            initial_smart_loop
+        );
+
+        // 2. Edit Scatterer via DesktopController -> Scatterer.sync preserved.
+        ctrl.select_sound("birds_sct");
+        ctrl.sound_form.scatterer_max_polyphony = "5".to_string();
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(
+            ctrl.core.project().unwrap().sounds["birds_sct"]
+                .scatterer
+                .as_ref()
+                .unwrap()
+                .max_polyphony,
+            Some(5)
+        );
+        assert_eq!(
+            ctrl.core.project().unwrap().sounds["birds_sct"]
+                .scatterer
+                .as_ref()
+                .unwrap()
+                .sync,
+            initial_sync
+        );
+
+        // 3. Edit export settings & metadata -> project.sequencer preserved.
+        ctrl.asset_base_url_input = "audio".to_string();
+        ctrl.apply_export_settings();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.core.project().unwrap().sequencer, initial_seq);
+
+        // 4. Undo/Redo preserves Scatterer.sync and sequencer.
+        ctrl.undo();
+        ctrl.undo();
+        assert_eq!(
+            ctrl.core.project().unwrap().sounds["birds_sct"]
+                .scatterer
+                .as_ref()
+                .unwrap()
+                .max_polyphony,
+            Some(2)
+        );
+        assert_eq!(
+            ctrl.core.project().unwrap().sounds["birds_sct"]
+                .scatterer
+                .as_ref()
+                .unwrap()
+                .sync,
+            initial_sync
+        );
+        ctrl.redo();
+        ctrl.redo();
+        assert_eq!(ctrl.core.project().unwrap().sequencer, initial_seq);
+
+        // 5. Save and reopen -> all M8.1a fields remain lossless.
+        assert!(ctrl.save_project_as_to_path(&proj_path.to_string_lossy()));
+        let mut reopened = DesktopController::new();
+        assert!(reopened.request_open_project(Some(proj_path.to_string_lossy().into_owned())));
+        assert_eq!(
+            reopened.core.project().unwrap().sounds["loop_bed"],
+            initial_smart_loop
+        );
+        assert_eq!(
+            reopened.core.project().unwrap().sounds["birds_sct"]
+                .scatterer
+                .as_ref()
+                .unwrap()
+                .sync,
+            initial_sync
+        );
+        assert_eq!(reopened.core.project().unwrap().sequencer, initial_seq);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

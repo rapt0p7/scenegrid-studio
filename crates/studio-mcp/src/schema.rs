@@ -12,7 +12,7 @@ pub struct McpToolDefinition {
     pub input_schema: Value,
 }
 
-/// Returns the deterministic catalog of all M1–M7.2 MCP tools exposed by `studio-mcp`.
+/// Returns the deterministic catalog of all M1–M8.1a MCP tools exposed by `studio-mcp`.
 pub fn list_tools() -> Vec<McpToolDefinition> {
     vec![
         // Lifecycle & Status (8)
@@ -201,7 +201,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
                 &["bus_id", "target_bus"],
             ),
         ),
-        // Sounds & WAV Assets (M1 + M3.4a + M5.1 + M6.1a + M6.2a) (9)
+        // Sounds & WAV Assets (M1 + M3.4a + M5.1 + M6.1a + M6.2a + M8.1a) (11)
         tool(
             "upsert_leaf_sound",
             "Creates or updates a leaf sound, optional source WAV asset, single-bank membership, and M3.4a ducking/tail/spatial/hasPanner properties.",
@@ -439,7 +439,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
         ),
         tool(
             "upsert_scatterer_sound",
-            "Creates or updates a bank-exempt Scatterer composite sound (isScatterer: true, forbids bus_id) with sources, spawn_rate [minMs, maxMs], optional scatter_distance, max_polyphony, variation, ducking, and tail.",
+            "Creates or updates a bank-exempt Scatterer composite sound (isScatterer: true, forbids bus_id) with sources, spawn_rate [minMs, maxMs], optional scatter_distance, max_polyphony, sync (quantize + SmartLoop referenceTrackId), variation, ducking, and tail.",
             object_schema(
                 [
                     ("id", string_schema("Canonical SoundId.")),
@@ -469,6 +469,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
                             "description": "Optional maximum concurrent spawned voices (>= 1)."
                         }),
                     ),
+                    ("sync", nullable_scatterer_sync_schema()),
                     (
                         "pitch_var",
                         nullable_number_schema("Optional playback pitch randomization range."),
@@ -488,9 +489,98 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
             ),
         ),
         tool(
+            "upsert_smart_loop_sound",
+            "Creates or updates a SmartLoop sound (direct 1:1 WAV asset ownership, required bus_id, single-bank membership, 4-element exported region tuples [startSample, endSample, preEntryMs, tailMs], optional bpm/beatsPerBar/crossfade, and reactive magnets).",
+            object_schema(
+                [
+                    ("id", string_schema("Canonical SoundId.")),
+                    ("bus_id", string_schema("Existing target BusId.")),
+                    (
+                        "asset_stem",
+                        nullable_string_schema(
+                            "Single-dot WAV stem (defaults to sound id when omitted).",
+                        ),
+                    ),
+                    (
+                        "source_path",
+                        nullable_string_schema(
+                            "Optional in-workspace path to the source .wav file.",
+                        ),
+                    ),
+                    (
+                        "bank_id",
+                        nullable_string_schema("Optional BankId for single-bank assignment."),
+                    ),
+                    (
+                        "manifest_priority_high",
+                        bool_default_false(
+                            "When true, sets manifest priority to 'high' instead of 'low'.",
+                        ),
+                    ),
+                    (
+                        "chunk_is_looping",
+                        bool_default_false("Sets CLI alias metadata chunk_is_looping when true."),
+                    ),
+                    (
+                        "regions",
+                        json!({
+                            "type": "object",
+                            "additionalProperties": smart_loop_region_schema(),
+                            "description": "Map of RegionId to [startSample, endSample, preEntryMs?, tailMs?] (2-4 elements accepted, always exported as 4-element tuple) or { start_sample, end_sample, pre_entry?, tail? }."
+                        }),
+                    ),
+                    (
+                        "bpm",
+                        nullable_number_schema(
+                            "Optional tempo in beats per minute (> 0; omitting triggers Console 120 vs 60 BPM quirk warning).",
+                        ),
+                    ),
+                    (
+                        "beats_per_bar",
+                        nullable_number_schema("Optional beats per bar (> 0)."),
+                    ),
+                    (
+                        "crossfade",
+                        nullable_number_schema("Optional default crossfade duration in ms (>= 0)."),
+                    ),
+                    (
+                        "magnets",
+                        json!({
+                            "type": "array",
+                            "items": smart_loop_magnet_schema(),
+                            "default": [],
+                            "description": "Optional reactive SmartLoop transition magnets."
+                        }),
+                    ),
+                ],
+                &["id", "bus_id", "regions"],
+            ),
+        ),
+        tool(
             "rename_sound",
-            "Atomically renames an existing sound and updates every tail, Container.sources, Layered.layers[].src, Switch.switches/defaultSwitch, Scatterer.sources, bank membership, and event action reference.",
+            "Atomically renames an existing sound (updating explicit_stem_mapping for Leaf and SmartLoop) and updates every tail, Container.sources, Layered.layers[].src, Switch.switches/defaultSwitch, Scatterer.sources, Scatterer.sync.referenceTrackId, bank membership, and event action reference.",
             rename_entity_schema("sound", "SoundId"),
+        ),
+        tool(
+            "rename_smart_loop_region",
+            "Atomically renames a RegionId inside a SmartLoop sound and updates all intra-SmartLoop magnet region, targetRegion, and transitionRegionName references.",
+            object_schema(
+                [
+                    (
+                        "sound_id",
+                        string_schema("Existing SmartLoop SoundId owning the region."),
+                    ),
+                    (
+                        "old_region_id",
+                        string_schema("Existing RegionId inside smartLoop.regions."),
+                    ),
+                    (
+                        "new_region_id",
+                        string_schema("New non-empty RegionId for the region."),
+                    ),
+                ],
+                &["sound_id", "old_region_id", "new_region_id"],
+            ),
         ),
         tool(
             "remove_sound",
@@ -731,7 +821,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
         ),
         tool(
             "rename_rtpc",
-            "Atomically renames an existing global RTPC parameter and refactors all 7 M1-M7 sites (rtpc_manifest, bus/snapshot/sound inline rtpc.<target>.gameParam, Switch.switchGroup, set_rtpc.param, and action.condition.param).",
+            "Atomically renames an existing global RTPC parameter and refactors all 8 M1-M8.1a sites (rtpc_manifest, bus/snapshot/sound inline rtpc.<target>.gameParam, Switch.switchGroup, set_rtpc.param, action.condition.param, and SmartLoop.magnets[].condition.param).",
             rename_entity_schema("RTPC parameter", "GameParamId"),
         ),
         tool(
@@ -798,7 +888,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
         ),
         tool(
             "upsert_sound_rtpc_binding",
-            "Creates or replaces an inline RTPC binding for one target property on an existing eligible sound (Leaf, Container, Switch; warned on Scatterer; rejected on Layered).",
+            "Creates or replaces an inline RTPC binding for one target property on an existing eligible sound (Leaf, Container, Switch; warned on Scatterer; rejected on Layered and SmartLoop).",
             object_schema(
                 [
                     ("sound_id", string_schema("Existing SoundId.")),
@@ -818,6 +908,27 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
                 ],
                 &["sound_id", "target"],
             ),
+        ),
+        // Sequencer (M8.1a) (2)
+        tool(
+            "set_sequencer_config",
+            "Sets top-level sequencer timing configuration (sequencer.ppqn enum: 96, 192, 480, or 960). Emitted in Combined JSON only.",
+            object_schema(
+                [(
+                    "ppqn",
+                    json!({
+                        "type": "integer",
+                        "enum": [96, 192, 480, 960],
+                        "description": "Pulses per quarter note (strictly 96, 192, 480, or 960)."
+                    }),
+                )],
+                &["ppqn"],
+            ),
+        ),
+        tool(
+            "clear_sequencer_config",
+            "Clears top-level sequencer configuration so 'sequencer' is omitted from Combined JSON exports.",
+            empty_object_schema(),
         ),
         // Validation & Export (M1 + M2 + M3.6) (4)
         tool(
@@ -1206,6 +1317,121 @@ fn rtpc_binding_schema() -> Value {
         "required": ["gameParam", "curve"],
         "additionalProperties": false,
         "description": "Inline IRTPCConfig binding."
+    })
+}
+
+fn condition_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "param": { "type": "string", "description": "GameParamId to evaluate." },
+            "operator": {
+                "type": "string",
+                "enum": ["==", "!=", ">", ">=", "<", "<="],
+                "description": "Comparison operator."
+            },
+            "value": { "type": "number", "description": "Finite comparison threshold." },
+            "hysteresis": { "type": ["number", "null"], "description": "Optional non-negative hysteresis dead-band (>= 0)." }
+        },
+        "required": ["param", "operator", "value"],
+        "additionalProperties": false
+    })
+}
+
+fn quantize_type_schema() -> Value {
+    json!({
+        "oneOf": [
+            {
+                "type": "string",
+                "enum": ["Immediate", "NextBeat", "NextBar"]
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "type": { "const": "NextGridDivision" },
+                    "division": { "type": "string", "enum": ["1/4", "1/8", "1/16", "1/32"] }
+                },
+                "required": ["type", "division"],
+                "additionalProperties": false
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "type": { "const": "ExactPulse" },
+                    "pulseOffset": { "type": "integer", "minimum": 0 }
+                },
+                "required": ["type", "pulseOffset"],
+                "additionalProperties": false
+            }
+        ],
+        "description": "Musical quantization rule (QuantizeType)."
+    })
+}
+
+fn nullable_scatterer_sync_schema() -> Value {
+    json!({
+        "oneOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "quantize": quantize_type_schema(),
+                    "referenceTrackId": {
+                        "type": "string",
+                        "description": "Existing SmartLoop SoundId used as timing grid reference."
+                    }
+                },
+                "required": ["quantize", "referenceTrackId"],
+                "additionalProperties": false
+            },
+            { "type": "null" }
+        ],
+        "description": "Optional SmartLoop synchronization config (IScattererSyncConfig)."
+    })
+}
+
+fn smart_loop_region_schema() -> Value {
+    json!({
+        "oneOf": [
+            {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 2,
+                "maxItems": 4
+            },
+            {
+                "type": "object",
+                "properties": {
+                    "start_sample": { "type": "number" },
+                    "end_sample": { "type": "number" },
+                    "pre_entry": { "type": "number" },
+                    "tail": { "type": "number" }
+                },
+                "required": ["start_sample", "end_sample"],
+                "additionalProperties": false
+            }
+        ],
+        "description": "SmartLoop region [startSample, endSample, preEntryMs?, tailMs?]; always exported as 4-element tuple."
+    })
+}
+
+fn smart_loop_magnet_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "region": { "type": "string", "description": "Source RegionId." },
+            "targetRegion": { "type": "string", "description": "Destination RegionId." },
+            "condition": condition_schema(),
+            "quantize": quantize_type_schema(),
+            "transitionRegionName": { "type": ["string", "null"], "description": "Optional transition RegionId." },
+            "crossfadeDuration": { "type": ["number", "null"], "description": "Optional crossfade duration in ms (>= 0)." },
+            "tailDuration": { "type": ["number", "null"], "description": "Optional tail duration in ms (>= 0)." },
+            "offsetMode": {
+                "enum": ["None", "Relative", "Inverted", null],
+                "description": "Optional phase-offset matching mode."
+            }
+        },
+        "required": ["region", "targetRegion", "condition", "quantize"],
+        "additionalProperties": false
     })
 }
 

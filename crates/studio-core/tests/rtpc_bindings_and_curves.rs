@@ -114,6 +114,7 @@ fn base_m7_2_core() -> StudioCore {
         spawn_rate: [200.0, 600.0],
         scatter_distance: None,
         max_polyphony: None,
+        sync: None,
         pitch_var: None,
         volume_var: None,
         random_offset: None,

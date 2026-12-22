@@ -616,6 +616,483 @@ pub enum SoundKind {
     Scatterer,
 }
 
+impl SoundKind {
+    /// Returns `true` for sound kinds that directly own a 1:1 WAV asset (`Leaf`, `SmartLoop`).
+    pub const fn owns_wav_asset(self) -> bool {
+        matches!(self, Self::Leaf | Self::SmartLoop)
+    }
+}
+
+/// Musical grid division used by `QuantizeType::NextGridDivision` (`GridDivision`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GridDivision {
+    #[serde(rename = "1/4")]
+    Quarter,
+    #[serde(rename = "1/8")]
+    Eighth,
+    #[serde(rename = "1/16")]
+    Sixteenth,
+    #[serde(rename = "1/32")]
+    ThirtySecond,
+}
+
+impl GridDivision {
+    /// Returns the exact SceneGrid Console wire string (`"1/4"`, `"1/8"`, `"1/16"`, `"1/32"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Quarter => "1/4",
+            Self::Eighth => "1/8",
+            Self::Sixteenth => "1/16",
+            Self::ThirtySecond => "1/32",
+        }
+    }
+
+    /// Parses one of the 4 verified SceneGrid Console grid division strings.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "1/4" => Some(Self::Quarter),
+            "1/8" => Some(Self::Eighth),
+            "1/16" => Some(Self::Sixteenth),
+            "1/32" => Some(Self::ThirtySecond),
+            _ => None,
+        }
+    }
+}
+
+/// Musical quantization rule (`QuantizeType`) shared by `SmartLoop`, `Scatterer.sync`, and M8.2a music actions.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum QuantizeType {
+    Immediate,
+    NextBeat,
+    NextBar,
+    NextGridDivision { division: GridDivision },
+    ExactPulse { pulse_offset: f64 },
+}
+
+const JS_MAX_SAFE_INTEGER_F64: f64 = 9_007_199_254_740_992.0; // 2^53
+
+fn serialize_sample_number<S>(value: f64, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    if value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value < JS_MAX_SAFE_INTEGER_F64
+    {
+        serializer.serialize_u64(value as u64)
+    } else {
+        serializer.serialize_f64(value)
+    }
+}
+
+impl Serialize for QuantizeType {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        use serde::ser::SerializeMap;
+
+        match *self {
+            Self::Immediate => serializer.serialize_str("Immediate"),
+            Self::NextBeat => serializer.serialize_str("NextBeat"),
+            Self::NextBar => serializer.serialize_str("NextBar"),
+            Self::NextGridDivision { division } => {
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("type", "NextGridDivision")?;
+                map.serialize_entry("division", division.as_str())?;
+                map.end()
+            }
+            Self::ExactPulse { pulse_offset } => {
+                struct PulseNumber(f64);
+                impl Serialize for PulseNumber {
+                    fn serialize<S>(&self, s: S) -> Result<S::Ok, S::Error>
+                    where
+                        S: Serializer,
+                    {
+                        serialize_sample_number(self.0, s)
+                    }
+                }
+                let mut map = serializer.serialize_map(Some(2))?;
+                map.serialize_entry("type", "ExactPulse")?;
+                map.serialize_entry("pulseOffset", &PulseNumber(pulse_offset))?;
+                map.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for QuantizeType {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct QuantizeVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for QuantizeVisitor {
+            type Value = QuantizeType;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(
+                    "a QuantizeType string ('Immediate', 'NextBeat', 'NextBar') or object ('NextGridDivision', 'ExactPulse')",
+                )
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                match value {
+                    "Immediate" => Ok(QuantizeType::Immediate),
+                    "NextBeat" => Ok(QuantizeType::NextBeat),
+                    "NextBar" => Ok(QuantizeType::NextBar),
+                    other => Err(E::unknown_variant(
+                        other,
+                        &["Immediate", "NextBeat", "NextBar"],
+                    )),
+                }
+            }
+
+            fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+            where
+                M: serde::de::MapAccess<'de>,
+            {
+                let mut variant_type: Option<String> = None;
+                let mut division: Option<GridDivision> = None;
+                let mut pulse_offset: Option<f64> = None;
+
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "type" => {
+                            if variant_type.is_some() {
+                                return Err(serde::de::Error::duplicate_field("type"));
+                            }
+                            variant_type = Some(map.next_value()?);
+                        }
+                        "division" => {
+                            if division.is_some() {
+                                return Err(serde::de::Error::duplicate_field("division"));
+                            }
+                            division = Some(map.next_value()?);
+                        }
+                        "pulseOffset" | "pulse_offset" => {
+                            if pulse_offset.is_some() {
+                                return Err(serde::de::Error::duplicate_field("pulseOffset"));
+                            }
+                            pulse_offset = Some(map.next_value()?);
+                        }
+                        other => {
+                            return Err(serde::de::Error::unknown_field(
+                                other,
+                                &["type", "division", "pulseOffset"],
+                            ));
+                        }
+                    }
+                }
+
+                let variant =
+                    variant_type.ok_or_else(|| serde::de::Error::missing_field("type"))?;
+                match variant.as_str() {
+                    "NextGridDivision" => {
+                        if pulse_offset.is_some() {
+                            return Err(serde::de::Error::unknown_field(
+                                "pulseOffset",
+                                &["type", "division"],
+                            ));
+                        }
+                        let division =
+                            division.ok_or_else(|| serde::de::Error::missing_field("division"))?;
+                        Ok(QuantizeType::NextGridDivision { division })
+                    }
+                    "ExactPulse" => {
+                        if division.is_some() {
+                            return Err(serde::de::Error::unknown_field(
+                                "division",
+                                &["type", "pulseOffset"],
+                            ));
+                        }
+                        let pulse_offset = pulse_offset
+                            .ok_or_else(|| serde::de::Error::missing_field("pulseOffset"))?;
+                        Ok(QuantizeType::ExactPulse { pulse_offset })
+                    }
+                    other => Err(serde::de::Error::unknown_variant(
+                        other,
+                        &["NextGridDivision", "ExactPulse"],
+                    )),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(QuantizeVisitor)
+    }
+}
+
+/// Allowed sequencer PPQN values (`IAudioEngineConfig.sequencer.ppqn`: `96 | 192 | 480 | 960`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[repr(u16)]
+pub enum SequencerPpqn {
+    Ppqn96 = 96,
+    Ppqn192 = 192,
+    Ppqn480 = 480,
+    #[default]
+    Ppqn960 = 960,
+}
+
+impl SequencerPpqn {
+    /// All valid PPQN values matching Draft-07 `schema.json`.
+    pub const ALLOWED_VALUES: [u16; 4] = [96, 192, 480, 960];
+
+    /// Returns the numeric PPQN value (`96`, `192`, `480`, or `960`).
+    pub const fn as_u16(self) -> u16 {
+        self as u16
+    }
+
+    /// Parses one of the 4 allowed PPQN values (`96`, `192`, `480`, `960`).
+    pub const fn from_u16(value: u16) -> Option<Self> {
+        match value {
+            96 => Some(Self::Ppqn96),
+            192 => Some(Self::Ppqn192),
+            480 => Some(Self::Ppqn480),
+            960 => Some(Self::Ppqn960),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for SequencerPpqn {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_u16(self.as_u16())
+    }
+}
+
+impl<'de> Deserialize<'de> for SequencerPpqn {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct PpqnVisitor;
+
+        impl serde::de::Visitor<'_> for PpqnVisitor {
+            type Value = SequencerPpqn;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("one of the allowed sequencer PPQN integers: 96, 192, 480, or 960")
+            }
+
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                u16::try_from(value)
+                    .ok()
+                    .and_then(SequencerPpqn::from_u16)
+                    .ok_or_else(|| {
+                        E::custom(format!(
+                            "invalid sequencer.ppqn {value}: expected one of 96, 192, 480, 960"
+                        ))
+                    })
+            }
+
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                u16::try_from(value)
+                    .ok()
+                    .and_then(SequencerPpqn::from_u16)
+                    .ok_or_else(|| {
+                        E::custom(format!(
+                            "invalid sequencer.ppqn {value}: expected one of 96, 192, 480, 960"
+                        ))
+                    })
+            }
+        }
+
+        deserializer.deserialize_any(PpqnVisitor)
+    }
+}
+
+/// Optional top-level sequencer timing config (`IAudioEngineConfig.sequencer`).
+///
+/// Emitted in Combined JSON only when explicitly configured on `StudioProject`;
+/// omitted from Split JSON and ES/TypeScript Barrel exports per Section 13.6.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SequencerConfig {
+    #[serde(default)]
+    pub ppqn: SequencerPpqn,
+}
+
+impl SequencerConfig {
+    /// Creates a `SequencerConfig` with the given allowed `ppqn` value.
+    pub const fn new(ppqn: SequencerPpqn) -> Self {
+        Self { ppqn }
+    }
+}
+
+/// Phase-offset mode for `SmartLoop` transitions (`IMagnetConfig.offsetMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SmartLoopOffsetMode {
+    None,
+    Relative,
+    Inverted,
+}
+
+impl SmartLoopOffsetMode {
+    /// Returns the exact SceneGrid Console wire string (`"None"`, `"Relative"`, `"Inverted"`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Relative => "Relative",
+            Self::Inverted => "Inverted",
+        }
+    }
+
+    /// Parses one of the 3 verified `offsetMode` strings.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "None" => Some(Self::None),
+            "Relative" => Some(Self::Relative),
+            "Inverted" => Some(Self::Inverted),
+            _ => None,
+        }
+    }
+}
+
+/// `SmartLoop` region definition (`[startSample, endSample, preEntryMs, tailMs]`).
+///
+/// Deserializes 2-, 3-, or 4-element numeric arrays (defaulting omitted `preEntry`/`tail` to `0.0`)
+/// and ALWAYS serializes an exact 4-element tuple `[startSample, endSample, preEntry, tail]`
+/// to satisfy Draft-07 `schema.json` (`minItems: 4, maxItems: 4`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SmartLoopRegion {
+    pub start_sample: f64,
+    pub end_sample: f64,
+    pub pre_entry: f64,
+    pub tail: f64,
+}
+
+impl SmartLoopRegion {
+    /// Creates a `SmartLoopRegion` with explicit sample bounds and `preEntry`/`tail` in milliseconds.
+    pub const fn new(start_sample: f64, end_sample: f64, pre_entry: f64, tail: f64) -> Self {
+        Self {
+            start_sample,
+            end_sample,
+            pre_entry,
+            tail,
+        }
+    }
+
+    /// Creates a `SmartLoopRegion` from integer sample bounds with `pre_entry = 0.0` and `tail = 0.0`.
+    pub const fn from_samples(start_sample: u64, end_sample: u64) -> Self {
+        Self {
+            start_sample: start_sample as f64,
+            end_sample: end_sample as f64,
+            pre_entry: 0.0,
+            tail: 0.0,
+        }
+    }
+}
+
+impl Serialize for SmartLoopRegion {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        use serde::ser::SerializeSeq;
+
+        struct SampleField(f64);
+        impl Serialize for SampleField {
+            fn serialize<S>(&self, s: S) -> Result<S::Ok, S::Error>
+            where
+                S: Serializer,
+            {
+                serialize_sample_number(self.0, s)
+            }
+        }
+
+        let mut seq = serializer.serialize_seq(Some(4))?;
+        seq.serialize_element(&SampleField(self.start_sample))?;
+        seq.serialize_element(&SampleField(self.end_sample))?;
+        seq.serialize_element(&self.pre_entry)?;
+        seq.serialize_element(&self.tail)?;
+        seq.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for SmartLoopRegion {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let values = Vec::<f64>::deserialize(deserializer)?;
+        match *values.as_slice() {
+            [start_sample, end_sample] => Ok(Self::new(start_sample, end_sample, 0.0, 0.0)),
+            [start_sample, end_sample, pre_entry] => {
+                Ok(Self::new(start_sample, end_sample, pre_entry, 0.0))
+            }
+            [start_sample, end_sample, pre_entry, tail] => {
+                Ok(Self::new(start_sample, end_sample, pre_entry, tail))
+            }
+            _ => Err(serde::de::Error::invalid_length(
+                values.len(),
+                &"a 2-, 3-, or 4-element numeric array [startSample, endSample, preEntry?, tail?]",
+            )),
+        }
+    }
+}
+
+/// RTPC condition predicate (`IConditionConfig`), shared by event actions, `SmartLoop` magnets, and M8.2a `musicFSM`.
+pub type ConditionConfig = EventActionCondition;
+
+/// Reactive transition rule inside `SmartLoopConfig.magnets` (`IMagnetConfig`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartLoopMagnetConfig {
+    pub region: String,
+    #[serde(alias = "targetRegion")]
+    pub target_region: String,
+    pub condition: ConditionConfig,
+    pub quantize: QuantizeType,
+    #[serde(
+        default,
+        alias = "transitionRegionName",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub transition_region_name: Option<String>,
+    #[serde(
+        default,
+        alias = "crossfadeDuration",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub crossfade_duration: Option<f64>,
+    #[serde(
+        default,
+        alias = "tailDuration",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tail_duration: Option<f64>,
+    #[serde(default, alias = "offsetMode", skip_serializing_if = "Option::is_none")]
+    pub offset_mode: Option<SmartLoopOffsetMode>,
+}
+
+/// Musical loop configuration payload (`ISmartLoopSoundConfig.smartLoop`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SmartLoopConfig {
+    #[serde(default)]
+    pub regions: BTreeMap<String, SmartLoopRegion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bpm: Option<f64>,
+    #[serde(
+        default,
+        alias = "beatsPerBar",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub beats_per_bar: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossfade: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub magnets: Vec<SmartLoopMagnetConfig>,
+}
+
 /// Playback selection policy for a `Container` composite sound (`ContainerMode`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -730,15 +1207,11 @@ pub struct SwitchConfig {
     pub hysteresis: Option<f64>,
 }
 
-/// Deferred M8 SmartLoop synchronization payload (`IScattererSyncConfig`).
-///
-/// Preserved losslessly in `.studio.json` for future M8 authoring; rejected by M6 preflight
-/// (`DeferredFeatureUnsupported`) and never emitted in M6 exports.
+/// SmartLoop synchronization payload (`IScattererSyncConfig`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScattererSyncConfig {
-    #[serde(default)]
-    pub quantize: serde_json::Value,
-    #[serde(default, alias = "referenceTrackId")]
+    pub quantize: QuantizeType,
+    #[serde(alias = "referenceTrackId")]
     pub reference_track_id: String,
 }
 
@@ -967,6 +1440,8 @@ pub struct SoundConfig {
     pub switch: Option<SwitchConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scatterer: Option<ScattererConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart_loop: Option<SmartLoopConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rtpc: RtpcBindings,
 }
@@ -992,6 +1467,7 @@ impl SoundConfig {
             layered: None,
             switch: None,
             scatterer: None,
+            smart_loop: None,
             rtpc: BTreeMap::new(),
         }
     }
@@ -1016,6 +1492,7 @@ impl SoundConfig {
             layered: None,
             switch: None,
             scatterer: None,
+            smart_loop: None,
             rtpc: BTreeMap::new(),
         }
     }
@@ -1040,6 +1517,7 @@ impl SoundConfig {
             layered: Some(layered),
             switch: None,
             scatterer: None,
+            smart_loop: None,
             rtpc: BTreeMap::new(),
         }
     }
@@ -1064,6 +1542,7 @@ impl SoundConfig {
             layered: None,
             switch: Some(switch),
             scatterer: None,
+            smart_loop: None,
             rtpc: BTreeMap::new(),
         }
     }
@@ -1088,6 +1567,36 @@ impl SoundConfig {
             layered: None,
             switch: None,
             scatterer: Some(scatterer),
+            smart_loop: None,
+            rtpc: BTreeMap::new(),
+        }
+    }
+
+    /// Creates a `SmartLoop` sound directly owning a 1:1 WAV asset and musical loop regions/magnets.
+    pub fn smart_loop(
+        bus_id: impl Into<String>,
+        asset_stem: impl Into<String>,
+        smart_loop: SmartLoopConfig,
+    ) -> Self {
+        Self {
+            kind: SoundKind::SmartLoop,
+            bus_id: bus_id.into(),
+            asset_stem: asset_stem.into(),
+            explicit_stem_mapping: false,
+            manifest_priority: ManifestPriority::Low,
+            is_loop: None,
+            variation: None,
+            voice: None,
+            cli_alias: None,
+            ducking: None,
+            tail: None,
+            spatial: None,
+            has_panner: None,
+            container: None,
+            layered: None,
+            switch: None,
+            scatterer: None,
+            smart_loop: Some(smart_loop),
             rtpc: BTreeMap::new(),
         }
     }
@@ -1097,9 +1606,9 @@ impl SoundConfig {
         (!self.bus_id.is_empty()).then_some(self.bus_id.as_str())
     }
 
-    /// Returns the non-empty leaf WAV `asset_stem` when this sound is a `Leaf`.
+    /// Returns the non-empty WAV `asset_stem` when this sound owns a direct WAV asset (`Leaf` or `SmartLoop`).
     pub fn effective_asset_stem(&self) -> Option<&str> {
-        (self.kind == SoundKind::Leaf && !self.asset_stem.is_empty())
+        (self.kind.owns_wav_asset() && !self.asset_stem.is_empty())
             .then_some(self.asset_stem.as_str())
     }
 }
@@ -1685,6 +2194,8 @@ pub struct StudioProject {
     pub assets: BTreeMap<String, WavAssetSpec>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rtpc_manifest: BTreeMap<String, RtpcParamConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequencer: Option<SequencerConfig>,
 }
 
 impl StudioProject {
@@ -1700,6 +2211,7 @@ impl StudioProject {
             events: BTreeMap::new(),
             assets: BTreeMap::new(),
             rtpc_manifest: BTreeMap::new(),
+            sequencer: None,
         }
     }
 }

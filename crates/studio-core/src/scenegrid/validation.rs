@@ -6,9 +6,10 @@ use serde::{Deserialize, Serialize};
 
 use super::model::{
     BusFilterConfig, ContainerMode, ContainerSourceItem, DEFAULT_RAM_QUOTA_MB, DuckingTarget,
-    EventActionKind, LARGE_ASSET_WARNING_MB, MAX_RTPC_PARAMS, ManifestPriority, RtpcBindings,
-    RtpcCurve, RtpcTargetProperty, SnapshotConfig, SnapshotFilterOverride, SnapshotSendOverride,
-    SoundConfig, SoundDuckingConfig, SoundKind, SpatialSetting, StudioProject, VariationConfig,
+    EventActionKind, LARGE_ASSET_WARNING_MB, MAX_RTPC_PARAMS, ManifestPriority, QuantizeType,
+    RtpcBindings, RtpcCurve, RtpcTargetProperty, SnapshotConfig, SnapshotFilterOverride,
+    SnapshotSendOverride, SoundConfig, SoundDuckingConfig, SoundKind, SpatialSetting,
+    StudioProject, VariationConfig,
 };
 use super::pcm;
 
@@ -85,6 +86,15 @@ pub enum DiagnosticCode {
     ScattererCrossBankChildren,
     ScattererUnusedVariationQuirk,
     ScattererUnusedDuckingQuirk,
+    ScattererSyncNonSmartLoop,
+    InvalidQuantize,
+    EmptySmartLoopRegions,
+    InvalidSmartLoopOption,
+    InvalidSmartLoopRegion,
+    InvalidSmartLoopMagnet,
+    UnknownSmartLoopRegion,
+    SmartLoopMissingBpmQuirk,
+    SmartLoopSampleRateQuirk,
     DuckingTargetSidechainDisabled,
     InvalidDuckingConfig,
     DuckingMultiTargetIntensityQuirk,
@@ -736,18 +746,7 @@ fn validate_sounds(project: &StudioProject, report: &mut ValidationReport) {
         }
 
         match sound.kind {
-            SoundKind::SmartLoop => {
-                report.push_error(
-                    DiagnosticCode::DeferredFeatureUnsupported,
-                    EntityType::Sound,
-                    sound_id,
-                    format!("sounds.{sound_id}.kind"),
-                    format!(
-                        "Sound '{sound_id}' uses deferred Milestone kind '{:?}'.",
-                        sound.kind
-                    ),
-                );
-            }
+            SoundKind::SmartLoop => validate_smart_loop_sound(project, sound_id, sound, report),
             SoundKind::Leaf => validate_leaf_sound(project, sound_id, sound, report),
             SoundKind::Container => validate_container_sound(project, sound_id, sound, report),
             SoundKind::Layered => validate_layered_sound(project, sound_id, sound, report),
@@ -799,6 +798,15 @@ fn validate_leaf_sound(
             sound_id,
             format!("sounds.{sound_id}.scatterer"),
             format!("Leaf sound '{sound_id}' must not define scatterer configuration."),
+        );
+    }
+    if sound.smart_loop.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.smart_loop"),
+            format!("Leaf sound '{sound_id}' must not define smart_loop configuration."),
         );
     }
 
@@ -921,6 +929,15 @@ fn validate_container_sound(
             sound_id,
             format!("sounds.{sound_id}.scatterer"),
             format!("Container sound '{sound_id}' must not define scatterer configuration."),
+        );
+    }
+    if sound.smart_loop.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.smart_loop"),
+            format!("Container sound '{sound_id}' must not define smart_loop configuration."),
         );
     }
     if !sound.asset_stem.is_empty() {
@@ -1189,6 +1206,15 @@ fn validate_layered_sound(
             format!("Layered sound '{sound_id}' must not define scatterer configuration."),
         );
     }
+    if sound.smart_loop.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.smart_loop"),
+            format!("Layered sound '{sound_id}' must not define smart_loop configuration."),
+        );
+    }
     if !sound.asset_stem.is_empty() {
         report.push_error(
             DiagnosticCode::InvalidSoundOption,
@@ -1310,14 +1336,14 @@ fn validate_layered_sound(
                 format!("Layered sound '{sound_id}' layer[{idx}].src must not be empty."),
             );
         } else if let Some(target_sound) = project.sounds.get(&layer.src) {
-            if target_sound.kind != SoundKind::Leaf {
+            if !target_sound.kind.owns_wav_asset() {
                 report.push_error(
                     DiagnosticCode::LayeredNonManifestSource,
                     EntityType::Sound,
                     sound_id,
                     format!("{layer_path}.src"),
                     format!(
-                        "Layered sound '{sound_id}' layer[{idx}].src '{}' is {:?}; Console AudioRouter.handleLayering() requires a manifest-backed leaf sound.",
+                        "Layered sound '{sound_id}' layer[{idx}].src '{}' is {:?}; Console AudioRouter.handleLayering() requires a manifest-backed sound (Leaf or SmartLoop).",
                         layer.src, target_sound.kind
                     ),
                 );
@@ -1553,6 +1579,15 @@ fn validate_switch_sound(
             format!("Switch sound '{sound_id}' must not define scatterer configuration."),
         );
     }
+    if sound.smart_loop.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.smart_loop"),
+            format!("Switch sound '{sound_id}' must not define smart_loop configuration."),
+        );
+    }
     reject_disallowed_composite_leaf_fields(sound_id, "Switch", sound, report);
 
     if let Some(ref variation) = sound.variation {
@@ -1763,6 +1798,15 @@ fn validate_scatterer_sound(
             format!("Scatterer sound '{sound_id}' must not define switch configuration."),
         );
     }
+    if sound.smart_loop.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.smart_loop"),
+            format!("Scatterer sound '{sound_id}' must not define smart_loop configuration."),
+        );
+    }
     reject_disallowed_composite_leaf_fields(sound_id, "Scatterer", sound, report);
 
     if let Some(ref variation) = sound.variation {
@@ -1881,16 +1925,597 @@ fn validate_scatterer_sound(
         );
     }
 
-    if scatterer.sync.is_some() {
-        report.push_error(
-            DiagnosticCode::DeferredFeatureUnsupported,
+    if let Some(ref sync) = scatterer.sync {
+        let sync_prefix = format!("sounds.{sound_id}.scatterer.sync");
+        validate_quantize(
+            &sync.quantize,
             EntityType::Sound,
             sound_id,
-            format!("sounds.{sound_id}.scatterer.sync"),
+            &format!("{sync_prefix}.quantize"),
+            report,
+        );
+
+        let ref_id = sync.reference_track_id.trim();
+        let ref_path = format!("{sync_prefix}.referenceTrackId");
+        if ref_id.is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::Sound,
+                sound_id,
+                ref_path,
+                format!("Scatterer sound '{sound_id}' sync.referenceTrackId must not be empty."),
+            );
+        } else if let Some(target_sound) = project.sounds.get(ref_id) {
+            if target_sound.kind != SoundKind::SmartLoop {
+                report.push_error(
+                    DiagnosticCode::ScattererSyncNonSmartLoop,
+                    EntityType::Sound,
+                    sound_id,
+                    ref_path,
+                    format!(
+                        "Scatterer sound '{sound_id}' sync.referenceTrackId '{ref_id}' is {:?}; ScattererSoundRule requires a SmartLoop sound.",
+                        target_sound.kind
+                    ),
+                );
+            }
+        } else {
+            report.push_error(
+                DiagnosticCode::UnknownSoundReference,
+                EntityType::Sound,
+                sound_id,
+                ref_path,
+                format!(
+                    "Scatterer sound '{sound_id}' sync.referenceTrackId references unknown sound '{ref_id}'."
+                ),
+            );
+        }
+    }
+}
+
+/// Validates a `QuantizeType` value against Console `QuantizeRule` (Section 13.1/13.4).
+pub(crate) fn validate_quantize(
+    quantize: &QuantizeType,
+    entity_type: EntityType,
+    entity_id: &str,
+    field_path: &str,
+    report: &mut ValidationReport,
+) {
+    if let QuantizeType::ExactPulse { pulse_offset } = quantize
+        && (!pulse_offset.is_finite() || *pulse_offset < 0.0 || pulse_offset.fract() != 0.0)
+    {
+        report.push_error(
+            DiagnosticCode::InvalidQuantize,
+            entity_type,
+            entity_id,
+            format!("{field_path}.pulseOffset"),
             format!(
-                "Scatterer sound '{sound_id}' sync requires SmartLoop (deferred to Milestone 8)."
+                "QuantizeType ExactPulse.pulseOffset must be a finite non-negative integer, got {pulse_offset}."
             ),
         );
+    }
+}
+
+/// Console `7dfbcb35` `AudioContextManager(44_100)` sample-rate constant used by `Sequencer`.
+pub(crate) const CONSOLE_AUDIO_CONTEXT_SAMPLE_RATE: u32 = 44_100;
+
+/// Checks a `SmartLoop`'s `endSample` bounds and sample rate against authoritative WAV parameters.
+pub(crate) fn push_smart_loop_wav_checks(
+    sound_id: &str,
+    sound: &SoundConfig,
+    sample_rate: u32,
+    sample_frames: Option<u64>,
+    report: &mut ValidationReport,
+) {
+    if sample_rate > 0 && sample_rate != CONSOLE_AUDIO_CONTEXT_SAMPLE_RATE {
+        report.push_warning(
+            DiagnosticCode::SmartLoopSampleRateQuirk,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.asset_stem"),
+            format!(
+                "SmartLoop '{sound_id}' WAV sample rate is {sample_rate} Hz; SceneGrid Console 7dfbcb35 AudioContextManager defaults to {CONSOLE_AUDIO_CONTEXT_SAMPLE_RATE} Hz and Sequencer divides sample indices by AudioContext.sampleRate."
+            ),
+        );
+    }
+
+    if let Some(frames) = sample_frames
+        && let Some(ref sl) = sound.smart_loop
+    {
+        let frames_f64 = frames as f64;
+        for (region_id, region) in &sl.regions {
+            if region.end_sample.is_finite()
+                && region.end_sample >= 0.0
+                && region.end_sample.fract() == 0.0
+                && region.end_sample > frames_f64
+            {
+                report.push_error(
+                    DiagnosticCode::InvalidSmartLoopRegion,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("sounds.{sound_id}.smart_loop.regions.{region_id}[1]"),
+                    format!(
+                        "SmartLoop '{sound_id}' region '{region_id}' endSample ({}) exceeds WAV sample frame count ({frames}).",
+                        region.end_sample
+                    ),
+                );
+            }
+        }
+    }
+}
+
+fn validate_smart_loop_sound(
+    project: &StudioProject,
+    sound_id: &str,
+    sound: &SoundConfig,
+    report: &mut ValidationReport,
+) {
+    if sound.container.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.container"),
+            format!("SmartLoop sound '{sound_id}' must not define container configuration."),
+        );
+    }
+    if sound.layered.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.layered"),
+            format!("SmartLoop sound '{sound_id}' must not define layered configuration."),
+        );
+    }
+    if sound.switch.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.switch"),
+            format!("SmartLoop sound '{sound_id}' must not define switch configuration."),
+        );
+    }
+    if sound.scatterer.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.scatterer"),
+            format!("SmartLoop sound '{sound_id}' must not define scatterer configuration."),
+        );
+    }
+    // Section 13.1: ISmartLoopSoundConfig does not extend IBaseSoundConfig; only busId and smartLoop exist.
+    if sound.is_loop.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.is_loop"),
+            format!("SmartLoop sound '{sound_id}' does not support isLoop."),
+        );
+    }
+    if sound.variation.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.variation"),
+            format!("SmartLoop sound '{sound_id}' does not support variation settings."),
+        );
+    }
+    if sound.voice.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.voice"),
+            format!("SmartLoop sound '{sound_id}' does not support voice settings."),
+        );
+    }
+    if sound.ducking.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.ducking"),
+            format!("SmartLoop sound '{sound_id}' does not support ducking."),
+        );
+    }
+    if sound.tail.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.tail"),
+            format!("SmartLoop sound '{sound_id}' does not support tail."),
+        );
+    }
+    if sound.spatial.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.spatial"),
+            format!("SmartLoop sound '{sound_id}' does not support spatial settings."),
+        );
+    }
+    if sound.has_panner.is_some() {
+        report.push_error(
+            DiagnosticCode::InvalidSoundOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.hasPanner"),
+            format!("SmartLoop sound '{sound_id}' does not support hasPanner."),
+        );
+    }
+    if !sound.rtpc.is_empty() {
+        report.push_error(
+            DiagnosticCode::UnsupportedRtpcTarget,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.rtpc"),
+            format!(
+                "SmartLoop sound '{sound_id}' does not support inline rtpc bindings in SceneGrid Console's TS/schema contract (use smartLoop.magnets[].condition)."
+            ),
+        );
+    }
+
+    if !project.buses.contains_key(&sound.bus_id) {
+        report.push_error(
+            DiagnosticCode::UnknownBusReference,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.bus_id"),
+            format!(
+                "SmartLoop sound '{sound_id}' references unknown bus '{}'.",
+                sound.bus_id
+            ),
+        );
+    }
+
+    let asset_spec = if !pcm::is_valid_single_dot_stem(&sound.asset_stem) {
+        report.push_error(
+            DiagnosticCode::InvalidAssetStem,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.asset_stem"),
+            format!(
+                "SmartLoop sound '{sound_id}' has invalid asset_stem '{}': expected single-dot stem ([A-Za-z0-9_-]+).",
+                sound.asset_stem
+            ),
+        );
+        None
+    } else if let Some(spec) = project.assets.get(&sound.asset_stem) {
+        Some(spec)
+    } else {
+        report.push_error(
+            DiagnosticCode::MissingAssetSpec,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.asset_stem"),
+            format!(
+                "SmartLoop sound '{sound_id}' references asset stem '{}', which is missing from project assets.",
+                sound.asset_stem
+            ),
+        );
+        None
+    };
+
+    let Some(ref sl) = sound.smart_loop else {
+        report.push_error(
+            DiagnosticCode::MissingCompositeConfig,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.smart_loop"),
+            format!("SmartLoop sound '{sound_id}' is missing its smart_loop configuration."),
+        );
+        return;
+    };
+
+    match sl.bpm {
+        None => {
+            report.push_warning(
+                DiagnosticCode::SmartLoopMissingBpmQuirk,
+                EntityType::Sound,
+                sound_id,
+                format!("sounds.{sound_id}.smart_loop.bpm"),
+                format!(
+                    "SmartLoop '{sound_id}' omits bpm; SceneGrid Console 7dfbcb35 Sequencer defaults omitted bpm to 120 in getPlaybackInfo() but 60 in calculateTransitionTargetTime()."
+                ),
+            );
+        }
+        Some(bpm) if !bpm.is_finite() || bpm <= 0.0 => {
+            report.push_error(
+                DiagnosticCode::InvalidSmartLoopOption,
+                EntityType::Sound,
+                sound_id,
+                format!("sounds.{sound_id}.smart_loop.bpm"),
+                format!("SmartLoop '{sound_id}' bpm must be finite and > 0.0, got {bpm}."),
+            );
+        }
+        Some(_) => {}
+    }
+
+    if let Some(bpb) = sl.beats_per_bar
+        && (!bpb.is_finite() || bpb <= 0.0)
+    {
+        report.push_error(
+            DiagnosticCode::InvalidSmartLoopOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.smart_loop.beatsPerBar"),
+            format!("SmartLoop '{sound_id}' beatsPerBar must be finite and > 0.0, got {bpb}."),
+        );
+    }
+
+    if let Some(cf) = sl.crossfade
+        && (!cf.is_finite() || cf < 0.0)
+    {
+        report.push_error(
+            DiagnosticCode::InvalidSmartLoopOption,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.smart_loop.crossfade"),
+            format!("SmartLoop '{sound_id}' crossfade must be finite and >= 0.0 ms, got {cf}."),
+        );
+    }
+
+    if sl.regions.is_empty() {
+        report.push_error(
+            DiagnosticCode::EmptySmartLoopRegions,
+            EntityType::Sound,
+            sound_id,
+            format!("sounds.{sound_id}.smart_loop.regions"),
+            format!("SmartLoop '{sound_id}' must define at least one region."),
+        );
+    } else {
+        for (region_id, region) in &sl.regions {
+            let region_path = format!("sounds.{sound_id}.smart_loop.regions.{region_id}");
+            if region_id.trim().is_empty() {
+                report.push_error(
+                    DiagnosticCode::EmptyIdentifier,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("sounds.{sound_id}.smart_loop.regions"),
+                    format!("SmartLoop '{sound_id}' contains an empty region identifier."),
+                );
+            }
+
+            let start_ok = region.start_sample.is_finite()
+                && region.start_sample >= 0.0
+                && region.start_sample.fract() == 0.0;
+            if !start_ok {
+                report.push_error(
+                    DiagnosticCode::InvalidSmartLoopRegion,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("{region_path}[0]"),
+                    format!(
+                        "SmartLoop '{sound_id}' region '{region_id}' startSample must be a finite non-negative integer, got {}.",
+                        region.start_sample
+                    ),
+                );
+            }
+
+            let end_ok = region.end_sample.is_finite()
+                && region.end_sample >= 0.0
+                && region.end_sample.fract() == 0.0;
+            if !end_ok {
+                report.push_error(
+                    DiagnosticCode::InvalidSmartLoopRegion,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("{region_path}[1]"),
+                    format!(
+                        "SmartLoop '{sound_id}' region '{region_id}' endSample must be a finite non-negative integer, got {}.",
+                        region.end_sample
+                    ),
+                );
+            }
+
+            if start_ok && end_ok && region.start_sample >= region.end_sample {
+                report.push_error(
+                    DiagnosticCode::InvalidSmartLoopRegion,
+                    EntityType::Sound,
+                    sound_id,
+                    region_path.clone(),
+                    format!(
+                        "SmartLoop '{sound_id}' region '{region_id}' requires startSample ({}) < endSample ({}).",
+                        region.start_sample, region.end_sample
+                    ),
+                );
+            }
+
+            if !region.pre_entry.is_finite() || region.pre_entry < 0.0 {
+                report.push_error(
+                    DiagnosticCode::InvalidSmartLoopRegion,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("{region_path}[2]"),
+                    format!(
+                        "SmartLoop '{sound_id}' region '{region_id}' preEntry must be finite and >= 0.0 ms, got {}.",
+                        region.pre_entry
+                    ),
+                );
+            }
+
+            if !region.tail.is_finite() || region.tail < 0.0 {
+                report.push_error(
+                    DiagnosticCode::InvalidSmartLoopRegion,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("{region_path}[3]"),
+                    format!(
+                        "SmartLoop '{sound_id}' region '{region_id}' tail must be finite and >= 0.0 ms, got {}.",
+                        region.tail
+                    ),
+                );
+            }
+        }
+    }
+
+    if let Some(spec) = asset_spec {
+        let max_frames =
+            (spec.duration_sec.is_finite() && spec.duration_sec > 0.0 && spec.sample_rate > 0)
+                .then(|| (spec.duration_sec * f64::from(spec.sample_rate)).round() as u64);
+        push_smart_loop_wav_checks(sound_id, sound, spec.sample_rate, max_frames, report);
+    }
+
+    for (idx, magnet) in sl.magnets.iter().enumerate() {
+        let magnet_path = format!("sounds.{sound_id}.smart_loop.magnets[{idx}]");
+        if magnet.region.trim().is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::Sound,
+                sound_id,
+                format!("{magnet_path}.region"),
+                format!("SmartLoop '{sound_id}' magnet[{idx}].region must not be empty."),
+            );
+        } else if !sl.regions.contains_key(&magnet.region) {
+            report.push_error(
+                DiagnosticCode::UnknownSmartLoopRegion,
+                EntityType::Sound,
+                sound_id,
+                format!("{magnet_path}.region"),
+                format!(
+                    "SmartLoop '{sound_id}' magnet[{idx}].region references unknown region '{}'.",
+                    magnet.region
+                ),
+            );
+        }
+
+        if magnet.target_region.trim().is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::Sound,
+                sound_id,
+                format!("{magnet_path}.targetRegion"),
+                format!("SmartLoop '{sound_id}' magnet[{idx}].targetRegion must not be empty."),
+            );
+        } else if !sl.regions.contains_key(&magnet.target_region) {
+            report.push_error(
+                DiagnosticCode::UnknownSmartLoopRegion,
+                EntityType::Sound,
+                sound_id,
+                format!("{magnet_path}.targetRegion"),
+                format!(
+                    "SmartLoop '{sound_id}' magnet[{idx}].targetRegion references unknown region '{}'.",
+                    magnet.target_region
+                ),
+            );
+        }
+
+        if let Some(ref transition_region) = magnet.transition_region_name {
+            if transition_region.trim().is_empty() {
+                report.push_error(
+                    DiagnosticCode::EmptyIdentifier,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("{magnet_path}.transitionRegionName"),
+                    format!(
+                        "SmartLoop '{sound_id}' magnet[{idx}].transitionRegionName must not be empty."
+                    ),
+                );
+            } else if !sl.regions.contains_key(transition_region) {
+                report.push_error(
+                    DiagnosticCode::UnknownSmartLoopRegion,
+                    EntityType::Sound,
+                    sound_id,
+                    format!("{magnet_path}.transitionRegionName"),
+                    format!(
+                        "SmartLoop '{sound_id}' magnet[{idx}].transitionRegionName references unknown region '{transition_region}'."
+                    ),
+                );
+            }
+        }
+
+        validate_quantize(
+            &magnet.quantize,
+            EntityType::Sound,
+            sound_id,
+            &format!("{magnet_path}.quantize"),
+            report,
+        );
+
+        if let Some(cf) = magnet.crossfade_duration
+            && (!cf.is_finite() || cf < 0.0)
+        {
+            report.push_error(
+                DiagnosticCode::InvalidSmartLoopMagnet,
+                EntityType::Sound,
+                sound_id,
+                format!("{magnet_path}.crossfadeDuration"),
+                format!(
+                    "SmartLoop '{sound_id}' magnet[{idx}].crossfadeDuration must be finite and >= 0.0 ms, got {cf}."
+                ),
+            );
+        }
+
+        if let Some(tail) = magnet.tail_duration
+            && (!tail.is_finite() || tail < 0.0)
+        {
+            report.push_error(
+                DiagnosticCode::InvalidSmartLoopMagnet,
+                EntityType::Sound,
+                sound_id,
+                format!("{magnet_path}.tailDuration"),
+                format!(
+                    "SmartLoop '{sound_id}' magnet[{idx}].tailDuration must be finite and >= 0.0 ms, got {tail}."
+                ),
+            );
+        }
+
+        let cond_path = format!("{magnet_path}.condition");
+        if magnet.condition.param.trim().is_empty() {
+            report.push_error(
+                DiagnosticCode::EmptyIdentifier,
+                EntityType::Sound,
+                sound_id,
+                format!("{cond_path}.param"),
+                format!("SmartLoop '{sound_id}' magnet[{idx}].condition.param must not be empty."),
+            );
+        } else if !project.rtpc_manifest.is_empty()
+            && !project.rtpc_manifest.contains_key(&magnet.condition.param)
+        {
+            report.push_error(
+                DiagnosticCode::UnknownRtpcParameter,
+                EntityType::Sound,
+                sound_id,
+                format!("{cond_path}.param"),
+                format!(
+                    "SmartLoop '{sound_id}' magnet[{idx}] uses unknown RTPC param '{}'; declare it in rtpc_manifest.",
+                    magnet.condition.param
+                ),
+            );
+        }
+
+        if !magnet.condition.value.is_finite() {
+            report.push_error(
+                DiagnosticCode::InvalidSmartLoopMagnet,
+                EntityType::Sound,
+                sound_id,
+                format!("{cond_path}.value"),
+                format!(
+                    "SmartLoop '{sound_id}' magnet[{idx}].condition.value must be finite, got {}.",
+                    magnet.condition.value
+                ),
+            );
+        }
+
+        if let Some(hysteresis) = magnet.condition.hysteresis
+            && (!hysteresis.is_finite() || hysteresis < 0.0)
+        {
+            report.push_error(
+                DiagnosticCode::InvalidSmartLoopMagnet,
+                EntityType::Sound,
+                sound_id,
+                format!("{cond_path}.hysteresis"),
+                format!(
+                    "SmartLoop '{sound_id}' magnet[{idx}].condition.hysteresis must be finite and >= 0.0, got {hysteresis}."
+                ),
+            );
+        }
     }
 }
 
@@ -2374,8 +2999,10 @@ fn validate_banks(project: &StudioProject, report: &mut ValidationReport) {
     }
 
     for (sound_id, sound) in &project.sounds {
-        if matches!(sound.kind, SoundKind::Leaf | SoundKind::Layered)
-            && !sound_to_banks.contains_key(sound_id.as_str())
+        if matches!(
+            sound.kind,
+            SoundKind::Leaf | SoundKind::Layered | SoundKind::SmartLoop
+        ) && !sound_to_banks.contains_key(sound_id.as_str())
         {
             report.push_error(
                 DiagnosticCode::SoundMissingFromBanks,
@@ -3609,7 +4236,7 @@ fn validate_ram_quota(project: &StudioProject, report: &mut ValidationReport) {
     let mut total_high_priority_mib = 0.0_f64;
 
     for (sound_id, sound) in &project.sounds {
-        if sound.kind != SoundKind::Leaf {
+        if !sound.kind.owns_wav_asset() {
             continue;
         }
         let Some(spec) = project.assets.get(&sound.asset_stem) else {
@@ -3662,7 +4289,7 @@ fn validate_alias_looping(project: &StudioProject, report: &mut ValidationReport
     let mut looping_by_stem = BTreeMap::<&str, Vec<(&str, bool)>>::new();
 
     for (sound_id, sound) in &project.sounds {
-        if sound.kind != SoundKind::Leaf {
+        if !sound.kind.owns_wav_asset() {
             continue;
         }
         if let Some(ref alias) = sound.cli_alias

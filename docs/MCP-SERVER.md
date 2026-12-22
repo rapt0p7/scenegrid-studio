@@ -1,6 +1,6 @@
 # SceneGrid Studio MCP Server (`studio-mcp`)
 
-`studio-mcp` is SceneGrid Studio's pure-Rust **Model Context Protocol (MCP)** stdio JSON-RPC 2.0 server. It exposes all Milestone 1–3, Milestone 5.1, Milestone 6.1a (`Container` & `Layered`), Milestone 6.2a (`Switch` & `Scatterer`), Milestone 7.1a (global `rtpcManifest`, `set_rtpc`, action `condition`, and `rename_rtpc`), and Milestone 7.2 (inline `rtpc` bindings & curves on Buses, Snapshots, and Sounds) `StudioCore` authoring, safe rename / reference refactoring, undo/redo history, preflight validation, and transactional WAV package export operations to AI agents and automation clients without launching Slint or linking `studio-desktop`.
+`studio-mcp` is SceneGrid Studio's pure-Rust **Model Context Protocol (MCP)** stdio JSON-RPC 2.0 server. It exposes all Milestone 1–3, Milestone 5.1, Milestone 6.1a (`Container` & `Layered`), Milestone 6.2a (`Switch` & `Scatterer`), Milestone 7.1a (global `rtpcManifest`, `set_rtpc`, action `condition`, and `rename_rtpc`), Milestone 7.2 (inline `rtpc` bindings & curves on Buses, Snapshots, and Sounds), and Milestone 8.1a (`SmartLoop`, `QuantizeType`, `Scatterer.sync`, `sequencer.ppqn`, and `rename_smart_loop_region`) `StudioCore` authoring, safe rename / reference refactoring, undo/redo history, preflight validation, and transactional WAV package export operations to AI agents and automation clients without launching Slint or linking `studio-desktop`.
 
 ---
 
@@ -70,7 +70,7 @@ On Windows, point `command` to `studio-mcp.exe` (e.g., `C:\\path\\to\\scenegrid-
   1. `initialize` — negotiates `protocolVersion`, returns `capabilities: { "tools": { "listChanged": false } }` and `serverInfo: { "name": "scenegrid-studio-mcp", "version": "<crate-version>" }`, and marks the session initialized.
   2. `notifications/initialized` — client readiness notification (no response frame). `notifications/cancelled` is also accepted silently.
   3. `ping` — health check returning `{}` (accepted both before and after `initialize`).
-  4. `tools/list` — returns all 53 tools with Draft-07 JSON Schemas under camelCase `"inputSchema"` (requires prior `initialize`).
+  4. `tools/list` — returns all 57 tools with Draft-07 JSON Schemas under camelCase `"inputSchema"` (requires prior `initialize`).
   5. `tools/call` — validates tool name and JSON arguments, enforces `WorkspaceBoundary`, delegates to `StudioCore`, and returns MCP `content` + `isError` (requires prior `initialize`).
 
 ### Error Semantics (JSON-RPC vs. `isError: true`)
@@ -92,7 +92,7 @@ On Windows, point `command` to `studio-mcp.exe` (e.g., `C:\\path\\to\\scenegrid-
 
 ---
 
-## Tool Catalog (53 Tools)
+## Tool Catalog (57 Tools)
 
 All tool names and schemas are defined deterministically in [`crates/studio-mcp/src/schema.rs`](../crates/studio-mcp/src/schema.rs) and dispatched through [`crates/studio-mcp/src/dispatcher.rs`](../crates/studio-mcp/src/dispatcher.rs).
 
@@ -101,11 +101,12 @@ All tool names and schemas are defined deterministically in [`crates/studio-mcp/
 | **Lifecycle & Status** | 8 | `get_application_status`, `create_project`, `open_project_file`, `save_project_file`, `save_active_project`, `close_project`, `get_project_snapshot`, `update_project_metadata` |
 | **History (Undo / Redo)** | 3 | `get_history_state`, `undo`, `redo` |
 | **Buses** | 4 | `upsert_bus`, `rename_bus`, `remove_bus`, `remove_bus_send` |
-| **Sounds & WAV Assets** | 9 | `upsert_leaf_sound`, `upsert_container_sound`, `upsert_layered_sound`, `upsert_switch_sound`, `upsert_scatterer_sound`, `rename_sound`, `remove_sound`, `upsert_wav_asset`, `remove_wav_asset` |
+| **Sounds & WAV Assets** | 11 | `upsert_leaf_sound`, `upsert_container_sound`, `upsert_layered_sound`, `upsert_switch_sound`, `upsert_scatterer_sound`, `upsert_smart_loop_sound`, `rename_sound`, `rename_smart_loop_region`, `remove_sound`, `upsert_wav_asset`, `remove_wav_asset` |
 | **Banks** | 4 | `upsert_bank`, `rename_bank`, `remove_bank`, `assign_sound_to_bank` |
 | **Snapshots** | 6 | `upsert_snapshot_bus_override`, `upsert_snapshot_bus_gain`, `remove_snapshot_bus_send`, `remove_snapshot_bus_gain`, `rename_snapshot`, `remove_snapshot` |
 | **Events** | 6 | `append_event_action`, `update_event_action_at`, `remove_event_action_at`, `move_event_action`, `rename_event`, `remove_event` |
 | **RTPC Parameters & Inline Bindings** | 9 | `upsert_rtpc_param`, `rename_rtpc`, `remove_rtpc_param`, `upsert_bus_rtpc_binding`, `remove_bus_rtpc_binding`, `upsert_snapshot_bus_rtpc_binding`, `remove_snapshot_bus_rtpc_binding`, `upsert_sound_rtpc_binding`, `remove_sound_rtpc_binding` |
+| **Sequencer** | 2 | `set_sequencer_config`, `clear_sequencer_config` |
 | **Validation & Export** | 4 | `preflight_diagnostics`, `update_export_config`, `plan_wav_package_export`, `export_wav_package` |
 
 All authoring mutations and exports call `StudioCore` directly (`crates/studio-core`), guaranteeing byte-for-byte parity between `.studio.json` / exported packages created via `studio-mcp` and those created via the desktop application or `StudioCore` API.
@@ -114,7 +115,7 @@ All authoring mutations and exports call `StudioCore` directly (`crates/studio-c
 
 ## Workspace Boundary & Stream Guarantees
 
-- **`WorkspaceBoundary` containment:** At startup, `studio-mcp` canonicalizes `--workspace` and confirms it is an existing directory. Every file-touching tool (`open_project_file`, `save_project_file`, `save_active_project`, `update_project_metadata`, `upsert_leaf_sound`, `upsert_wav_asset`, `update_export_config`, `plan_wav_package_export`, `export_wav_package`) resolves paths through `WorkspaceBoundary`:
+- **`WorkspaceBoundary` containment:** At startup, `studio-mcp` canonicalizes `--workspace` and confirms it is an existing directory. Every file-touching tool (`open_project_file`, `save_project_file`, `save_active_project`, `update_project_metadata`, `upsert_leaf_sound`, `upsert_smart_loop_sound`, `upsert_wav_asset`, `update_export_config`, `plan_wav_package_export`, `export_wav_package`) resolves paths through `WorkspaceBoundary`:
   - Rejects `..` traversal escaping the root, sibling-prefix paths (e.g. `../workspace-sibling/...`), and out-of-workspace absolute paths.
   - Rejects empty/whitespace paths, control characters, and drive-relative/root-relative paths.
   - Canonicalizes existing path ancestors to block symlink escapes and dangling symlinks pointing outside the root.

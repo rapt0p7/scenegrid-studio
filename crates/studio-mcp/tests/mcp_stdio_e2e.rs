@@ -284,7 +284,7 @@ fn stdio_e2e_full_m1_to_m3_authoring_undo_redo_and_byte_parity_with_studio_core(
     let tools_list = session.send_request(json!(3), "tools/list", None);
     assert!(tools_list.get("error").is_none());
     let tools = tools_list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 53);
+    assert_eq!(tools.len(), 57);
     for tool in tools {
         let obj = tool.as_object().unwrap();
         assert!(
@@ -1537,6 +1537,7 @@ fn stdio_e2e_switch_scatterer_safe_rename_undo_redo_and_export_parity() {
         spawn_rate: [150.0, 450.0],
         scatter_distance: Some([2.0, 12.0]),
         max_polyphony: Some(4),
+        sync: None,
         pitch_var: None,
         volume_var: None,
         random_offset: None,
@@ -1862,5 +1863,237 @@ fn stdio_e2e_m7_2_inline_rtpc_bindings_rename_and_export() {
     assert_eq!(
         cfg["soundMap"]["hit"]["rtpc"]["pan"]["gameParam"],
         json!("tension")
+    );
+}
+
+#[test]
+fn stdio_e2e_m8_1a_smart_loop_scatterer_sync_sequencer_and_core_parity() {
+    use studio_core::operations::{
+        ConditionOperator, ContainerSourceItem, EventActionCondition, QuantizeType,
+        RtpcParamUpsertInput, ScattererSoundUpsertInput, ScattererSyncConfig, SequencerConfig,
+        SequencerPpqn, SmartLoopMagnetInput, SmartLoopRegionInput, SmartLoopSoundInput,
+    };
+
+    let ws = TempDirGuard::new("m8-1a-stdio");
+    write_pcm_wav(&ws.path.join("audio/loop_bed.wav"), 88_200, 2, 44_100);
+    write_pcm_wav(&ws.path.join("audio/sparkle.wav"), 44_100, 1, 44_100);
+
+    let mut session = McpChildSession::spawn(&ws.path);
+    let init = session.send_request(
+        json!(1),
+        "initialize",
+        Some(json!({
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "stdio-m8-1a-e2e", "version": "1.0.0" }
+        })),
+    );
+    assert!(init.get("error").is_none());
+    session.send_notification("notifications/initialized", None);
+
+    session.call_tool_ok(
+        10,
+        "create_project",
+        json!({ "project_name": "stdio-m8-1a" }),
+    );
+    session.call_tool_ok(11, "upsert_bus", json!({ "id": "music", "gain": 1.0 }));
+    session.call_tool_ok(12, "upsert_rtpc_param", json!({ "id": "tension" }));
+    session.call_tool_ok(
+        13,
+        "upsert_leaf_sound",
+        json!({
+            "id": "sparkle",
+            "bus_id": "music",
+            "source_path": "audio/sparkle.wav",
+            "bank_id": "core"
+        }),
+    );
+    session.call_tool_ok(
+        14,
+        "upsert_smart_loop_sound",
+        json!({
+            "id": "loop_bed",
+            "bus_id": "music",
+            "source_path": "audio/loop_bed.wav",
+            "bank_id": "core",
+            "manifest_priority_high": true,
+            "chunk_is_looping": true,
+            "regions": {
+                "explore": [0, 44100],
+                "combat": [44100, 88200, 100.0, 200.0]
+            },
+            "bpm": 120.0,
+            "beats_per_bar": 4.0,
+            "crossfade": 120.0,
+            "magnets": [{
+                "region": "explore",
+                "targetRegion": "combat",
+                "condition": { "param": "tension", "operator": ">=", "value": 0.6 },
+                "quantize": "NextBar",
+                "offsetMode": "Relative"
+            }]
+        }),
+    );
+    session.call_tool_ok(
+        15,
+        "upsert_scatterer_sound",
+        json!({
+            "id": "sparkles",
+            "sources": ["sparkle"],
+            "spawn_rate": [200.0, 600.0],
+            "sync": {
+                "quantize": { "type": "ExactPulse", "pulseOffset": 240 },
+                "referenceTrackId": "loop_bed"
+            }
+        }),
+    );
+    session.call_tool_ok(16, "set_sequencer_config", json!({ "ppqn": 480 }));
+    session.call_tool_ok(
+        17,
+        "rename_smart_loop_region",
+        json!({
+            "sound_id": "loop_bed",
+            "old_region_id": "combat",
+            "new_region_id": "battle"
+        }),
+    );
+    session.call_tool_ok(
+        18,
+        "rename_rtpc",
+        json!({ "old_id": "tension", "new_id": "danger" }),
+    );
+    session.call_tool_ok(19, "undo", json!({}));
+    session.call_tool_ok(20, "redo", json!({}));
+
+    let diag = session.call_tool_ok(21, "preflight_diagnostics", json!({}));
+    assert_eq!(diag["is_valid"], json!(true));
+    assert_eq!(diag["error_count"], json!(0));
+    assert_eq!(diag["warning_count"], json!(0));
+
+    session.call_tool_ok(
+        22,
+        "save_project_file",
+        json!({ "path": "m8-1a.studio.json" }),
+    );
+    session.call_tool_ok(
+        23,
+        "export_wav_package",
+        json!({ "output_dir": "out-stdio" }),
+    );
+
+    let (status, stderr) = session.finish();
+    assert_eq!(status.code(), Some(0), "stderr: {stderr}");
+    assert!(stderr.is_empty(), "expected clean stderr, got: {stderr}");
+
+    // Mirror exact sequence in StudioCore and verify byte-for-byte export parity.
+    let mut core = StudioCore::new();
+    core.create_project("stdio-m8-1a");
+    core.set_project_dir(&ws.path);
+    core.upsert_bus_from_input(BusUpsertInput {
+        id: "music".to_string(),
+        gain: 1.0,
+        send_target: None,
+        send_gain: None,
+        filter: None,
+        sidechain: None,
+    })
+    .unwrap();
+    core.upsert_rtpc_param_from_input(RtpcParamUpsertInput {
+        id: "tension".to_string(),
+        default_value: None,
+        attack: None,
+        release: None,
+    })
+    .unwrap();
+    core.upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+        id: "sparkle".to_string(),
+        bus_id: "music".to_string(),
+        asset_stem: None,
+        source_path: Some("audio/sparkle.wav".to_string()),
+        bank_id: Some("core".to_string()),
+        manifest_priority_high: false,
+        is_loop: false,
+        pitch_var: None,
+        volume_var: None,
+        random_offset: None,
+        voice_priority: None,
+        voice_virtualization: None,
+        chunk_is_looping: false,
+        ducking: None,
+        tail: None,
+        spatial: None,
+        has_panner: None,
+    })
+    .unwrap();
+    core.upsert_smart_loop_sound_from_input(SmartLoopSoundInput {
+        id: "loop_bed".to_string(),
+        bus_id: "music".to_string(),
+        asset_stem: None,
+        source_path: Some("audio/loop_bed.wav".to_string()),
+        bank_id: Some("core".to_string()),
+        manifest_priority_high: true,
+        chunk_is_looping: true,
+        regions: BTreeMap::from([
+            (
+                "explore".to_string(),
+                SmartLoopRegionInput::new(0.0, 44_100.0, 0.0, 0.0),
+            ),
+            (
+                "combat".to_string(),
+                SmartLoopRegionInput::new(44_100.0, 88_200.0, 100.0, 200.0),
+            ),
+        ]),
+        bpm: Some(120.0),
+        beats_per_bar: Some(4.0),
+        crossfade: Some(120.0),
+        magnets: vec![SmartLoopMagnetInput {
+            region: "explore".to_string(),
+            target_region: "combat".to_string(),
+            condition: EventActionCondition::new("tension", ConditionOperator::Gte, 0.6, None),
+            quantize: QuantizeType::NextBar,
+            transition_region_name: None,
+            crossfade_duration: None,
+            tail_duration: None,
+            offset_mode: Some(studio_core::operations::SmartLoopOffsetMode::Relative),
+        }],
+    })
+    .unwrap();
+    core.upsert_scatterer_sound_from_input(ScattererSoundUpsertInput {
+        id: "sparkles".to_string(),
+        sources: vec![ContainerSourceItem::SoundId("sparkle".to_string())],
+        spawn_rate: [200.0, 600.0],
+        scatter_distance: None,
+        max_polyphony: None,
+        sync: Some(ScattererSyncConfig {
+            quantize: QuantizeType::ExactPulse {
+                pulse_offset: 240.0,
+            },
+            reference_track_id: "loop_bed".to_string(),
+        }),
+        pitch_var: None,
+        volume_var: None,
+        random_offset: None,
+        ducking: None,
+        tail: None,
+    })
+    .unwrap();
+    core.set_sequencer_config(SequencerConfig::new(SequencerPpqn::Ppqn480))
+        .unwrap();
+    core.rename_smart_loop_region("loop_bed", "combat", "battle")
+        .unwrap();
+    core.rename_rtpc("tension", "danger").unwrap();
+    core.undo().unwrap();
+    core.redo().unwrap();
+
+    let direct_out = ws.path.join("out-direct");
+    core.export_wav_package(&direct_out).unwrap();
+
+    assert_eq!(
+        fs::read_to_string(ws.path.join("m8-1a.studio.json")).unwrap(),
+        core.save_project_to_string().unwrap()
+    );
+    assert_eq!(
+        collect_relative_files(&ws.path.join("out-stdio")),
+        collect_relative_files(&direct_out)
     );
 }

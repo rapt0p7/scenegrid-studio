@@ -14,9 +14,10 @@ use studio_core::operations::{
     EventActionInput, ExportConfigUpdate, HistoryStateView, LayerConfig, LayeredSoundUpsertInput,
     LeafSoundUpsertInput, OperationError, PackagingModeOption, ProjectMetadataUpdate,
     RenameEntityOutcome, RtpcBinding, RtpcParamUpsertInput, RtpcTargetProperty,
-    ScattererSoundUpsertInput, SnapshotBusGainInput, SnapshotBusOverrideInput,
-    SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig, SpatialSetting,
-    SwitchSoundUpsertInput, WavAssetUpsertInput,
+    ScattererSoundUpsertInput, ScattererSyncConfig, SequencerConfig, SequencerPpqn,
+    SmartLoopMagnetInput, SmartLoopRegionInput, SmartLoopSoundInput, SnapshotBusGainInput,
+    SnapshotBusOverrideInput, SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig,
+    SpatialSetting, SwitchSoundUpsertInput, WavAssetUpsertInput,
 };
 use studio_core::scenegrid::CompatibilityStatus;
 
@@ -330,6 +331,7 @@ impl McpToolDispatcher {
                         spawn_rate: args.spawn_rate,
                         scatter_distance: args.scatter_distance,
                         max_polyphony: args.max_polyphony,
+                        sync: args.sync,
                         pitch_var: args.pitch_var,
                         volume_var: args.volume_var,
                         random_offset: args.random_offset,
@@ -341,10 +343,57 @@ impl McpToolDispatcher {
                     "history": self.core.history_state(),
                 }))
             }
+            "upsert_smart_loop_sound" => {
+                let args: UpsertSmartLoopSoundArgs = parse_args(name, arguments)?;
+                let base_dir = self.active_base_dir();
+                if let Some(source_path) = args
+                    .source_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.boundary
+                        .resolve_target_path_from(&base_dir, source_path)?;
+                }
+                let id = args.id.trim().to_string();
+                self.core
+                    .upsert_smart_loop_sound_from_input(SmartLoopSoundInput {
+                        id: args.id,
+                        bus_id: args.bus_id,
+                        asset_stem: args.asset_stem,
+                        source_path: args.source_path,
+                        bank_id: args.bank_id,
+                        manifest_priority_high: args.manifest_priority_high,
+                        chunk_is_looping: args.chunk_is_looping,
+                        regions: args.regions,
+                        bpm: args.bpm,
+                        beats_per_bar: args.beats_per_bar,
+                        crossfade: args.crossfade,
+                        magnets: args.magnets,
+                    })?;
+                Ok(json!({
+                    "id": id,
+                    "history": self.core.history_state(),
+                }))
+            }
             "rename_sound" => {
                 let args: RenameEntityArgs = parse_args(name, arguments)?;
                 let outcome = self.core.rename_sound(&args.old_id, &args.new_id)?;
                 Ok(rename_outcome_json(outcome, self.core.history_state()))
+            }
+            "rename_smart_loop_region" => {
+                let args: RenameSmartLoopRegionArgs = parse_args(name, arguments)?;
+                let sound_id = args.sound_id.trim().to_string();
+                let outcome = self.core.rename_smart_loop_region(
+                    &args.sound_id,
+                    &args.old_region_id,
+                    &args.new_region_id,
+                )?;
+                let mut value = rename_outcome_json(outcome, self.core.history_state());
+                if let Some(obj) = value.as_object_mut() {
+                    obj.insert("sound_id".to_string(), json!(sound_id));
+                }
+                Ok(value)
             }
             "remove_sound" => {
                 let args: IdArg = parse_args(name, arguments)?;
@@ -664,6 +713,25 @@ impl McpToolDispatcher {
                     "sound_id": args.sound_id.trim(),
                     "target": args.target.as_str(),
                     "removed": removed,
+                    "history": self.core.history_state(),
+                }))
+            }
+
+            // Sequencer (M8.1a)
+            "set_sequencer_config" => {
+                let args: SetSequencerConfigArgs = parse_args(name, arguments)?;
+                self.core
+                    .set_sequencer_config(SequencerConfig::new(args.ppqn))?;
+                Ok(json!({
+                    "sequencer": { "ppqn": args.ppqn },
+                    "history": self.core.history_state(),
+                }))
+            }
+            "clear_sequencer_config" => {
+                let _: EmptyArgs = parse_args(name, arguments)?;
+                self.core.clear_sequencer_config()?;
+                Ok(json!({
+                    "sequencer": null,
                     "history": self.core.history_state(),
                 }))
             }
@@ -1051,6 +1119,8 @@ struct UpsertScattererSoundArgs {
     #[serde(default)]
     max_polyphony: Option<u32>,
     #[serde(default)]
+    sync: Option<ScattererSyncConfig>,
+    #[serde(default)]
     pitch_var: Option<f64>,
     #[serde(default)]
     volume_var: Option<f64>,
@@ -1060,6 +1130,46 @@ struct UpsertScattererSoundArgs {
     ducking: Option<SoundDuckingConfig>,
     #[serde(default)]
     tail: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpsertSmartLoopSoundArgs {
+    id: String,
+    bus_id: String,
+    #[serde(default)]
+    asset_stem: Option<String>,
+    #[serde(default)]
+    source_path: Option<String>,
+    #[serde(default)]
+    bank_id: Option<String>,
+    #[serde(default)]
+    manifest_priority_high: bool,
+    #[serde(default)]
+    chunk_is_looping: bool,
+    regions: BTreeMap<String, SmartLoopRegionInput>,
+    #[serde(default)]
+    bpm: Option<f64>,
+    #[serde(default, alias = "beatsPerBar")]
+    beats_per_bar: Option<f64>,
+    #[serde(default)]
+    crossfade: Option<f64>,
+    #[serde(default)]
+    magnets: Vec<SmartLoopMagnetInput>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameSmartLoopRegionArgs {
+    sound_id: String,
+    old_region_id: String,
+    new_region_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetSequencerConfigArgs {
+    ppqn: SequencerPpqn,
 }
 
 #[derive(Deserialize)]

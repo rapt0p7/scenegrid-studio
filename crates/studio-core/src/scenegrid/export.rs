@@ -13,12 +13,14 @@ use serde::Serialize;
 use super::model::{
     BiquadFilterType, BusFilterConfig, ConditionOperator, ContainerMode, ContainerSourceItem,
     DEFAULT_RAM_QUOTA_MB, DuckingTarget, ExportPackagingMode, LARGE_ASSET_WARNING_MB,
-    ManifestPriority, RtpcBindings, SnapshotFilterOverride, SnapshotSendOverride, SoundKind,
-    SpatialDistanceModel, SpatialPanningModel, SpatialSetting, StudioProject,
+    ManifestPriority, QuantizeType, RtpcBindings, SequencerPpqn, SmartLoopOffsetMode,
+    SmartLoopRegion, SnapshotFilterOverride, SnapshotSendOverride, SoundKind, SpatialDistanceModel,
+    SpatialPanningModel, SpatialSetting, StudioProject,
 };
 use super::pcm;
 use super::validation::{
-    Diagnostic, DiagnosticCode, EntityType, ValidationReport, validate_project,
+    Diagnostic, DiagnosticCode, EntityType, ValidationReport, push_smart_loop_wav_checks,
+    validate_project,
 };
 use super::wav::{self, WavParseError};
 
@@ -342,6 +344,13 @@ struct SwitchSoundDto {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ScattererSyncDto {
+    quantize: QuantizeType,
+    reference_track_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ScattererSoundDto {
     is_scatterer: bool,
     sources: Vec<ContainerSourceItem>,
@@ -350,6 +359,8 @@ struct ScattererSoundDto {
     scatter_distance: Option<[f64; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_polyphony: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sync: Option<ScattererSyncDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     variation: Option<VariationDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -361,6 +372,44 @@ struct ScattererSoundDto {
 }
 
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SmartLoopMagnetDto {
+    region: String,
+    target_region: String,
+    condition: EventActionConditionDto,
+    quantize: QuantizeType,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transition_region_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crossfade_duration: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tail_duration: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offset_mode: Option<SmartLoopOffsetMode>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SmartLoopConfigDto {
+    regions: BTreeMap<String, SmartLoopRegion>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bpm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    beats_per_bar: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crossfade: Option<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    magnets: Vec<SmartLoopMagnetDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SmartLoopSoundDto {
+    bus_id: String,
+    smart_loop: SmartLoopConfigDto,
+}
+
+#[derive(Debug, Serialize)]
 #[serde(untagged)]
 enum SoundMapEntryDto {
     Leaf(LeafSoundDto),
@@ -368,6 +417,7 @@ enum SoundMapEntryDto {
     Layered(LayeredSoundDto),
     Switch(SwitchSoundDto),
     Scatterer(ScattererSoundDto),
+    SmartLoop(SmartLoopSoundDto),
 }
 
 #[derive(Debug, Serialize)]
@@ -482,6 +532,11 @@ struct BankDto {
 }
 
 #[derive(Debug, Serialize)]
+struct SequencerDto {
+    ppqn: SequencerPpqn,
+}
+
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SceneGridCombinedConfig {
     manifest: BTreeMap<String, ManifestEntryDto>,
@@ -493,6 +548,8 @@ struct SceneGridCombinedConfig {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     rtpc_manifest: BTreeMap<String, RtpcParamDto>,
     precalculated_sizes: BTreeMap<String, f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sequencer: Option<SequencerDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ram_quota_mb: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -701,14 +758,17 @@ pub fn plan_wav_package_export(
         }
     }
 
-    // Build planned package asset records per leaf sound and check destination stem collisions.
+    // Revalidate SmartLoop region bounds and sample-rate quirk against authoritative on-disk WAVs.
+    revalidate_smart_loop_wav_bounds_and_rate(project, &parsed_by_stem, &mut report);
+
+    // Build planned package asset records per WAV-owning sound (Leaf, SmartLoop) and check destination stem collisions.
     let mut dest_stem_owners = BTreeMap::<String, (String, PathBuf)>::new();
     let mut alias_loop_by_canonical_src = BTreeMap::<PathBuf, Vec<(&str, bool)>>::new();
     let mut planned_assets = Vec::<PlannedPackageWavAsset>::new();
     let mut size_by_stem = BTreeMap::<String, f64>::new();
 
     for (sound_id, sound) in &project.sounds {
-        if sound.kind != SoundKind::Leaf {
+        if !sound.kind.owns_wav_asset() {
             continue;
         }
 
@@ -1368,6 +1428,60 @@ pub(crate) fn inspect_wav_asset_into_report(
     }
 }
 
+/// Replaces metadata-derived `SmartLoop` sample-rate quirks and region-bound errors with
+/// authoritative checks against parsed on-disk WAV headers.
+pub(crate) fn revalidate_smart_loop_wav_bounds_and_rate(
+    project: &StudioProject,
+    parsed_by_stem: &BTreeMap<String, ValidatedWavAsset>,
+    report: &mut ValidationReport,
+) {
+    let revalidated_sound_ids: BTreeSet<&str> = project
+        .sounds
+        .iter()
+        .filter(|(_, sound)| {
+            sound.kind == SoundKind::SmartLoop && parsed_by_stem.contains_key(&sound.asset_stem)
+        })
+        .map(|(id, _)| id.as_str())
+        .collect();
+
+    if revalidated_sound_ids.is_empty() {
+        return;
+    }
+
+    report.diagnostics.retain(|diag| {
+        if diag.entity_type != EntityType::Sound
+            || !revalidated_sound_ids.contains(diag.entity_id.as_str())
+        {
+            return true;
+        }
+        if diag.code == DiagnosticCode::SmartLoopSampleRateQuirk {
+            return false;
+        }
+        if diag.code == DiagnosticCode::InvalidSmartLoopRegion
+            && diag.message.contains("exceeds WAV")
+        {
+            return false;
+        }
+        true
+    });
+
+    for (sound_id, sound) in &project.sounds {
+        if sound.kind != SoundKind::SmartLoop {
+            continue;
+        }
+        let Some(parsed) = parsed_by_stem.get(&sound.asset_stem) else {
+            continue;
+        };
+        push_smart_loop_wav_checks(
+            sound_id,
+            sound,
+            parsed.sample_rate,
+            Some(parsed.sample_frames),
+            report,
+        );
+    }
+}
+
 fn check_existing_export_directory_staleness(
     output_dir: &Path,
     project: &StudioProject,
@@ -1384,7 +1498,7 @@ fn check_existing_export_directory_staleness(
             if !project
                 .sounds
                 .get(existing_sound_id)
-                .is_some_and(|s| s.kind == SoundKind::Leaf)
+                .is_some_and(|s| s.kind.owns_wav_asset())
             {
                 report.push_warning(
                     DiagnosticCode::StaleExportArtifact,
@@ -1590,7 +1704,7 @@ fn build_wav_plan_unchecked(project: &StudioProject) -> WavAssetPlan {
 
     let mut assets = Vec::with_capacity(project.sounds.len());
     for (sound_id, sound) in &project.sounds {
-        if sound.kind != SoundKind::Leaf {
+        if !sound.kind.owns_wav_asset() {
             continue;
         }
         let spec = &project.assets[&sound.asset_stem];
@@ -1803,7 +1917,7 @@ fn normalize_project_config(
     let sound_map = project
         .sounds
         .iter()
-        .filter_map(|(sound_id, sound)| {
+        .map(|(sound_id, sound)| {
             let variation = sound.variation.as_ref().map(|v| VariationDto {
                 pitch_var: v.pitch_var,
                 volume_var: v.volume_var,
@@ -1913,16 +2027,53 @@ fn normalize_project_config(
                         spawn_rate: cfg.spawn_rate,
                         scatter_distance: cfg.scatter_distance,
                         max_polyphony: cfg.max_polyphony,
+                        sync: cfg.sync.as_ref().map(|sync| ScattererSyncDto {
+                            quantize: sync.quantize,
+                            reference_track_id: sync.reference_track_id.clone(),
+                        }),
                         variation,
                         ducking,
                         tail: sound.tail.clone(),
                         rtpc: sound.rtpc.clone(),
                     })
                 }
-                SoundKind::SmartLoop => return None,
+                SoundKind::SmartLoop => {
+                    let cfg = sound
+                        .smart_loop
+                        .as_ref()
+                        .expect("validated smart_loop sound has smart_loop config");
+                    SoundMapEntryDto::SmartLoop(SmartLoopSoundDto {
+                        bus_id: sound.bus_id.clone(),
+                        smart_loop: SmartLoopConfigDto {
+                            regions: cfg.regions.clone(),
+                            bpm: cfg.bpm,
+                            beats_per_bar: cfg.beats_per_bar,
+                            crossfade: cfg.crossfade,
+                            magnets: cfg
+                                .magnets
+                                .iter()
+                                .map(|magnet| SmartLoopMagnetDto {
+                                    region: magnet.region.clone(),
+                                    target_region: magnet.target_region.clone(),
+                                    condition: EventActionConditionDto {
+                                        param: magnet.condition.param.clone(),
+                                        operator: magnet.condition.operator,
+                                        value: magnet.condition.value,
+                                        hysteresis: magnet.condition.hysteresis,
+                                    },
+                                    quantize: magnet.quantize,
+                                    transition_region_name: magnet.transition_region_name.clone(),
+                                    crossfade_duration: magnet.crossfade_duration,
+                                    tail_duration: magnet.tail_duration,
+                                    offset_mode: magnet.offset_mode,
+                                })
+                                .collect(),
+                        },
+                    })
+                }
             };
 
-            Some((sound_id.clone(), entry))
+            (sound_id.clone(), entry)
         })
         .collect();
 
@@ -2076,6 +2227,7 @@ fn normalize_project_config(
         banks,
         rtpc_manifest,
         precalculated_sizes,
+        sequencer: project.sequencer.map(|seq| SequencerDto { ppqn: seq.ppqn }),
         ram_quota_mb: project.export_settings.ram_quota_mb,
         global_voice_limit: project.export_settings.global_voice_limit,
         seed: project.export_settings.seed,
@@ -2086,7 +2238,7 @@ fn build_aliases(project: &StudioProject) -> BTreeMap<String, AliasEntryDto> {
     let mut aliases = BTreeMap::new();
 
     for (sound_id, sound) in &project.sounds {
-        if sound.kind != SoundKind::Leaf {
+        if !sound.kind.owns_wav_asset() {
             continue;
         }
         let force_structured = sound

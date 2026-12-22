@@ -12,9 +12,9 @@ use studio_core::operations::{
     SnapshotBusGainInput, SoundDuckingConfig, SwitchSoundUpsertInput,
 };
 use studio_core::scenegrid::model::{
-    BankConfig, BusConfig, ContainerConfig, ExportPackagingMode, LayeredConfig, ScattererConfig,
-    ScattererSyncConfig, SoundConfig, SoundKind, StudioProject, SwitchConfig, VariationConfig,
-    WavAssetSpec,
+    BankConfig, BusConfig, ContainerConfig, ExportPackagingMode, LayeredConfig, QuantizeType,
+    ScattererConfig, ScattererSyncConfig, SoundConfig, SoundKind, StudioProject, SwitchConfig,
+    VariationConfig, WavAssetSpec,
 };
 use studio_core::scenegrid::validation::{DiagnosticCode, validate_project};
 
@@ -396,7 +396,7 @@ fn scatterer_validation_covers_forbidden_bus_id_bounds_sync_tail_cross_bank_and_
         scatter_distance: Some([-1.0, 5.0]),
         max_polyphony: Some(0),
         sync: Some(ScattererSyncConfig {
-            quantize: serde_json::json!("NextBeat"),
+            quantize: QuantizeType::NextBeat,
             reference_track_id: "wood_step".to_string(),
         }),
     });
@@ -429,7 +429,7 @@ fn scatterer_validation_covers_forbidden_bus_id_bounds_sync_tail_cross_bank_and_
         ("bad_sct", DiagnosticCode::InvalidScattererSpawnRate),
         ("bad_sct", DiagnosticCode::InvalidScattererDistance),
         ("bad_sct", DiagnosticCode::InvalidScattererMaxPolyphony),
-        ("bad_sct", DiagnosticCode::DeferredFeatureUnsupported),
+        ("bad_sct", DiagnosticCode::ScattererSyncNonSmartLoop),
         ("bad_sct", DiagnosticCode::SelfSoundTail),
         ("bad_refs_sct", DiagnosticCode::UnknownSoundReference),
         ("bad_refs_sct", DiagnosticCode::InvalidContainerSourceWeight),
@@ -643,7 +643,7 @@ fn safe_rename_updates_switch_scatterer_references_and_undoes_atomically() {
             scatter_distance: None,
             max_polyphony: None,
             sync: Some(ScattererSyncConfig {
-                quantize: serde_json::json!("NextBar"),
+                quantize: QuantizeType::NextBar,
                 reference_track_id: "wood_step".to_string(),
             }),
         }),
@@ -823,6 +823,7 @@ fn exports_switch_and_scatterer_across_all_three_modes_without_manifest_leaks() 
         spawn_rate: [200.0, 500.0],
         scatter_distance: Some([2.0, 10.0]),
         max_polyphony: Some(3),
+        sync: None,
         pitch_var: None,
         volume_var: None,
         random_offset: None,
@@ -989,6 +990,7 @@ fn validation_rejects_missing_switch_or_scatterer_payload() {
             layered: None,
             switch: None,
             scatterer: None,
+            smart_loop: None,
             rtpc: BTreeMap::new(),
         },
     );
@@ -1012,6 +1014,7 @@ fn validation_rejects_missing_switch_or_scatterer_payload() {
             layered: None,
             switch: None,
             scatterer: None,
+            smart_loop: None,
             rtpc: BTreeMap::new(),
         },
     );

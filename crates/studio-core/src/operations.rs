@@ -8,13 +8,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::scenegrid::SceneGridBoundaryInfo;
 pub use crate::scenegrid::model::{
-    BiquadFilterType, BusFilterConfig, BusSidechainConfig, ConditionOperator, ContainerConfig,
-    ContainerMode, ContainerSourceItem, DuckingTarget, EventAction, EventActionCondition,
-    EventActionKind, ExportPackagingMode, LayerConfig, LayeredConfig, RtpcBinding, RtpcBindings,
-    RtpcCurve, RtpcCurvePresetType, RtpcParamConfig, RtpcPoint2D, RtpcTargetProperty,
-    ScattererConfig, ScattererSyncConfig, SnapshotFilterOverride, SnapshotSendOverride,
-    SoundDuckingConfig, SoundKind, SpatialConfig, SpatialDistanceModel, SpatialPanningModel,
-    SpatialSetting, StopOptions, SwitchConfig, evaluate_rtpc_curve,
+    BiquadFilterType, BusFilterConfig, BusSidechainConfig, ConditionConfig, ConditionOperator,
+    ContainerConfig, ContainerMode, ContainerSourceItem, DuckingTarget, EventAction,
+    EventActionCondition, EventActionKind, ExportPackagingMode, GridDivision, LayerConfig,
+    LayeredConfig, QuantizeType, RtpcBinding, RtpcBindings, RtpcCurve, RtpcCurvePresetType,
+    RtpcParamConfig, RtpcPoint2D, RtpcTargetProperty, ScattererConfig, ScattererSyncConfig,
+    SequencerConfig, SequencerPpqn, SmartLoopConfig, SmartLoopMagnetConfig, SmartLoopOffsetMode,
+    SmartLoopRegion, SnapshotFilterOverride, SnapshotSendOverride, SoundDuckingConfig, SoundKind,
+    SpatialConfig, SpatialDistanceModel, SpatialPanningModel, SpatialSetting, StopOptions,
+    SwitchConfig, evaluate_rtpc_curve,
 };
 use crate::scenegrid::validation::{Diagnostic, EntityType, ValidationReport};
 
@@ -228,6 +230,8 @@ pub struct ScattererSoundUpsertInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_polyphony: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync: Option<ScattererSyncConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pitch_var: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume_var: Option<f64>,
@@ -237,6 +241,217 @@ pub struct ScattererSoundUpsertInput {
     pub ducking: Option<SoundDuckingConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tail: Option<String>,
+}
+
+/// Input representation of a `SmartLoop` region (`[startSample, endSample, preEntry?, tail?]` or object).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct SmartLoopRegionInput {
+    pub start_sample: f64,
+    pub end_sample: f64,
+    pub pre_entry: f64,
+    pub tail: f64,
+}
+
+impl SmartLoopRegionInput {
+    /// Creates a `SmartLoopRegionInput` with explicit sample bounds and millisecond `pre_entry`/`tail`.
+    pub const fn new(start_sample: f64, end_sample: f64, pre_entry: f64, tail: f64) -> Self {
+        Self {
+            start_sample,
+            end_sample,
+            pre_entry,
+            tail,
+        }
+    }
+}
+
+impl From<SmartLoopRegionInput> for SmartLoopRegion {
+    fn from(value: SmartLoopRegionInput) -> Self {
+        Self::new(
+            value.start_sample,
+            value.end_sample,
+            value.pre_entry,
+            value.tail,
+        )
+    }
+}
+
+impl From<SmartLoopRegion> for SmartLoopRegionInput {
+    fn from(value: SmartLoopRegion) -> Self {
+        Self::new(
+            value.start_sample,
+            value.end_sample,
+            value.pre_entry,
+            value.tail,
+        )
+    }
+}
+
+impl<'de> Deserialize<'de> for SmartLoopRegionInput {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct RegionInputVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for RegionInputVisitor {
+            type Value = SmartLoopRegionInput;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(
+                    "a 2-, 3-, or 4-element numeric array [startSample, endSample, preEntry?, tail?] or object with start_sample/end_sample",
+                )
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::SeqAccess<'de>,
+            {
+                let mut values = Vec::with_capacity(4);
+                while let Some(v) = seq.next_element::<f64>()? {
+                    values.push(v);
+                }
+                match *values.as_slice() {
+                    [start, end] => Ok(SmartLoopRegionInput::new(start, end, 0.0, 0.0)),
+                    [start, end, pre_entry] => {
+                        Ok(SmartLoopRegionInput::new(start, end, pre_entry, 0.0))
+                    }
+                    [start, end, pre_entry, tail] => {
+                        Ok(SmartLoopRegionInput::new(start, end, pre_entry, tail))
+                    }
+                    _ => Err(serde::de::Error::invalid_length(
+                        values.len(),
+                        &"2, 3, or 4 numeric elements",
+                    )),
+                }
+            }
+
+            fn visit_map<M>(self, mut map: M) -> Result<Self::Value, M::Error>
+            where
+                M: serde::de::MapAccess<'de>,
+            {
+                let mut start_sample = None;
+                let mut end_sample = None;
+                let mut pre_entry = None;
+                let mut tail = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "start_sample" | "startSample" => {
+                            if start_sample.is_some() {
+                                return Err(serde::de::Error::duplicate_field("start_sample"));
+                            }
+                            start_sample = Some(map.next_value()?);
+                        }
+                        "end_sample" | "endSample" => {
+                            if end_sample.is_some() {
+                                return Err(serde::de::Error::duplicate_field("end_sample"));
+                            }
+                            end_sample = Some(map.next_value()?);
+                        }
+                        "pre_entry" | "preEntry" => {
+                            if pre_entry.is_some() {
+                                return Err(serde::de::Error::duplicate_field("pre_entry"));
+                            }
+                            pre_entry = Some(map.next_value()?);
+                        }
+                        "tail" => {
+                            if tail.is_some() {
+                                return Err(serde::de::Error::duplicate_field("tail"));
+                            }
+                            tail = Some(map.next_value()?);
+                        }
+                        other => {
+                            return Err(serde::de::Error::unknown_field(
+                                other,
+                                &["start_sample", "end_sample", "pre_entry", "tail"],
+                            ));
+                        }
+                    }
+                }
+                let start =
+                    start_sample.ok_or_else(|| serde::de::Error::missing_field("start_sample"))?;
+                let end =
+                    end_sample.ok_or_else(|| serde::de::Error::missing_field("end_sample"))?;
+                Ok(SmartLoopRegionInput::new(
+                    start,
+                    end,
+                    pre_entry.unwrap_or(0.0),
+                    tail.unwrap_or(0.0),
+                ))
+            }
+        }
+
+        deserializer.deserialize_any(RegionInputVisitor)
+    }
+}
+
+/// Reactive transition magnet input inside `SmartLoopSoundInput.magnets`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartLoopMagnetInput {
+    pub region: String,
+    #[serde(alias = "targetRegion")]
+    pub target_region: String,
+    pub condition: ConditionConfig,
+    pub quantize: QuantizeType,
+    #[serde(
+        default,
+        alias = "transitionRegionName",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub transition_region_name: Option<String>,
+    #[serde(
+        default,
+        alias = "crossfadeDuration",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub crossfade_duration: Option<f64>,
+    #[serde(
+        default,
+        alias = "tailDuration",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tail_duration: Option<f64>,
+    #[serde(default, alias = "offsetMode", skip_serializing_if = "Option::is_none")]
+    pub offset_mode: Option<SmartLoopOffsetMode>,
+}
+
+/// `SmartLoop` sound upsert input (1:1 WAV asset ownership, required `bus_id`, single-bank membership).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartLoopSoundInput {
+    pub id: String,
+    pub bus_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_stem: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bank_id: Option<String>,
+    #[serde(default)]
+    pub manifest_priority_high: bool,
+    #[serde(default)]
+    pub chunk_is_looping: bool,
+    #[serde(default)]
+    pub regions: BTreeMap<String, SmartLoopRegionInput>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bpm: Option<f64>,
+    #[serde(
+        default,
+        alias = "beatsPerBar",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub beats_per_bar: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crossfade: Option<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub magnets: Vec<SmartLoopMagnetInput>,
+}
+
+/// Compatibility alias matching existing `*UpsertInput` naming across `operations`.
+pub type SmartLoopSoundUpsertInput = SmartLoopSoundInput;
+
+/// Read-only view of top-level sequencer timing settings (`IAudioEngineConfig.sequencer`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SequencerConfigView {
+    pub ppqn: SequencerPpqn,
 }
 
 /// Milestone 1 bank upsert input.
@@ -337,6 +552,8 @@ pub struct ProjectSummaryView {
     pub ram_quota_mb: Option<f64>,
     pub global_voice_limit: Option<u32>,
     pub seed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequencer: Option<SequencerConfigView>,
 }
 
 /// Read-only view of one bus.
@@ -389,6 +606,8 @@ pub struct SoundView {
     pub switch: Option<SwitchConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scatterer: Option<ScattererConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart_loop: Option<SmartLoopConfig>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rtpc: RtpcBindings,
 }
@@ -573,6 +792,8 @@ pub struct ProjectSnapshotView {
     pub events: Vec<EventView>,
     #[serde(default)]
     pub rtpc_params: Vec<RtpcParamView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequencer: Option<SequencerConfigView>,
     pub assets: Vec<AssetPreviewView>,
     pub diagnostics: Vec<DiagnosticView>,
 }

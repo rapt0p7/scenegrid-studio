@@ -520,7 +520,7 @@ fn deferred_smart_loop_remains_rejected_while_unconfigured_switch_scatterer_requ
         (
             "sl",
             SoundKind::SmartLoop,
-            DiagnosticCode::DeferredFeatureUnsupported,
+            DiagnosticCode::MissingCompositeConfig,
         ),
     ] {
         let mut s = SoundConfig::leaf("master", "ping");
