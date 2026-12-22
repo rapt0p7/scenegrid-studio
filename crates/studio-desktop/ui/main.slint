@@ -21,6 +21,7 @@ import { ProjectExplorer } from "explorer.slint";
 import { DiagnosticsDock } from "diagnostics_dock.slint";
 import { MixerSubviewToggle, VisualMixerView } from "mixer_view.slint";
 import { RtpcBindingsSection } from "rtpc_editor.slint";
+import { SmartLoopEditor } from "smart_loop_editor.slint";
 
 export {
     AppState,
@@ -33,6 +34,9 @@ export {
     LayeredLayerRow,
     SwitchEntryRow,
     ScattererSourceRow,
+    SmartLoopRegionRow,
+    SmartLoopTimelineSegment,
+    SmartLoopMagnetRow,
     BankRow,
     SnapshotRow,
     SnapshotBusOverrideRow,
@@ -675,11 +679,11 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            // TAB 1: SOUNDS (LEAF, CONTAINER, LAYERED, SWITCH, SCATTERER)
+                            // TAB 1: SOUNDS (LEAF, CONTAINER, LAYERED, SWITCH, SCATTERER, SMARTLOOP)
                             if AppState.active-tab == 1 : SectionCard {
                                 WorkspaceHeader {
                                     title: "Sound Editor";
-                                    subtitle: "Author Leaf, Container, Layered, Switch, and Scatterer sounds, routing, banks, ducking, and 3D spatial.";
+                                    subtitle: "Author Leaf, Container, Layered, Switch, Scatterer, and SmartLoop sounds, routing, banks, ducking, and 3D spatial.";
                                     mode-badge: AppState.active-sound-id == "" ? "NEW" : "";
                                     action-label: "New Sound";
                                     action-icon: IconSet.Plus;
@@ -720,7 +724,7 @@ export component MainWindow inherits Window {
                                     FieldLabel { text: "Sound Kind"; }
                                     if AppState.active-sound-id == "" : StudioComboBox {
                                         width: 170px;
-                                        model: ["Leaf Sound", "Container", "Layered", "Switch", "Scatterer"];
+                                        model: ["Leaf Sound", "Container", "Layered", "Switch", "Scatterer", "SmartLoop"];
                                         current-index <=> AppState.sound-form-kind-index;
                                         selected(_) => { AppActions.sound-kind-changed(self.current-index); }
                                     }
@@ -739,9 +743,11 @@ export component MainWindow inherits Window {
                                                         ? Theme.spatial
                                                         : (AppState.sound-form-locked-kind-badge == "SCT"
                                                             ? Theme.success
-                                                            : (AppState.sound-form-locked-kind-badge == "LEAF"
-                                                                ? Theme.text-secondary
-                                                                : Theme.warning))));
+                                                            : (AppState.sound-form-locked-kind-badge == "LOOP"
+                                                                ? Theme.warning
+                                                                : (AppState.sound-form-locked-kind-badge == "LEAF"
+                                                                    ? Theme.text-secondary
+                                                                    : Theme.warning)))));
                                             bg: AppState.sound-form-locked-kind-badge == "CNT"
                                                 ? Theme.info-subtle
                                                 : (AppState.sound-form-locked-kind-badge == "LYR"
@@ -750,9 +756,11 @@ export component MainWindow inherits Window {
                                                         ? Theme.spatial-subtle
                                                         : (AppState.sound-form-locked-kind-badge == "SCT"
                                                             ? Theme.success-subtle
-                                                            : (AppState.sound-form-locked-kind-badge == "LEAF"
-                                                                ? Theme.bg-surface-elevated
-                                                                : Theme.warning-subtle))));
+                                                            : (AppState.sound-form-locked-kind-badge == "LOOP"
+                                                                ? Theme.warning-subtle
+                                                                : (AppState.sound-form-locked-kind-badge == "LEAF"
+                                                                    ? Theme.bg-surface-elevated
+                                                                    : Theme.warning-subtle)))));
                                             border: AppState.sound-form-locked-kind-badge == "CNT"
                                                 ? Theme.info-border
                                                 : (AppState.sound-form-locked-kind-badge == "LYR"
@@ -761,9 +769,11 @@ export component MainWindow inherits Window {
                                                         ? Theme.spatial-border
                                                         : (AppState.sound-form-locked-kind-badge == "SCT"
                                                             ? Theme.success-border
-                                                            : (AppState.sound-form-locked-kind-badge == "LEAF"
-                                                                ? Theme.border-default
-                                                                : Theme.warning-border))));
+                                                            : (AppState.sound-form-locked-kind-badge == "LOOP"
+                                                                ? Theme.warning-border
+                                                                : (AppState.sound-form-locked-kind-badge == "LEAF"
+                                                                    ? Theme.border-default
+                                                                    : Theme.warning-border)))));
                                         }
 
                                         Text {
@@ -790,7 +800,9 @@ export component MainWindow inherits Window {
                                                 ? "e.g. impact_layered"
                                                 : (AppState.sound-form-kind-index == 3
                                                     ? "e.g. footstep_surface"
-                                                    : (AppState.sound-form-kind-index == 4 ? "e.g. forest_birds" : "e.g. ping")));
+                                                    : (AppState.sound-form-kind-index == 4
+                                                        ? "e.g. forest_birds"
+                                                        : (AppState.sound-form-kind-index == 5 ? "e.g. music_bed" : "e.g. ping"))));
                                         text <=> AppState.sound-form-id;
                                     }
                                     if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index != 4 : FieldLabel {
@@ -1839,9 +1851,93 @@ export component MainWindow inherits Window {
                                         font-size: Theme.font-xs;
                                         wrap: word-wrap;
                                     }
+
+                                    SubPanel {
+                                        VerticalLayout {
+                                            padding: Theme.space-sm;
+                                            spacing: 6px;
+                                            alignment: start;
+
+                                            HorizontalLayout {
+                                                spacing: Theme.space-md;
+                                                cross-axis-alignment: center;
+                                                LucideIcon {
+                                                    icon: IconSet.Link2;
+                                                    size: Theme.icon-sm;
+                                                    stroke: AppState.sound-form-scatterer-sync-enabled ? Theme.warning : Theme.text-muted;
+                                                }
+                                                Text {
+                                                    text: "Musical Sync (optional)";
+                                                    color: Theme.text-primary;
+                                                    font-size: Theme.font-md;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+                                                StudioCheckBox {
+                                                    text: "Enable Musical Sync";
+                                                    checked <=> AppState.sound-form-scatterer-sync-enabled;
+                                                }
+                                                Rectangle { horizontal-stretch: 1; }
+                                            }
+
+                                            if AppState.sound-form-scatterer-sync-enabled : VerticalLayout {
+                                                spacing: 6px;
+                                                alignment: start;
+
+                                                HorizontalLayout {
+                                                    spacing: Theme.space-sm;
+                                                    cross-axis-alignment: center;
+                                                    FieldLabel { text: "Reference Track"; }
+                                                    ReferencePicker {
+                                                        horizontal-stretch: 1;
+                                                        min-width: 140px;
+                                                        options: AppState.scatterer-sync-ref-options;
+                                                        current-index <=> AppState.scatterer-sync-ref-index;
+                                                        is-missing: AppState.scatterer-sync-ref-missing;
+                                                        selected(value) => { AppActions.pick-scatterer-sync-ref(value); }
+                                                    }
+                                                }
+
+                                                HorizontalLayout {
+                                                    spacing: Theme.space-sm;
+                                                    cross-axis-alignment: center;
+                                                    FieldLabel { text: "Quantize"; }
+                                                    StudioComboBox {
+                                                        width: 165px;
+                                                        model: ["Immediate", "NextBeat", "NextBar", "NextGridDivision", "ExactPulse"];
+                                                        current-index <=> AppState.sound-form-scatterer-sync-quantize-index;
+                                                    }
+                                                    if AppState.sound-form-scatterer-sync-quantize-index == 3 : FieldLabel {
+                                                        text: "Division";
+                                                        width: 60px;
+                                                    }
+                                                    if AppState.sound-form-scatterer-sync-quantize-index == 3 : StudioComboBox {
+                                                        width: 100px;
+                                                        model: ["1/4", "1/8", "1/16", "1/32"];
+                                                        current-index <=> AppState.sound-form-scatterer-sync-grid-division-index;
+                                                    }
+                                                    if AppState.sound-form-scatterer-sync-quantize-index == 4 : FieldLabel {
+                                                        text: "Pulse Offset";
+                                                        width: 82px;
+                                                    }
+                                                    if AppState.sound-form-scatterer-sync-quantize-index == 4 : StudioLineEdit {
+                                                        width: 104px;
+                                                        horizontal-stretch: 0;
+                                                        monospace: true;
+                                                        placeholder-text: "0";
+                                                        text <=> AppState.sound-form-scatterer-sync-pulse-offset;
+                                                    }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
 
-                                if AppState.sound-form-deferred-notice == "" : SubPanel {
+                                // SMARTLOOP SOUND FIELDS
+                                if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index == 5 : SmartLoopEditor {}
+
+                                if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index != 5 : SubPanel {
                                     VerticalLayout {
                                         padding: Theme.space-sm;
                                         spacing: 6px;
@@ -2023,7 +2119,9 @@ export component MainWindow inherits Window {
                                                     ? (AppState.active-sound-id == "" ? "Create Switch" : "Save Switch")
                                                     : (AppState.sound-form-kind-index == 4
                                                         ? (AppState.active-sound-id == "" ? "Create Scatterer" : "Save Scatterer")
-                                                        : (AppState.active-sound-id == "" ? "Create Leaf Sound" : "Save Leaf Sound"))));
+                                                        : (AppState.sound-form-kind-index == 5
+                                                            ? (AppState.active-sound-id == "" ? "Create SmartLoop" : "Save SmartLoop")
+                                                            : (AppState.active-sound-id == "" ? "Create Leaf Sound" : "Save Leaf Sound")))));
                                         icon: IconSet.Save;
                                         variant: "primary";
                                         clicked => { AppActions.save-sound(); }
@@ -2111,21 +2209,27 @@ export component MainWindow inherits Window {
                                                     ? Theme.send-badge
                                                     : (row.kind-badge == "SW"
                                                         ? Theme.spatial
-                                                        : (row.kind-badge == "SCT" ? Theme.success : Theme.warning)));
+                                                        : (row.kind-badge == "SCT"
+                                                            ? Theme.success
+                                                            : (row.kind-badge == "LOOP" ? Theme.warning : Theme.warning))));
                                             bg: row.kind-badge == "CNT"
                                                 ? Theme.info-subtle
                                                 : (row.kind-badge == "LYR"
                                                     ? Theme.send-badge-subtle
                                                     : (row.kind-badge == "SW"
                                                         ? Theme.spatial-subtle
-                                                        : (row.kind-badge == "SCT" ? Theme.success-subtle : Theme.warning-subtle)));
+                                                        : (row.kind-badge == "SCT"
+                                                            ? Theme.success-subtle
+                                                            : (row.kind-badge == "LOOP" ? Theme.warning-subtle : Theme.warning-subtle))));
                                             border: row.kind-badge == "CNT"
                                                 ? Theme.info-border
                                                 : (row.kind-badge == "LYR"
                                                     ? Theme.send-badge-border
                                                     : (row.kind-badge == "SW"
                                                         ? Theme.spatial-border
-                                                        : (row.kind-badge == "SCT" ? Theme.success-border : Theme.warning-border)));
+                                                        : (row.kind-badge == "SCT"
+                                                            ? Theme.success-border
+                                                            : (row.kind-badge == "LOOP" ? Theme.warning-border : Theme.warning-border))));
                                         }
 
                                         VerticalLayout {
@@ -2138,9 +2242,11 @@ export component MainWindow inherits Window {
                                                     ? "\{row.id} -> bus:\{row.bus-id}, stem:\{row.stem}, bank:\{row.bank-id}, prio:\{row.priority}, src:\{row.source-path}"
                                                     : (row.kind-badge == "LYR"
                                                         ? "\{row.id} -> bus:\{row.bus-id}, bank:\{row.bank-id}, \{row.stem}"
-                                                        : (row.kind-badge == "SCT"
-                                                            ? "\{row.id} -> \{row.stem} (inherits child buses)"
-                                                            : "\{row.id} -> bus:\{row.bus-id}, \{row.stem}"));
+                                                        : (row.kind-badge == "LOOP"
+                                                            ? "\{row.id} -> bus:\{row.bus-id}, stem:\{row.stem}, bank:\{row.bank-id}, prio:\{row.priority}, src:\{row.source-path}"
+                                                            : (row.kind-badge == "SCT"
+                                                                ? "\{row.id} -> \{row.stem} (inherits child buses)"
+                                                                : "\{row.id} -> bus:\{row.bus-id}, \{row.stem}")));
                                                 color: Theme.text-primary;
                                                 font-size: Theme.font-md;
                                                 wrap: word-wrap;
@@ -4017,6 +4123,65 @@ export component MainWindow inherits Window {
                                             clicked => { AppActions.export-package(); }
                                         }
                                         Rectangle { horizontal-stretch: 1; }
+                                    }
+
+                                    SubPanel {
+                                        VerticalLayout {
+                                            padding: Theme.space-sm;
+                                            spacing: 6px;
+                                            alignment: start;
+
+                                            HorizontalLayout {
+                                                spacing: Theme.space-sm;
+                                                cross-axis-alignment: center;
+                                                LucideIcon {
+                                                    icon: IconSet.Clock;
+                                                    size: Theme.icon-sm;
+                                                    stroke: AppState.sequencer-is-configured ? Theme.warning : Theme.text-muted;
+                                                }
+                                                Text {
+                                                    text: "Musical Sequencer (optional)";
+                                                    color: Theme.text-primary;
+                                                    font-size: Theme.font-md;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+                                                Rectangle { horizontal-stretch: 1; }
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: Theme.space-sm;
+                                                cross-axis-alignment: center;
+                                                FieldLabel { text: "Sequencer PPQN"; }
+                                                StudioComboBox {
+                                                    width: 190px;
+                                                    model: ["Unset (Default 960)", "96", "192", "480", "960"];
+                                                    current-index <=> AppState.sequencer-ppqn-index;
+                                                }
+                                                StudioButton {
+                                                    label: "Apply PPQN";
+                                                    icon: IconSet.Check;
+                                                    compact: true;
+                                                    clicked => { AppActions.apply-sequencer-config(); }
+                                                }
+                                                StudioButton {
+                                                    label: "Clear";
+                                                    icon: IconSet.X;
+                                                    variant: "ghost";
+                                                    compact: true;
+                                                    enabled: AppState.sequencer-is-configured;
+                                                    clicked => { AppActions.clear-sequencer-config(); }
+                                                }
+                                                Rectangle { horizontal-stretch: 1; }
+                                            }
+
+                                            Text {
+                                                text: "sequencer.ppqn is exported in Combined JSON only (omitted from Split JSON and ES / TypeScript Barrel).";
+                                                color: Theme.text-muted;
+                                                font-size: Theme.font-xs;
+                                                wrap: word-wrap;
+                                            }
+                                        }
                                     }
 
                                     SubPanel {

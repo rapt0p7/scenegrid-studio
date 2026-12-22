@@ -1,0 +1,762 @@
+import { IconSet, LucideIcon } from "icons.slint";
+import { Theme } from "theme.slint";
+import { AppState, AppActions } from "types.slint";
+import {
+    BadgePill,
+    FieldLabel,
+    IconButton,
+    ReferencePicker,
+    RenameStrip,
+    StudioButton,
+    StudioCheckBox,
+    StudioComboBox,
+    StudioLineEdit,
+    SubPanel,
+} from "components.slint";
+
+export component SmartLoopEditor inherits VerticalLayout {
+    spacing: Theme.space-sm;
+    alignment: start;
+
+    // WAV ASSET & PLAYBACK
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "WAV Source Path"; }
+        StudioLineEdit {
+            horizontal-stretch: 1;
+            min-width: 160px;
+            monospace: true;
+            placeholder-text: "path/to/music_loop.wav";
+            text <=> AppState.sound-form-source-path;
+        }
+        StudioButton {
+            label: "Browse WAV...";
+            icon: IconSet.FolderOpen;
+            compact: true;
+            clicked => { AppActions.browse-wav-for-sound(); }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Asset Stem"; }
+        StudioLineEdit {
+            horizontal-stretch: 1;
+            min-width: 140px;
+            placeholder-text: "optional (default: ID)";
+            text <=> AppState.sound-form-stem;
+        }
+        FieldLabel { text: "Bank ID"; width: 60px; }
+        ReferencePicker {
+            width: 156px;
+            horizontal-stretch: 0;
+            options: AppState.sound-bank-id-options;
+            current-index <=> AppState.sound-bank-id-index;
+            is-missing: AppState.sound-bank-id-missing;
+            selected(value) => { AppActions.pick-sound-bank-id(value); }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Manifest Priority"; }
+        StudioComboBox {
+            width: 112px;
+            model: ["low", "high"];
+            current-index <=> AppState.sound-form-priority-index;
+        }
+        StudioCheckBox {
+            text: "CLI Alias isLooping";
+            checked <=> AppState.sound-form-chunk-loop;
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+
+    if AppState.smart-loop-wav-sample-rate-note != "" : Rectangle {
+        background: Theme.warning-subtle;
+        border-color: Theme.warning-border;
+        border-width: 1px;
+        border-radius: Theme.radius-sm;
+
+        HorizontalLayout {
+            padding-left: Theme.space-sm;
+            padding-right: Theme.space-sm;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: Theme.space-xs;
+            cross-axis-alignment: center;
+
+            LucideIcon {
+                icon: IconSet.TriangleAlert;
+                size: Theme.icon-xs;
+                stroke: Theme.warning;
+            }
+
+            Text {
+                text: AppState.smart-loop-wav-sample-rate-note;
+                color: Theme.warning;
+                font-size: Theme.font-xs;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    // MUSICAL GRID & TIMING
+    SubPanel {
+        VerticalLayout {
+            padding: Theme.space-sm;
+            spacing: 6px;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: Theme.space-xs;
+                cross-axis-alignment: center;
+
+                LucideIcon {
+                    icon: IconSet.Clock;
+                    size: Theme.icon-sm;
+                    stroke: Theme.warning;
+                }
+                Text {
+                    text: "Musical Grid & Timing";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-md;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                FieldLabel { text: "BPM (opt)"; }
+                StudioLineEdit {
+                    horizontal-stretch: 1;
+                    min-width: 84px;
+                    monospace: true;
+                    placeholder-text: "e.g. 120";
+                    text <=> AppState.smart-loop-bpm;
+                }
+                FieldLabel { text: "Beats / Bar"; width: 76px; }
+                StudioLineEdit {
+                    horizontal-stretch: 1;
+                    min-width: 72px;
+                    monospace: true;
+                    placeholder-text: "e.g. 4";
+                    text <=> AppState.smart-loop-beats-per-bar;
+                }
+                FieldLabel { text: "Crossfade (ms)"; width: 96px; }
+                StudioLineEdit {
+                    horizontal-stretch: 1;
+                    min-width: 72px;
+                    monospace: true;
+                    placeholder-text: "opt >= 0";
+                    text <=> AppState.smart-loop-crossfade;
+                }
+            }
+
+            if AppState.smart-loop-bpm == "" : Text {
+                text: "Note: Omitting BPM triggers a Console 7dfbcb35 Sequencer quirk (getPlaybackInfo defaults to 120 BPM while calculateTransitionTargetTime defaults to 60 BPM). Set an explicit BPM.";
+                color: Theme.warning;
+                font-size: Theme.font-xs;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    // VISUAL REGION TIMELINE STRIP
+    SubPanel {
+        VerticalLayout {
+            padding: Theme.space-sm;
+            spacing: 6px;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+
+                LucideIcon {
+                    icon: IconSet.AudioWaveform;
+                    size: Theme.icon-sm;
+                    stroke: Theme.accent;
+                }
+                Text {
+                    text: "Region Timeline";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-md;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: AppState.smart-loop-timeline-summary;
+                    color: Theme.text-muted;
+                    font-family: Theme.font-mono;
+                    font-size: Theme.font-xs;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            timeline-track := Rectangle {
+                height: max(1, AppState.smart-loop-timeline-lane-count) * 32px + 12px;
+                background: Theme.bg-board;
+                border-color: Theme.border-default;
+                border-width: 1px;
+                border-radius: Theme.radius-sm;
+                clip: true;
+
+                // Subtle proportional grid lines (25% / 50% / 75%)
+                Rectangle {
+                    x: timeline-track.width * 0.25;
+                    y: 0px;
+                    width: 1px;
+                    height: 100%;
+                    background: Theme.border-subtle;
+                }
+                Rectangle {
+                    x: timeline-track.width * 0.5;
+                    y: 0px;
+                    width: 1px;
+                    height: 100%;
+                    background: Theme.border-subtle;
+                }
+                Rectangle {
+                    x: timeline-track.width * 0.75;
+                    y: 0px;
+                    width: 1px;
+                    height: 100%;
+                    background: Theme.border-subtle;
+                }
+
+                if AppState.smart-loop-timeline-segments.length == 0 : HorizontalLayout {
+                    width: 100%;
+                    height: 100%;
+                    alignment: center;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        text: "Add regions below to visualize sample bounds across the WAV timeline.";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-xs;
+                    }
+                }
+
+                // Pre-entry brackets (rendered behind region blocks)
+                for seg in AppState.smart-loop-timeline-segments : Rectangle {
+                    visible: seg.has-pre-entry;
+                    x: timeline-track.width * seg.pre-start-pct;
+                    y: 12px + seg.lane-index * 32px;
+                    width: max(2px, timeline-track.width * seg.pre-width-pct);
+                    height: 14px;
+                    background: seg.selected ? Theme.accent-subtle : Theme.bg-surface-elevated;
+                    border-color: seg.selected ? Theme.accent-border : Theme.border-wire;
+                    border-width: 1px;
+                    border-radius: Theme.radius-badge;
+                }
+
+                // Tail brackets (rendered behind region blocks)
+                for seg in AppState.smart-loop-timeline-segments : Rectangle {
+                    visible: seg.has-tail;
+                    x: timeline-track.width * (seg.start-pct + seg.width-pct);
+                    y: 12px + seg.lane-index * 32px;
+                    width: max(2px, timeline-track.width * seg.tail-width-pct);
+                    height: 14px;
+                    background: seg.selected ? Theme.warning-subtle : Theme.bg-surface-elevated;
+                    border-color: seg.selected ? Theme.warning-border : Theme.border-wire;
+                    border-width: 1px;
+                    border-radius: Theme.radius-badge;
+                }
+
+                // Clickable region blocks
+                for seg in AppState.smart-loop-timeline-segments : Rectangle {
+                    x: timeline-track.width * seg.start-pct;
+                    y: 6px + seg.lane-index * 32px;
+                    width: max(20px, timeline-track.width * seg.width-pct);
+                    height: 26px;
+                    background: seg.selected
+                        ? Theme.accent-subtle
+                        : (seg-touch.has-hover
+                            ? Theme.bg-hover
+                            : (seg.color-index == 0
+                                ? Theme.info-subtle
+                                : (seg.color-index == 1
+                                    ? Theme.spatial-subtle
+                                    : (seg.color-index == 2 ? Theme.send-badge-subtle : Theme.success-subtle))));
+                    border-color: seg.selected
+                        ? Theme.accent
+                        : (seg.color-index == 0
+                            ? Theme.info-border
+                            : (seg.color-index == 1
+                                ? Theme.spatial-border
+                                : (seg.color-index == 2 ? Theme.send-badge-border : Theme.success-border)));
+                    border-width: seg.selected ? 2px : 1px;
+                    border-radius: Theme.radius-sm;
+                    clip: true;
+
+                    seg-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { AppActions.select-smart-loop-region(seg.region-id); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: seg.label;
+                            color: seg.selected ? Theme.text-primary : Theme.text-secondary;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.font-xs;
+                            font-weight: seg.selected ? 700 : 600;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                Text {
+                    text: "0";
+                    color: Theme.text-muted;
+                    font-family: Theme.font-mono;
+                    font-size: Theme.font-xs;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: "Click a region block to select & edit";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-xs;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: AppState.smart-loop-timeline-end-label;
+                    color: Theme.text-muted;
+                    font-family: Theme.font-mono;
+                    font-size: Theme.font-xs;
+                }
+            }
+        }
+    }
+
+    // REGIONS EDITOR
+    SubPanel {
+        VerticalLayout {
+            padding: Theme.space-sm;
+            spacing: 6px;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: Theme.space-xs;
+                cross-axis-alignment: center;
+
+                LucideIcon {
+                    icon: IconSet.Repeat;
+                    size: Theme.icon-sm;
+                    stroke: Theme.info;
+                }
+                Text {
+                    text: "Regions (\{AppState.smart-loop-regions.length})";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-md;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+
+            if AppState.smart-loop-regions.length == 0 : Text {
+                text: "No regions defined yet. Enter a Region ID and sample bounds below, then click Add Region.";
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                wrap: word-wrap;
+            }
+
+            for reg in AppState.smart-loop-regions : Rectangle {
+                background: reg.selected ? Theme.bg-selected : Theme.bg-surface;
+                border-color: reg.selected ? Theme.accent-border : Theme.border-subtle;
+                border-width: 1px;
+                border-radius: Theme.radius-sm;
+
+                HorizontalLayout {
+                    padding: 6px;
+                    spacing: Theme.space-xs;
+                    cross-axis-alignment: center;
+
+                    BadgePill {
+                        label: reg.id;
+                        fg: reg.selected ? Theme.accent : Theme.info;
+                        bg: reg.selected ? Theme.accent-subtle : Theme.info-subtle;
+                        border: reg.selected ? Theme.accent-border : Theme.info-border;
+                    }
+
+                    Text {
+                        text: reg.summary;
+                        color: Theme.text-primary;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.font-sm;
+                        font-weight: reg.selected ? 700 : 400;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        wrap: word-wrap;
+                    }
+
+                    IconButton {
+                        box-size: 24px;
+                        icon-size: Theme.icon-xs;
+                        icon: IconSet.Pencil;
+                        variant: reg.selected ? "accent" : "default";
+                        accessible-text: "Edit region \{reg.id}";
+                        clicked => { AppActions.select-smart-loop-region(reg.id); }
+                    }
+                    IconButton {
+                        box-size: 24px;
+                        icon-size: Theme.icon-xs;
+                        icon: IconSet.Trash2;
+                        variant: "danger";
+                        accessible-text: "Remove region \{reg.id}";
+                        clicked => { AppActions.remove-smart-loop-region(reg.id); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                FieldLabel { text: "Region ID"; }
+                StudioLineEdit {
+                    horizontal-stretch: 1;
+                    min-width: 112px;
+                    monospace: true;
+                    read-only: AppState.smart-loop-can-rename-region;
+                    placeholder-text: "e.g. intro";
+                    text <=> AppState.smart-loop-region-id-draft;
+                }
+                FieldLabel { text: "Start Sample"; width: 84px; }
+                StudioLineEdit {
+                    horizontal-stretch: 1;
+                    min-width: 84px;
+                    monospace: true;
+                    placeholder-text: "0";
+                    text <=> AppState.smart-loop-region-start-draft;
+                }
+                FieldLabel { text: "End Sample"; width: 78px; }
+                StudioLineEdit {
+                    horizontal-stretch: 1;
+                    min-width: 84px;
+                    monospace: true;
+                    placeholder-text: "44100";
+                    text <=> AppState.smart-loop-region-end-draft;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                FieldLabel { text: "Pre-Entry (ms)"; }
+                StudioLineEdit {
+                    width: 112px;
+                    horizontal-stretch: 0;
+                    monospace: true;
+                    placeholder-text: "0";
+                    text <=> AppState.smart-loop-region-pre-entry-draft;
+                }
+                FieldLabel { text: "Tail (ms)"; width: 64px; }
+                StudioLineEdit {
+                    width: 112px;
+                    horizontal-stretch: 0;
+                    monospace: true;
+                    placeholder-text: "0";
+                    text <=> AppState.smart-loop-region-tail-draft;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if AppState.smart-loop-selected-region-id != "" : StudioButton {
+                    label: "Cancel Edit";
+                    icon: IconSet.X;
+                    variant: "ghost";
+                    compact: true;
+                    clicked => { AppActions.cancel-smart-loop-region-edit(); }
+                }
+                StudioButton {
+                    label: AppState.smart-loop-selected-region-id != "" ? "Update Region" : "Add Region";
+                    icon: AppState.smart-loop-selected-region-id != "" ? IconSet.Check : IconSet.Plus;
+                    variant: AppState.smart-loop-selected-region-id != "" ? "primary" : "default";
+                    compact: true;
+                    clicked => { AppActions.commit-smart-loop-region(); }
+                }
+            }
+
+            if AppState.smart-loop-can-rename-region : RenameStrip {
+                label: "Rename Region";
+                new-id <=> AppState.smart-loop-region-rename-input;
+                rename-requested(new-id) => { AppActions.rename-smart-loop-region(new-id); }
+            }
+        }
+    }
+
+    // MAGNETS EDITOR (TRANSITION RULES)
+    SubPanel {
+        VerticalLayout {
+            padding: Theme.space-sm;
+            spacing: 6px;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: Theme.space-xs;
+                cross-axis-alignment: center;
+
+                LucideIcon {
+                    icon: IconSet.Magnet;
+                    size: Theme.icon-sm;
+                    stroke: Theme.send-badge;
+                }
+                Text {
+                    text: "Magnets / Transition Rules (\{AppState.smart-loop-magnets.length})";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-md;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+
+            if AppState.smart-loop-magnets.length == 0 : Text {
+                text: "No transition magnets added yet. Define regions above, then configure a reactive RTPC transition rule below.";
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                wrap: word-wrap;
+            }
+
+            for mag in AppState.smart-loop-magnets : Rectangle {
+                background: mag.selected ? Theme.bg-selected : Theme.bg-surface;
+                border-color: mag.selected ? Theme.accent-border : Theme.border-subtle;
+                border-width: 1px;
+                border-radius: Theme.radius-sm;
+
+                HorizontalLayout {
+                    padding: 6px;
+                    spacing: Theme.space-xs;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        text: "\{mag.label}  \{mag.summary}";
+                        color: Theme.text-primary;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.font-sm;
+                        font-weight: mag.selected ? 700 : 400;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        wrap: word-wrap;
+                    }
+
+                    IconButton {
+                        box-size: 24px;
+                        icon-size: Theme.icon-xs;
+                        icon: IconSet.Pencil;
+                        variant: mag.selected ? "accent" : "default";
+                        accessible-text: "Edit magnet \{mag.label}";
+                        clicked => { AppActions.select-smart-loop-magnet(mag.index); }
+                    }
+                    IconButton {
+                        box-size: 24px;
+                        icon-size: Theme.icon-xs;
+                        icon: IconSet.ArrowUp;
+                        variant: "default";
+                        enabled: mag.can-move-up;
+                        accessible-text: "Move magnet \{mag.label} up";
+                        clicked => { AppActions.move-smart-loop-magnet-up(mag.index); }
+                    }
+                    IconButton {
+                        box-size: 24px;
+                        icon-size: Theme.icon-xs;
+                        icon: IconSet.ArrowDown;
+                        variant: "default";
+                        enabled: mag.can-move-down;
+                        accessible-text: "Move magnet \{mag.label} down";
+                        clicked => { AppActions.move-smart-loop-magnet-down(mag.index); }
+                    }
+                    IconButton {
+                        box-size: 24px;
+                        icon-size: Theme.icon-xs;
+                        icon: IconSet.Trash2;
+                        variant: "danger";
+                        accessible-text: "Remove magnet \{mag.label}";
+                        clicked => { AppActions.remove-smart-loop-magnet(mag.index); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                FieldLabel { text: "Source Region"; }
+                ReferencePicker {
+                    horizontal-stretch: 1;
+                    min-width: 112px;
+                    options: AppState.smart-loop-magnet-region-options;
+                    current-index <=> AppState.smart-loop-magnet-region-index;
+                    is-missing: AppState.smart-loop-magnet-region-missing;
+                    selected(value) => { AppActions.pick-smart-loop-magnet-region(value); }
+                }
+                FieldLabel { text: "Target Region"; width: 92px; }
+                ReferencePicker {
+                    horizontal-stretch: 1;
+                    min-width: 112px;
+                    options: AppState.smart-loop-magnet-target-options;
+                    current-index <=> AppState.smart-loop-magnet-target-index;
+                    is-missing: AppState.smart-loop-magnet-target-missing;
+                    selected(value) => { AppActions.pick-smart-loop-magnet-target(value); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                FieldLabel { text: "Transition (opt)"; }
+                ReferencePicker {
+                    horizontal-stretch: 1;
+                    min-width: 112px;
+                    options: AppState.smart-loop-magnet-transition-options;
+                    current-index <=> AppState.smart-loop-magnet-transition-index;
+                    is-missing: AppState.smart-loop-magnet-transition-missing;
+                    selected(value) => { AppActions.pick-smart-loop-magnet-transition(value); }
+                }
+                FieldLabel { text: "Offset Mode"; width: 92px; }
+                StudioComboBox {
+                    width: 140px;
+                    model: ["(unset)", "None", "Relative", "Inverted"];
+                    current-index <=> AppState.smart-loop-magnet-offset-mode-index;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                FieldLabel { text: "Quantize"; }
+                StudioComboBox {
+                    width: 165px;
+                    model: ["Immediate", "NextBeat", "NextBar", "NextGridDivision", "ExactPulse"];
+                    current-index <=> AppState.smart-loop-magnet-quantize-index;
+                }
+                if AppState.smart-loop-magnet-quantize-index == 3 : FieldLabel {
+                    text: "Division";
+                    width: 60px;
+                }
+                if AppState.smart-loop-magnet-quantize-index == 3 : StudioComboBox {
+                    width: 100px;
+                    model: ["1/4", "1/8", "1/16", "1/32"];
+                    current-index <=> AppState.smart-loop-magnet-grid-division-index;
+                }
+                if AppState.smart-loop-magnet-quantize-index == 4 : FieldLabel {
+                    text: "Pulse Offset";
+                    width: 82px;
+                }
+                if AppState.smart-loop-magnet-quantize-index == 4 : StudioLineEdit {
+                    width: 104px;
+                    horizontal-stretch: 0;
+                    monospace: true;
+                    placeholder-text: "0";
+                    text <=> AppState.smart-loop-magnet-pulse-offset-draft;
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                FieldLabel { text: "RTPC Param"; }
+                if AppState.available-rtpc-param-ids.length > 0 : ReferencePicker {
+                    horizontal-stretch: 1;
+                    min-width: 120px;
+                    options: AppState.smart-loop-magnet-cond-param-options;
+                    current-index <=> AppState.smart-loop-magnet-cond-param-index;
+                    is-missing: AppState.smart-loop-magnet-cond-param-missing;
+                    selected(value) => { AppActions.pick-smart-loop-magnet-cond-param(value); }
+                }
+                if AppState.available-rtpc-param-ids.length == 0 : StudioLineEdit {
+                    horizontal-stretch: 1;
+                    min-width: 120px;
+                    monospace: true;
+                    placeholder-text: "e.g. intensity (no manifest)";
+                    text <=> AppState.smart-loop-magnet-cond-param-draft;
+                }
+                FieldLabel { text: "Operator"; width: 64px; }
+                StudioComboBox {
+                    width: 76px;
+                    model: ["==", "!=", ">", ">=", "<", "<="];
+                    current-index <=> AppState.smart-loop-magnet-cond-operator-index;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                FieldLabel { text: "Cond Value"; }
+                StudioLineEdit {
+                    width: 88px;
+                    horizontal-stretch: 0;
+                    monospace: true;
+                    placeholder-text: "0.5";
+                    text <=> AppState.smart-loop-magnet-cond-value-draft;
+                }
+                FieldLabel { text: "Hysteresis"; width: 72px; }
+                StudioLineEdit {
+                    width: 80px;
+                    horizontal-stretch: 0;
+                    monospace: true;
+                    placeholder-text: "opt";
+                    text <=> AppState.smart-loop-magnet-cond-hysteresis-draft;
+                }
+                FieldLabel { text: "Xfade (ms)"; width: 72px; }
+                StudioLineEdit {
+                    width: 72px;
+                    horizontal-stretch: 0;
+                    monospace: true;
+                    placeholder-text: "opt";
+                    text <=> AppState.smart-loop-magnet-crossfade-draft;
+                }
+                FieldLabel { text: "Tail (ms)"; width: 60px; }
+                StudioLineEdit {
+                    width: 72px;
+                    horizontal-stretch: 0;
+                    monospace: true;
+                    placeholder-text: "opt";
+                    text <=> AppState.smart-loop-magnet-tail-draft;
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                Text {
+                    text: "Regions and magnets are saved atomically when you click Save SmartLoop. Renaming a saved region uses Rename Region above and updates all magnet references.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-xs;
+                    horizontal-stretch: 1;
+                    wrap: word-wrap;
+                }
+                if AppState.smart-loop-selected-magnet-index >= 0 : StudioButton {
+                    label: "Cancel Edit";
+                    icon: IconSet.X;
+                    variant: "ghost";
+                    compact: true;
+                    clicked => { AppActions.cancel-smart-loop-magnet-edit(); }
+                }
+                StudioButton {
+                    label: AppState.smart-loop-selected-magnet-index >= 0 ? "Update Magnet" : "Add Magnet";
+                    icon: AppState.smart-loop-selected-magnet-index >= 0 ? IconSet.Check : IconSet.Plus;
+                    variant: AppState.smart-loop-selected-magnet-index >= 0 ? "primary" : "default";
+                    compact: true;
+                    clicked => { AppActions.commit-smart-loop-magnet(); }
+                }
+            }
+        }
+    }
+}

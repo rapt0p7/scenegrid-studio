@@ -18,17 +18,20 @@ use studio_core::StudioCore;
 use studio_core::operations::SnapshotBusGainInput;
 use studio_core::operations::{
     ApplicationStatus, AssetPreviewView, BankUpsertInput, BankView, BiquadFilterType,
-    BusFilterConfig, BusSidechainConfig, BusUpsertInput, BusView, ConditionOperator, ContainerMode,
-    ContainerSoundUpsertInput, ContainerSourceItem, DiagnosticView, DuckingTarget,
-    EventActionCondition, EventActionInput, EventActionView, EventView, ExportConfigUpdate,
-    HistoryStateView, LayerConfig, LayeredSoundUpsertInput, LeafSoundUpsertInput, OperationError,
-    PackagingModeOption, ProjectMetadataUpdate, ProjectSnapshotView, RenameEntityOutcome,
-    RtpcBinding, RtpcBindings, RtpcCurve, RtpcCurvePresetType, RtpcParamUpsertInput, RtpcParamView,
-    RtpcPoint2D, RtpcTargetProperty, ScattererSoundUpsertInput, SnapshotBusOverrideInput,
-    SnapshotBusOverrideView, SnapshotFilterOverride, SnapshotSendOverride, SnapshotView,
-    SoundDuckingConfig, SoundKind, SoundView, SpatialConfig, SpatialDistanceModel,
-    SpatialPanningModel, SpatialSetting, SwitchSoundUpsertInput, WavAssetUpsertInput,
-    diagnostics_to_views, evaluate_rtpc_curve,
+    BusFilterConfig, BusSidechainConfig, BusUpsertInput, BusView, ConditionConfig,
+    ConditionOperator, ContainerMode, ContainerSoundUpsertInput, ContainerSourceItem,
+    DiagnosticView, DuckingTarget, EventActionCondition, EventActionInput, EventActionView,
+    EventView, ExportConfigUpdate, GridDivision, HistoryStateView, LayerConfig,
+    LayeredSoundUpsertInput, LeafSoundUpsertInput, OperationError, PackagingModeOption,
+    ProjectMetadataUpdate, ProjectSnapshotView, QuantizeType, RenameEntityOutcome, RtpcBinding,
+    RtpcBindings, RtpcCurve, RtpcCurvePresetType, RtpcParamUpsertInput, RtpcParamView, RtpcPoint2D,
+    RtpcTargetProperty, ScattererSoundUpsertInput, ScattererSyncConfig, SequencerConfig,
+    SequencerConfigView, SequencerPpqn, SmartLoopMagnetConfig, SmartLoopMagnetInput,
+    SmartLoopOffsetMode, SmartLoopRegion, SmartLoopRegionInput, SmartLoopSoundInput,
+    SnapshotBusOverrideInput, SnapshotBusOverrideView, SnapshotFilterOverride,
+    SnapshotSendOverride, SnapshotView, SoundDuckingConfig, SoundKind, SoundView, SpatialConfig,
+    SpatialDistanceModel, SpatialPanningModel, SpatialSetting, SwitchSoundUpsertInput,
+    WavAssetUpsertInput, diagnostics_to_views, evaluate_rtpc_curve,
 };
 
 pub const TAB_BUSES: i32 = 0;
@@ -121,6 +124,31 @@ pub const SOUND_KIND_CONTAINER_INDEX: i32 = 1;
 pub const SOUND_KIND_LAYERED_INDEX: i32 = 2;
 pub const SOUND_KIND_SWITCH_INDEX: i32 = 3;
 pub const SOUND_KIND_SCATTERER_INDEX: i32 = 4;
+pub const SOUND_KIND_SMART_LOOP_INDEX: i32 = 5;
+
+pub const QUANTIZE_IMMEDIATE_INDEX: i32 = 0;
+pub const QUANTIZE_NEXT_BEAT_INDEX: i32 = 1;
+pub const QUANTIZE_NEXT_BAR_INDEX: i32 = 2;
+pub const QUANTIZE_NEXT_GRID_INDEX: i32 = 3;
+pub const QUANTIZE_EXACT_PULSE_INDEX: i32 = 4;
+
+pub const GRID_DIVISION_QUARTER_INDEX: i32 = 0;
+pub const GRID_DIVISION_EIGHTH_INDEX: i32 = 1;
+pub const GRID_DIVISION_SIXTEENTH_INDEX: i32 = 2;
+pub const GRID_DIVISION_THIRTY_SECOND_INDEX: i32 = 3;
+
+pub const SMART_LOOP_OFFSET_UNSET_INDEX: i32 = 0;
+pub const SMART_LOOP_OFFSET_NONE_INDEX: i32 = 1;
+pub const SMART_LOOP_OFFSET_RELATIVE_INDEX: i32 = 2;
+pub const SMART_LOOP_OFFSET_INVERTED_INDEX: i32 = 3;
+
+pub const SEQUENCER_PPQN_UNSET_INDEX: i32 = 0;
+pub const SEQUENCER_PPQN_96_INDEX: i32 = 1;
+pub const SEQUENCER_PPQN_192_INDEX: i32 = 2;
+pub const SEQUENCER_PPQN_480_INDEX: i32 = 3;
+pub const SEQUENCER_PPQN_960_INDEX: i32 = 4;
+
+const CONSOLE_DEFAULT_SAMPLE_RATE: u32 = 44_100;
 
 const DEFAULT_SCATTERER_SPAWN_MIN: &str = "500";
 const DEFAULT_SCATTERER_SPAWN_MAX: &str = "2000";
@@ -425,6 +453,234 @@ pub struct MixerChannelView {
     pub rtpc_badge: String,
     pub sends_summary: String,
     pub sound_count: i32,
+}
+
+/// One proportional block rendered inside the `SmartLoop` Region Timeline Strip.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SmartLoopTimelineSegmentView {
+    pub region_id: String,
+    pub label: String,
+    pub start_pct: f32,
+    pub width_pct: f32,
+    pub pre_start_pct: f32,
+    pub pre_width_pct: f32,
+    pub has_pre_entry: bool,
+    pub tail_width_pct: f32,
+    pub has_tail: bool,
+    pub lane_index: i32,
+    pub color_index: i32,
+    pub selected: bool,
+}
+
+/// Projected timeline view model for the currently edited `SmartLoop` sound.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SmartLoopTimelineView {
+    pub total_samples: f64,
+    pub wav_frames: Option<u64>,
+    pub wav_sample_rate: Option<u32>,
+    pub sample_rate_note: String,
+    pub summary_label: String,
+    pub end_label: String,
+    pub lane_count: i32,
+    pub segments: Vec<SmartLoopTimelineSegmentView>,
+}
+
+fn grid_division_from_index(index: i32) -> Result<GridDivision, String> {
+    match index {
+        GRID_DIVISION_QUARTER_INDEX => Ok(GridDivision::Quarter),
+        GRID_DIVISION_EIGHTH_INDEX => Ok(GridDivision::Eighth),
+        GRID_DIVISION_SIXTEENTH_INDEX => Ok(GridDivision::Sixteenth),
+        GRID_DIVISION_THIRTY_SECOND_INDEX => Ok(GridDivision::ThirtySecond),
+        other => Err(format!("Invalid grid division index {other}.")),
+    }
+}
+
+const fn index_from_grid_division(division: GridDivision) -> i32 {
+    match division {
+        GridDivision::Quarter => GRID_DIVISION_QUARTER_INDEX,
+        GridDivision::Eighth => GRID_DIVISION_EIGHTH_INDEX,
+        GridDivision::Sixteenth => GRID_DIVISION_SIXTEENTH_INDEX,
+        GridDivision::ThirtySecond => GRID_DIVISION_THIRTY_SECOND_INDEX,
+    }
+}
+
+fn parse_quantize_from_fields(
+    quantize_index: i32,
+    grid_div_index: i32,
+    pulse_offset_raw: &str,
+    label: &str,
+) -> Result<QuantizeType, String> {
+    match quantize_index {
+        QUANTIZE_IMMEDIATE_INDEX => Ok(QuantizeType::Immediate),
+        QUANTIZE_NEXT_BEAT_INDEX => Ok(QuantizeType::NextBeat),
+        QUANTIZE_NEXT_BAR_INDEX => Ok(QuantizeType::NextBar),
+        QUANTIZE_NEXT_GRID_INDEX => {
+            let division = grid_division_from_index(grid_div_index)?;
+            Ok(QuantizeType::NextGridDivision { division })
+        }
+        QUANTIZE_EXACT_PULSE_INDEX => {
+            let pulse_offset =
+                parse_required_f64(pulse_offset_raw, &format!("{label} pulse offset"))?;
+            if !pulse_offset.is_finite() || pulse_offset < 0.0 || pulse_offset.fract() != 0.0 {
+                return Err(format!(
+                    "{label} pulse offset must be a finite non-negative integer, got {pulse_offset}."
+                ));
+            }
+            Ok(QuantizeType::ExactPulse { pulse_offset })
+        }
+        other => Err(format!("Invalid {label} quantize index {other}.")),
+    }
+}
+
+fn decompose_quantize(q: QuantizeType) -> (i32, i32, String) {
+    match q {
+        QuantizeType::Immediate => (
+            QUANTIZE_IMMEDIATE_INDEX,
+            GRID_DIVISION_QUARTER_INDEX,
+            String::new(),
+        ),
+        QuantizeType::NextBeat => (
+            QUANTIZE_NEXT_BEAT_INDEX,
+            GRID_DIVISION_QUARTER_INDEX,
+            String::new(),
+        ),
+        QuantizeType::NextBar => (
+            QUANTIZE_NEXT_BAR_INDEX,
+            GRID_DIVISION_QUARTER_INDEX,
+            String::new(),
+        ),
+        QuantizeType::NextGridDivision { division } => (
+            QUANTIZE_NEXT_GRID_INDEX,
+            index_from_grid_division(division),
+            String::new(),
+        ),
+        QuantizeType::ExactPulse { pulse_offset } => (
+            QUANTIZE_EXACT_PULSE_INDEX,
+            GRID_DIVISION_QUARTER_INDEX,
+            format_delay_ms_display(pulse_offset),
+        ),
+    }
+}
+
+/// Formats a `QuantizeType` rule for compact UI lists and summaries.
+pub fn format_quantize_summary(q: QuantizeType) -> String {
+    match q {
+        QuantizeType::Immediate => "Immediate".to_string(),
+        QuantizeType::NextBeat => "NextBeat".to_string(),
+        QuantizeType::NextBar => "NextBar".to_string(),
+        QuantizeType::NextGridDivision { division } => format!("Grid {}", division.as_str()),
+        QuantizeType::ExactPulse { pulse_offset } => {
+            format!("Pulse {}", format_delay_ms_display(pulse_offset))
+        }
+    }
+}
+
+fn offset_mode_from_index(index: i32) -> Result<Option<SmartLoopOffsetMode>, String> {
+    match index {
+        SMART_LOOP_OFFSET_UNSET_INDEX => Ok(None),
+        SMART_LOOP_OFFSET_NONE_INDEX => Ok(Some(SmartLoopOffsetMode::None)),
+        SMART_LOOP_OFFSET_RELATIVE_INDEX => Ok(Some(SmartLoopOffsetMode::Relative)),
+        SMART_LOOP_OFFSET_INVERTED_INDEX => Ok(Some(SmartLoopOffsetMode::Inverted)),
+        other => Err(format!("Invalid SmartLoop offset mode index {other}.")),
+    }
+}
+
+const fn index_from_offset_mode(mode: Option<SmartLoopOffsetMode>) -> i32 {
+    match mode {
+        None => SMART_LOOP_OFFSET_UNSET_INDEX,
+        Some(SmartLoopOffsetMode::None) => SMART_LOOP_OFFSET_NONE_INDEX,
+        Some(SmartLoopOffsetMode::Relative) => SMART_LOOP_OFFSET_RELATIVE_INDEX,
+        Some(SmartLoopOffsetMode::Inverted) => SMART_LOOP_OFFSET_INVERTED_INDEX,
+    }
+}
+
+fn sequencer_ppqn_from_index(index: i32) -> Result<Option<SequencerPpqn>, String> {
+    match index {
+        SEQUENCER_PPQN_UNSET_INDEX => Ok(None),
+        SEQUENCER_PPQN_96_INDEX => Ok(Some(SequencerPpqn::Ppqn96)),
+        SEQUENCER_PPQN_192_INDEX => Ok(Some(SequencerPpqn::Ppqn192)),
+        SEQUENCER_PPQN_480_INDEX => Ok(Some(SequencerPpqn::Ppqn480)),
+        SEQUENCER_PPQN_960_INDEX => Ok(Some(SequencerPpqn::Ppqn960)),
+        other => Err(format!("Invalid sequencer PPQN index {other}.")),
+    }
+}
+
+const fn index_from_sequencer_config(seq: Option<SequencerConfigView>) -> i32 {
+    match seq {
+        None => SEQUENCER_PPQN_UNSET_INDEX,
+        Some(cfg) => match cfg.ppqn {
+            SequencerPpqn::Ppqn96 => SEQUENCER_PPQN_96_INDEX,
+            SequencerPpqn::Ppqn192 => SEQUENCER_PPQN_192_INDEX,
+            SequencerPpqn::Ppqn480 => SEQUENCER_PPQN_480_INDEX,
+            SequencerPpqn::Ppqn960 => SEQUENCER_PPQN_960_INDEX,
+        },
+    }
+}
+
+fn format_sample_display(value: f64) -> String {
+    if value.is_finite() && value >= 0.0 && value.fract() == 0.0 {
+        format!("{value:.0}")
+    } else {
+        value.to_string()
+    }
+}
+
+/// Formats one `SmartLoopRegion` entry for the Regions list.
+pub fn format_smart_loop_region_summary(region: &SmartLoopRegion) -> String {
+    format!(
+        "[{} .. {}] | pre: {} ms | tail: {} ms",
+        format_sample_display(region.start_sample),
+        format_sample_display(region.end_sample),
+        format_delay_ms_display(region.pre_entry),
+        format_delay_ms_display(region.tail),
+    )
+}
+
+/// Formats one `SmartLoopMagnetConfig` transition rule for the Magnets list.
+pub fn format_smart_loop_magnet_summary(magnet: &SmartLoopMagnetConfig) -> String {
+    let via = magnet
+        .transition_region_name
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map_or_default(|name| format!(" (via {name})"));
+    let cond = match magnet.condition.hysteresis {
+        Some(h) => format!(
+            "if {} {} {} (hyst={h})",
+            magnet.condition.param,
+            magnet.condition.operator.as_str(),
+            magnet.condition.value
+        ),
+        None => format!(
+            "if {} {} {}",
+            magnet.condition.param,
+            magnet.condition.operator.as_str(),
+            magnet.condition.value
+        ),
+    };
+    let mut extras = Vec::new();
+    if let Some(cf) = magnet.crossfade_duration {
+        extras.push(format!("xfade={}ms", format_delay_ms_display(cf)));
+    }
+    if let Some(tail) = magnet.tail_duration {
+        extras.push(format!("tail={}ms", format_delay_ms_display(tail)));
+    }
+    if let Some(offset) = magnet.offset_mode {
+        extras.push(format!("offset={}", offset.as_str()));
+    }
+    let q_str = format_quantize_summary(magnet.quantize);
+    if extras.is_empty() {
+        format!(
+            "{} -> {}{via} [{q_str}] {cond}",
+            magnet.region, magnet.target_region
+        )
+    } else {
+        format!(
+            "{} -> {}{via} [{q_str}] {cond} [{}]",
+            magnet.region,
+            magnet.target_region,
+            extras.join(", ")
+        )
+    }
 }
 
 const fn biquad_type_from_index(index: i32) -> Option<BiquadFilterType> {
@@ -758,18 +1014,42 @@ pub fn format_sound_m3_summary(sound: &SoundView) -> String {
             let summary = sound.scatterer.as_ref().map_or_else(
                 || "Scatterer".to_string(),
                 |cfg| {
-                    format!(
+                    let base = format!(
                         "Scatterer ({} source{}, {}-{}ms)",
                         cfg.sources.len(),
                         if cfg.sources.len() == 1 { "" } else { "s" },
                         format_delay_ms_display(cfg.spawn_rate[0]),
                         format_delay_ms_display(cfg.spawn_rate[1]),
+                    );
+                    if let Some(ref sync) = cfg.sync {
+                        format!(
+                            "{base} | sync: {} ({})",
+                            sync.reference_track_id,
+                            format_quantize_summary(sync.quantize)
+                        )
+                    } else {
+                        base
+                    }
+                },
+            );
+            parts.push(summary);
+        }
+        SoundKind::SmartLoop => {
+            let summary = sound.smart_loop.as_ref().map_or_else(
+                || "SmartLoop".to_string(),
+                |cfg| {
+                    let bpm_part = cfg.bpm.map_or_default(|bpm| format!(", {bpm} BPM"));
+                    format!(
+                        "SmartLoop ({} region{}, {} magnet{}{bpm_part})",
+                        cfg.regions.len(),
+                        if cfg.regions.len() == 1 { "" } else { "s" },
+                        cfg.magnets.len(),
+                        if cfg.magnets.len() == 1 { "" } else { "s" },
                     )
                 },
             );
             parts.push(summary);
         }
-        other => parts.push(format!("{other:?}")),
     }
 
     if let Some(ref duck) = sound.ducking {
@@ -871,7 +1151,7 @@ pub fn format_sound_stem_display(sound: &SoundView) -> String {
             || "[Scatterer]".to_string(),
             |cfg| format!("[Scatterer: {}]", cfg.sources.len()),
         ),
-        other => format!("[{other:?}]"),
+        SoundKind::SmartLoop => sound.asset_stem.clone().unwrap_or_default(),
     }
 }
 
@@ -892,7 +1172,10 @@ pub fn format_sound_explorer_subtitle(sound: &SoundView) -> String {
             None => "switch".to_string(),
         },
         SoundKind::Scatterer => "scatterer".to_string(),
-        other => format!("{other:?}"),
+        SoundKind::SmartLoop => match sound.bus_id.as_deref().filter(|id| !id.is_empty()) {
+            Some(bus_id) => format!("loop · {bus_id}"),
+            None => "smart_loop".to_string(),
+        },
     }
 }
 
@@ -904,7 +1187,7 @@ pub const fn format_sound_kind_badge(kind: SoundKind) -> &'static str {
         SoundKind::Layered => "LYR",
         SoundKind::Switch => "SW",
         SoundKind::Scatterer => "SCT",
-        SoundKind::SmartLoop => "SL",
+        SoundKind::SmartLoop => "LOOP",
     }
 }
 
@@ -924,17 +1207,18 @@ pub const fn format_sound_locked_kind_label(kind: SoundKind) -> &'static str {
         SoundKind::Layered => "Layered",
         SoundKind::Switch => "Switch",
         SoundKind::Scatterer => "Scatterer",
-        SoundKind::SmartLoop => "SmartLoop (read-only)",
+        SoundKind::SmartLoop => "SmartLoop",
     }
 }
 
 const fn index_from_sound_kind(kind: SoundKind) -> i32 {
     match kind {
+        SoundKind::Leaf => SOUND_KIND_LEAF_INDEX,
         SoundKind::Container => SOUND_KIND_CONTAINER_INDEX,
         SoundKind::Layered => SOUND_KIND_LAYERED_INDEX,
         SoundKind::Switch => SOUND_KIND_SWITCH_INDEX,
         SoundKind::Scatterer => SOUND_KIND_SCATTERER_INDEX,
-        SoundKind::Leaf | SoundKind::SmartLoop => SOUND_KIND_LEAF_INDEX,
+        SoundKind::SmartLoop => SOUND_KIND_SMART_LOOP_INDEX,
     }
 }
 
@@ -946,6 +1230,7 @@ const fn is_editable_sound_kind(kind: SoundKind) -> bool {
             | SoundKind::Layered
             | SoundKind::Switch
             | SoundKind::Scatterer
+            | SoundKind::SmartLoop
     )
 }
 
@@ -1214,6 +1499,37 @@ pub struct SoundFormState {
     pub scatterer_dist_min: String,
     pub scatterer_dist_max: String,
     pub scatterer_max_polyphony: String,
+    pub scatterer_sync_enabled: bool,
+    pub scatterer_sync_reference_track_id: String,
+    pub scatterer_sync_quantize_index: i32,
+    pub scatterer_sync_grid_division_index: i32,
+    pub scatterer_sync_pulse_offset: String,
+    pub smart_loop_bpm: String,
+    pub smart_loop_beats_per_bar: String,
+    pub smart_loop_crossfade: String,
+    pub smart_loop_regions: BTreeMap<String, SmartLoopRegion>,
+    pub smart_loop_selected_region_id: Option<String>,
+    pub smart_loop_region_id_draft: String,
+    pub smart_loop_region_start_draft: String,
+    pub smart_loop_region_end_draft: String,
+    pub smart_loop_region_pre_entry_draft: String,
+    pub smart_loop_region_tail_draft: String,
+    pub smart_loop_region_rename_input: String,
+    pub smart_loop_magnets: Vec<SmartLoopMagnetConfig>,
+    pub smart_loop_selected_magnet_index: Option<usize>,
+    pub smart_loop_magnet_region_draft: String,
+    pub smart_loop_magnet_target_region_draft: String,
+    pub smart_loop_magnet_transition_region_draft: String,
+    pub smart_loop_magnet_quantize_index: i32,
+    pub smart_loop_magnet_grid_division_index: i32,
+    pub smart_loop_magnet_pulse_offset_draft: String,
+    pub smart_loop_magnet_cond_param_draft: String,
+    pub smart_loop_magnet_cond_operator_index: i32,
+    pub smart_loop_magnet_cond_value_draft: String,
+    pub smart_loop_magnet_cond_hysteresis_draft: String,
+    pub smart_loop_magnet_crossfade_draft: String,
+    pub smart_loop_magnet_tail_draft: String,
+    pub smart_loop_magnet_offset_mode_index: i32,
 }
 
 fn default_sound_form() -> SoundFormState {
@@ -1225,6 +1541,12 @@ fn default_sound_form() -> SoundFormState {
         layered_rate_draft: "1.0".to_string(),
         scatterer_spawn_min: DEFAULT_SCATTERER_SPAWN_MIN.to_string(),
         scatterer_spawn_max: DEFAULT_SCATTERER_SPAWN_MAX.to_string(),
+        scatterer_sync_quantize_index: QUANTIZE_NEXT_BEAT_INDEX,
+        smart_loop_region_pre_entry_draft: "0".to_string(),
+        smart_loop_region_tail_draft: "0".to_string(),
+        smart_loop_magnet_quantize_index: QUANTIZE_NEXT_BAR_INDEX,
+        smart_loop_magnet_cond_operator_index: CONDITION_OP_GTE_INDEX,
+        smart_loop_magnet_cond_value_draft: "0.5".to_string(),
         ..SoundFormState::default()
     }
 }
@@ -1336,6 +1658,7 @@ pub struct DesktopController {
     pub ram_quota_mb_input: String,
     pub global_voice_limit_input: String,
     pub seed_input: String,
+    pub sequencer_ppqn_index: i32,
     pub bus_form: BusFormState,
     pub sound_form: SoundFormState,
     pub bank_form: BankFormState,
@@ -1418,6 +1741,7 @@ impl DesktopController {
             ram_quota_mb_input: format_opt_f64(snapshot.summary.ram_quota_mb),
             global_voice_limit_input: format_opt_display(snapshot.summary.global_voice_limit),
             seed_input: format_opt_display(snapshot.summary.seed),
+            sequencer_ppqn_index: index_from_sequencer_config(snapshot.sequencer),
             bus_form: default_bus_form(),
             sound_form: default_sound_form(),
             bank_form: BankFormState {
@@ -2434,7 +2758,7 @@ impl DesktopController {
             );
             return;
         }
-        let normalized = if (SOUND_KIND_LEAF_INDEX..=SOUND_KIND_SCATTERER_INDEX).contains(&index) {
+        let normalized = if (SOUND_KIND_LEAF_INDEX..=SOUND_KIND_SMART_LOOP_INDEX).contains(&index) {
             index
         } else {
             SOUND_KIND_LEAF_INDEX
@@ -2470,18 +2794,38 @@ impl DesktopController {
             }
         }
 
-        if normalized == SOUND_KIND_LAYERED_INDEX {
+        if normalized == SOUND_KIND_LAYERED_INDEX || normalized == SOUND_KIND_SMART_LOOP_INDEX {
             if self.sound_form.bank_id.trim().is_empty() {
                 self.sound_form.bank_id = self.default_bank_id_for_new_sound();
             }
-            if self.sound_form.layered_delay_draft.trim().is_empty() {
-                self.sound_form.layered_delay_draft = "0".to_string();
+            if normalized == SOUND_KIND_LAYERED_INDEX {
+                if self.sound_form.layered_delay_draft.trim().is_empty() {
+                    self.sound_form.layered_delay_draft = "0".to_string();
+                }
+                if self.sound_form.layered_volume_draft.trim().is_empty() {
+                    self.sound_form.layered_volume_draft = "1.0".to_string();
+                }
+                if self.sound_form.layered_rate_draft.trim().is_empty() {
+                    self.sound_form.layered_rate_draft = "1.0".to_string();
+                }
             }
-            if self.sound_form.layered_volume_draft.trim().is_empty() {
-                self.sound_form.layered_volume_draft = "1.0".to_string();
-            }
-            if self.sound_form.layered_rate_draft.trim().is_empty() {
-                self.sound_form.layered_rate_draft = "1.0".to_string();
+            if normalized == SOUND_KIND_SMART_LOOP_INDEX {
+                if self
+                    .sound_form
+                    .smart_loop_region_pre_entry_draft
+                    .trim()
+                    .is_empty()
+                {
+                    self.sound_form.smart_loop_region_pre_entry_draft = "0".to_string();
+                }
+                if self
+                    .sound_form
+                    .smart_loop_region_tail_draft
+                    .trim()
+                    .is_empty()
+                {
+                    self.sound_form.smart_loop_region_tail_draft = "0".to_string();
+                }
             }
         }
         self.sound_rtpc_draft = RtpcBindingEditorState::default();
@@ -2497,6 +2841,57 @@ impl DesktopController {
         self.sound_form.scatterer_selected_source_index = None;
         self.sound_form.scatterer_source_id_draft.clear();
         self.sound_form.scatterer_source_weight_draft.clear();
+    }
+
+    fn clear_scatterer_sync_fields(&mut self) {
+        self.sound_form.scatterer_sync_enabled = false;
+        self.sound_form.scatterer_sync_reference_track_id.clear();
+        self.sound_form.scatterer_sync_quantize_index = QUANTIZE_NEXT_BEAT_INDEX;
+        self.sound_form.scatterer_sync_grid_division_index = GRID_DIVISION_QUARTER_INDEX;
+        self.sound_form.scatterer_sync_pulse_offset.clear();
+    }
+
+    fn clear_smart_loop_region_draft(&mut self) {
+        self.sound_form.smart_loop_selected_region_id = None;
+        self.sound_form.smart_loop_region_id_draft.clear();
+        self.sound_form.smart_loop_region_start_draft.clear();
+        self.sound_form.smart_loop_region_end_draft.clear();
+        self.sound_form.smart_loop_region_pre_entry_draft = "0".to_string();
+        self.sound_form.smart_loop_region_tail_draft = "0".to_string();
+        self.sound_form.smart_loop_region_rename_input.clear();
+    }
+
+    fn clear_smart_loop_magnet_draft(&mut self) {
+        self.sound_form.smart_loop_selected_magnet_index = None;
+        self.sound_form.smart_loop_magnet_region_draft.clear();
+        self.sound_form
+            .smart_loop_magnet_target_region_draft
+            .clear();
+        self.sound_form
+            .smart_loop_magnet_transition_region_draft
+            .clear();
+        self.sound_form.smart_loop_magnet_quantize_index = QUANTIZE_NEXT_BAR_INDEX;
+        self.sound_form.smart_loop_magnet_grid_division_index = GRID_DIVISION_QUARTER_INDEX;
+        self.sound_form.smart_loop_magnet_pulse_offset_draft.clear();
+        self.sound_form.smart_loop_magnet_cond_param_draft.clear();
+        self.sound_form.smart_loop_magnet_cond_operator_index = CONDITION_OP_GTE_INDEX;
+        self.sound_form.smart_loop_magnet_cond_value_draft = "0.5".to_string();
+        self.sound_form
+            .smart_loop_magnet_cond_hysteresis_draft
+            .clear();
+        self.sound_form.smart_loop_magnet_crossfade_draft.clear();
+        self.sound_form.smart_loop_magnet_tail_draft.clear();
+        self.sound_form.smart_loop_magnet_offset_mode_index = SMART_LOOP_OFFSET_UNSET_INDEX;
+    }
+
+    fn clear_smart_loop_fields(&mut self) {
+        self.sound_form.smart_loop_bpm.clear();
+        self.sound_form.smart_loop_beats_per_bar.clear();
+        self.sound_form.smart_loop_crossfade.clear();
+        self.sound_form.smart_loop_regions.clear();
+        self.sound_form.smart_loop_magnets.clear();
+        self.clear_smart_loop_region_draft();
+        self.clear_smart_loop_magnet_draft();
     }
 
     fn clear_switch_entry_draft(&mut self) {
@@ -3088,6 +3483,7 @@ impl DesktopController {
             SOUND_KIND_LAYERED_INDEX => self.save_layered_sound(&trimmed_id),
             SOUND_KIND_SWITCH_INDEX => self.save_switch_sound(&trimmed_id),
             SOUND_KIND_SCATTERER_INDEX => self.save_scatterer_sound(&trimmed_id),
+            SOUND_KIND_SMART_LOOP_INDEX => self.save_smart_loop_sound(&trimmed_id),
             other => {
                 self.set_error_banner(format!("Unsupported sound kind index {other}."));
             }
@@ -3409,13 +3805,37 @@ impl DesktopController {
             }
         };
 
-        let preserved_sync = self
-            .snapshot
-            .sounds
-            .iter()
-            .find(|s| s.id == trimmed_id && s.kind == SoundKind::Scatterer)
-            .and_then(|s| s.scatterer.as_ref())
-            .and_then(|cfg| cfg.sync.clone());
+        let sync = if self.sound_form.scatterer_sync_enabled {
+            let reference_track_id = self
+                .sound_form
+                .scatterer_sync_reference_track_id
+                .trim()
+                .to_string();
+            if reference_track_id.is_empty() {
+                self.set_error_banner(
+                    "Select a Reference Track (SmartLoop) before enabling Scatterer musical sync.",
+                );
+                return;
+            }
+            let quantize = match parse_quantize_from_fields(
+                self.sound_form.scatterer_sync_quantize_index,
+                self.sound_form.scatterer_sync_grid_division_index,
+                &self.sound_form.scatterer_sync_pulse_offset,
+                "Scatterer sync",
+            ) {
+                Ok(q) => q,
+                Err(msg) => {
+                    self.set_error_banner(msg);
+                    return;
+                }
+            };
+            Some(ScattererSyncConfig {
+                quantize,
+                reference_track_id,
+            })
+        } else {
+            None
+        };
 
         let input = ScattererSoundUpsertInput {
             id: self.sound_form.id.clone(),
@@ -3423,7 +3843,7 @@ impl DesktopController {
             spawn_rate: [spawn_min, spawn_max],
             scatter_distance,
             max_polyphony,
-            sync: preserved_sync,
+            sync,
             pitch_var: variation.pitch_var,
             volume_var: variation.volume_var,
             random_offset: variation.random_offset,
@@ -3439,6 +3859,719 @@ impl DesktopController {
             }
             Err(err) => self.handle_operation_error(err),
         }
+    }
+
+    fn save_smart_loop_sound(&mut self, trimmed_id: &str) {
+        let bpm = match parse_optional_f64(&self.sound_form.smart_loop_bpm, "SmartLoop BPM") {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let beats_per_bar = match parse_optional_f64(
+            &self.sound_form.smart_loop_beats_per_bar,
+            "SmartLoop Beats Per Bar",
+        ) {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let crossfade = match parse_optional_f64(
+            &self.sound_form.smart_loop_crossfade,
+            "SmartLoop Crossfade (ms)",
+        ) {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+
+        let regions: BTreeMap<String, SmartLoopRegionInput> = self
+            .sound_form
+            .smart_loop_regions
+            .iter()
+            .map(|(k, v)| (k.clone(), (*v).into()))
+            .collect();
+        let magnets: Vec<SmartLoopMagnetInput> = self
+            .sound_form
+            .smart_loop_magnets
+            .iter()
+            .map(|m| SmartLoopMagnetInput {
+                region: m.region.clone(),
+                target_region: m.target_region.clone(),
+                condition: m.condition.clone(),
+                quantize: m.quantize,
+                transition_region_name: m.transition_region_name.clone(),
+                crossfade_duration: m.crossfade_duration,
+                tail_duration: m.tail_duration,
+                offset_mode: m.offset_mode,
+            })
+            .collect();
+
+        let input = SmartLoopSoundInput {
+            id: self.sound_form.id.clone(),
+            bus_id: self.sound_form.bus_id.clone(),
+            asset_stem: optional_trimmed(&self.sound_form.stem),
+            source_path: optional_trimmed(&self.sound_form.source_path)
+                .map(|p| sanitize_path_input(&p)),
+            bank_id: optional_trimmed(&self.sound_form.bank_id),
+            manifest_priority_high: self.sound_form.priority_index == 1,
+            chunk_is_looping: self.sound_form.chunk_loop,
+            regions,
+            bpm,
+            beats_per_bar,
+            crossfade,
+            magnets,
+        };
+
+        match self.core.upsert_smart_loop_sound_from_input(input) {
+            Ok(()) => {
+                self.sound_form.id = trimmed_id.to_string();
+                self.finish_mutation("Saved SmartLoop sound configuration.");
+                self.select_sound(trimmed_id);
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn smart_loop_can_rename_selected_region(&self) -> bool {
+        let Some(sound_id) = self.active_sound_id() else {
+            return false;
+        };
+        let Some(ref region_id) = self.sound_form.smart_loop_selected_region_id else {
+            return false;
+        };
+        self.snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == sound_id && s.kind == SoundKind::SmartLoop)
+            .and_then(|s| s.smart_loop.as_ref())
+            .is_some_and(|sl| sl.regions.contains_key(region_id))
+    }
+
+    fn load_smart_loop_region_draft(&mut self, region_id: &str) -> bool {
+        let trimmed = region_id.trim();
+        let Some(region) = self.sound_form.smart_loop_regions.get(trimmed).copied() else {
+            return false;
+        };
+        self.sound_form.smart_loop_selected_region_id = Some(trimmed.to_string());
+        self.sound_form.smart_loop_region_id_draft = trimmed.to_string();
+        self.sound_form.smart_loop_region_start_draft = format_sample_display(region.start_sample);
+        self.sound_form.smart_loop_region_end_draft = format_sample_display(region.end_sample);
+        self.sound_form.smart_loop_region_pre_entry_draft =
+            format_delay_ms_display(region.pre_entry);
+        self.sound_form.smart_loop_region_tail_draft = format_delay_ms_display(region.tail);
+        self.sound_form.smart_loop_region_rename_input.clear();
+        true
+    }
+
+    pub fn select_smart_loop_region(&mut self, region_id: &str) {
+        let trimmed = region_id.trim();
+        if self.load_smart_loop_region_draft(trimmed) {
+            self.set_status_info(format!("Editing SmartLoop region '{trimmed}'."));
+        } else {
+            self.set_error_banner(format!("SmartLoop region '{trimmed}' was not found."));
+        }
+    }
+
+    pub fn cancel_smart_loop_region_edit(&mut self) {
+        self.clear_smart_loop_region_draft();
+        self.set_status_info("Cancelled SmartLoop region edit.");
+    }
+
+    pub fn commit_smart_loop_region(&mut self) {
+        let new_id = self
+            .sound_form
+            .smart_loop_region_id_draft
+            .trim()
+            .to_string();
+        if new_id.is_empty() {
+            self.set_error_banner("Enter a Region ID before adding or updating a region.");
+            return;
+        }
+        let start_sample = match parse_required_f64(
+            &self.sound_form.smart_loop_region_start_draft,
+            "Region start sample",
+        ) {
+            Ok(v) if v.is_finite() && v >= 0.0 && v.fract() == 0.0 => v,
+            Ok(v) => {
+                self.set_error_banner(format!(
+                    "Region start sample must be a finite non-negative integer, got {v}."
+                ));
+                return;
+            }
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let end_sample = match parse_required_f64(
+            &self.sound_form.smart_loop_region_end_draft,
+            "Region end sample",
+        ) {
+            Ok(v) if v.is_finite() && v >= 0.0 && v.fract() == 0.0 => v,
+            Ok(v) => {
+                self.set_error_banner(format!(
+                    "Region end sample must be a finite non-negative integer, got {v}."
+                ));
+                return;
+            }
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        if start_sample >= end_sample {
+            self.set_error_banner(format!(
+                "Region start sample ({start_sample}) must be less than end sample ({end_sample})."
+            ));
+            return;
+        }
+        let pre_entry = match parse_optional_f64(
+            &self.sound_form.smart_loop_region_pre_entry_draft,
+            "Region pre-entry (ms)",
+        ) {
+            Ok(Some(v)) if v >= 0.0 => v,
+            Ok(Some(v)) => {
+                self.set_error_banner(format!("Region pre-entry (ms) must be >= 0.0, got {v}."));
+                return;
+            }
+            Ok(None) => 0.0,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let tail = match parse_optional_f64(
+            &self.sound_form.smart_loop_region_tail_draft,
+            "Region tail (ms)",
+        ) {
+            Ok(Some(v)) if v >= 0.0 => v,
+            Ok(Some(v)) => {
+                self.set_error_banner(format!("Region tail (ms) must be >= 0.0, got {v}."));
+                return;
+            }
+            Ok(None) => 0.0,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+
+        let region = SmartLoopRegion::new(start_sample, end_sample, pre_entry, tail);
+        let status = if let Some(old_id) = self.sound_form.smart_loop_selected_region_id.take() {
+            if old_id != new_id && self.sound_form.smart_loop_regions.contains_key(&new_id) {
+                self.sound_form.smart_loop_selected_region_id = Some(old_id);
+                self.set_error_banner(format!(
+                    "SmartLoop region '{new_id}' already exists; edit or remove that region instead."
+                ));
+                return;
+            }
+            self.sound_form.smart_loop_regions.remove(&old_id);
+            self.sound_form
+                .smart_loop_regions
+                .insert(new_id.clone(), region);
+            format!("Updated SmartLoop region '{new_id}'.")
+        } else {
+            let replaced = self
+                .sound_form
+                .smart_loop_regions
+                .insert(new_id.clone(), region)
+                .is_some();
+            if replaced {
+                format!("Updated SmartLoop region '{new_id}'.")
+            } else {
+                format!("Added SmartLoop region '{new_id}'.")
+            }
+        };
+
+        self.clear_smart_loop_region_draft();
+        self.set_status_info(status);
+    }
+
+    pub fn remove_smart_loop_region(&mut self, region_id: &str) {
+        let trimmed = region_id.trim();
+        if self.sound_form.smart_loop_regions.remove(trimmed).is_none() {
+            self.set_error_banner(format!("SmartLoop region '{trimmed}' was not found."));
+            return;
+        }
+        if self.sound_form.smart_loop_selected_region_id.as_deref() == Some(trimmed) {
+            self.clear_smart_loop_region_draft();
+        }
+        self.set_status_info(format!("Removed SmartLoop region '{trimmed}'."));
+    }
+
+    pub fn rename_selected_smart_loop_region(&mut self, new_region_id: &str) {
+        let Some(sound_id) = self.active_sound_id().map(ToString::to_string) else {
+            self.set_error_banner("Save the SmartLoop sound before renaming a region.");
+            return;
+        };
+        if !self.smart_loop_can_rename_selected_region() {
+            self.set_error_banner(
+                "Select a saved SmartLoop region before renaming (save newly added regions first).",
+            );
+            return;
+        }
+        let Some(old_region_id) = self.sound_form.smart_loop_selected_region_id.clone() else {
+            return;
+        };
+        match self
+            .core
+            .rename_smart_loop_region(&sound_id, &old_region_id, new_region_id)
+        {
+            Ok(outcome) if !outcome.changed => {
+                self.set_status_info(format!(
+                    "SmartLoop region ID is already '{}' (no changes made).",
+                    outcome.old_id
+                ));
+            }
+            Ok(outcome) => {
+                let banner = format_rename_banner("SmartLoop region", &outcome);
+                self.finish_mutation(banner);
+                self.select_sound(&sound_id);
+                let _ = self.load_smart_loop_region_draft(&outcome.new_id);
+            }
+            Err(err) => self.handle_operation_error(err),
+        }
+    }
+
+    pub fn smart_loop_region_ids(&self) -> Vec<String> {
+        self.sound_form.smart_loop_regions.keys().cloned().collect()
+    }
+
+    pub fn smart_loop_timeline_view(&self) -> SmartLoopTimelineView {
+        let effective_stem = {
+            let stem = self.sound_form.stem.trim();
+            if stem.is_empty() {
+                self.sound_form.id.trim()
+            } else {
+                stem
+            }
+        };
+        let asset_spec = (!effective_stem.is_empty())
+            .then(|| {
+                self.core
+                    .project()
+                    .and_then(|p| p.assets.get(effective_stem))
+            })
+            .flatten();
+
+        let wav_sample_rate =
+            asset_spec.and_then(|spec| (spec.sample_rate > 0).then_some(spec.sample_rate));
+        let wav_frames = asset_spec.and_then(|spec| {
+            (spec.duration_sec.is_finite() && spec.duration_sec > 0.0 && spec.sample_rate > 0)
+                .then(|| (spec.duration_sec * f64::from(spec.sample_rate)).round() as u64)
+        });
+        let sample_rate_note = match wav_sample_rate {
+            Some(sr) if sr != CONSOLE_DEFAULT_SAMPLE_RATE => format!(
+                "WAV sample rate is {sr} Hz (Console 7dfbcb35 AudioContext defaults to {CONSOLE_DEFAULT_SAMPLE_RATE} Hz; sample indices divide by AudioContext.sampleRate)."
+            ),
+            _ => String::new(),
+        };
+
+        let rate_f64 = f64::from(wav_sample_rate.unwrap_or(CONSOLE_DEFAULT_SAMPLE_RATE));
+        let mut max_region_span = 0.0_f64;
+        for region in self.sound_form.smart_loop_regions.values() {
+            if region.start_sample.is_finite() && region.start_sample > max_region_span {
+                max_region_span = region.start_sample;
+            }
+            if region.end_sample.is_finite() && region.end_sample > 0.0 {
+                let tail_samples = if region.tail.is_finite() && region.tail > 0.0 {
+                    region.tail * rate_f64 / 1000.0
+                } else {
+                    0.0
+                };
+                let span = region.end_sample + tail_samples;
+                if span > max_region_span {
+                    max_region_span = span;
+                }
+            }
+        }
+        let total_samples = wav_frames.map_or(max_region_span, |f| (f as f64).max(max_region_span));
+
+        let mut ordered: Vec<(&String, &SmartLoopRegion)> =
+            self.sound_form.smart_loop_regions.iter().collect();
+        ordered.sort_by(|(id_a, a), (id_b, b)| {
+            a.start_sample
+                .total_cmp(&b.start_sample)
+                .then_with(|| id_a.cmp(id_b))
+        });
+
+        let mut lane_ends: Vec<f64> = Vec::new();
+        let mut segments = Vec::with_capacity(ordered.len());
+        let selected_id = self.sound_form.smart_loop_selected_region_id.as_deref();
+
+        for (idx, (region_id, region)) in ordered.into_iter().enumerate() {
+            let start = if region.start_sample.is_finite() && region.start_sample >= 0.0 {
+                region.start_sample
+            } else {
+                0.0
+            };
+            let end = if region.end_sample.is_finite() && region.end_sample > start {
+                region.end_sample
+            } else {
+                start
+            };
+
+            let lane_index =
+                if let Some(pos) = lane_ends.iter().position(|&lane_end| lane_end <= start) {
+                    lane_ends[pos] = end;
+                    pos as i32
+                } else {
+                    let pos = lane_ends.len();
+                    lane_ends.push(end);
+                    pos as i32
+                };
+
+            let (
+                start_pct,
+                width_pct,
+                pre_start_pct,
+                pre_width_pct,
+                has_pre_entry,
+                tail_width_pct,
+                has_tail,
+            ) = if total_samples > 0.0 {
+                let s_pct = (start / total_samples).clamp(0.0, 1.0);
+                let e_pct = (end / total_samples).clamp(s_pct, 1.0);
+                let w_pct = (e_pct - s_pct).clamp(0.0, 1.0);
+
+                let pre_samples = if region.pre_entry.is_finite() && region.pre_entry > 0.0 {
+                    region.pre_entry * rate_f64 / 1000.0
+                } else {
+                    0.0
+                };
+                let p_start = ((start - pre_samples).max(0.0) / total_samples).clamp(0.0, s_pct);
+                let p_width = (s_pct - p_start).clamp(0.0, 1.0);
+
+                let tail_samples = if region.tail.is_finite() && region.tail > 0.0 {
+                    region.tail * rate_f64 / 1000.0
+                } else {
+                    0.0
+                };
+                let t_end = ((end + tail_samples) / total_samples).clamp(e_pct, 1.0);
+                let t_width = (t_end - e_pct).clamp(0.0, 1.0);
+
+                (
+                    s_pct as f32,
+                    w_pct as f32,
+                    p_start as f32,
+                    p_width as f32,
+                    pre_samples > 0.0 && p_width > 0.0,
+                    t_width as f32,
+                    tail_samples > 0.0 && t_width > 0.0,
+                )
+            } else {
+                (0.0, 0.0, 0.0, 0.0, false, 0.0, false)
+            };
+
+            segments.push(SmartLoopTimelineSegmentView {
+                region_id: region_id.clone(),
+                label: format!(
+                    "{region_id} ({}..{})",
+                    format_sample_display(start),
+                    format_sample_display(end)
+                ),
+                start_pct,
+                width_pct,
+                pre_start_pct,
+                pre_width_pct,
+                has_pre_entry,
+                tail_width_pct,
+                has_tail,
+                lane_index,
+                color_index: (idx % 4) as i32,
+                selected: selected_id == Some(region_id.as_str()),
+            });
+        }
+
+        let region_count = segments.len();
+        let region_word = if region_count == 1 {
+            "region"
+        } else {
+            "regions"
+        };
+        let summary_label = if let (Some(frames), Some(sr)) = (wav_frames, wav_sample_rate) {
+            format!("{frames} frames @ {sr} Hz · {region_count} {region_word}")
+        } else if total_samples > 0.0 {
+            format!(
+                "Range: 0..{} samples · {region_count} {region_word}",
+                format_sample_display(total_samples)
+            )
+        } else {
+            "No regions defined".to_string()
+        };
+        let end_label = if total_samples > 0.0 {
+            format!("{} samples", format_sample_display(total_samples))
+        } else {
+            String::new()
+        };
+
+        SmartLoopTimelineView {
+            total_samples,
+            wav_frames,
+            wav_sample_rate,
+            sample_rate_note,
+            summary_label,
+            end_label,
+            lane_count: lane_ends.len().max(1) as i32,
+            segments,
+        }
+    }
+
+    fn load_smart_loop_magnet_draft(&mut self, idx: usize) -> bool {
+        let Some(magnet) = self.sound_form.smart_loop_magnets.get(idx).cloned() else {
+            return false;
+        };
+        let (q_idx, div_idx, pulse) = decompose_quantize(magnet.quantize);
+        self.sound_form.smart_loop_selected_magnet_index = Some(idx);
+        self.sound_form.smart_loop_magnet_region_draft = magnet.region;
+        self.sound_form.smart_loop_magnet_target_region_draft = magnet.target_region;
+        self.sound_form.smart_loop_magnet_transition_region_draft =
+            magnet.transition_region_name.unwrap_or_default();
+        self.sound_form.smart_loop_magnet_quantize_index = q_idx;
+        self.sound_form.smart_loop_magnet_grid_division_index = div_idx;
+        self.sound_form.smart_loop_magnet_pulse_offset_draft = pulse;
+        self.sound_form.smart_loop_magnet_cond_param_draft = magnet.condition.param;
+        self.sound_form.smart_loop_magnet_cond_operator_index =
+            index_from_condition_operator(magnet.condition.operator);
+        self.sound_form.smart_loop_magnet_cond_value_draft = magnet.condition.value.to_string();
+        self.sound_form.smart_loop_magnet_cond_hysteresis_draft =
+            format_opt_f64(magnet.condition.hysteresis);
+        self.sound_form.smart_loop_magnet_crossfade_draft =
+            format_opt_f64(magnet.crossfade_duration);
+        self.sound_form.smart_loop_magnet_tail_draft = format_opt_f64(magnet.tail_duration);
+        self.sound_form.smart_loop_magnet_offset_mode_index =
+            index_from_offset_mode(magnet.offset_mode);
+        true
+    }
+
+    pub fn commit_smart_loop_magnet(&mut self) {
+        let region = self
+            .sound_form
+            .smart_loop_magnet_region_draft
+            .trim()
+            .to_string();
+        if region.is_empty() {
+            self.set_error_banner("Select a Source Region before adding a magnet.");
+            return;
+        }
+        let target_region = self
+            .sound_form
+            .smart_loop_magnet_target_region_draft
+            .trim()
+            .to_string();
+        if target_region.is_empty() {
+            self.set_error_banner("Select a Target Region before adding a magnet.");
+            return;
+        }
+        let transition_region_name =
+            optional_trimmed(&self.sound_form.smart_loop_magnet_transition_region_draft);
+        let quantize = match parse_quantize_from_fields(
+            self.sound_form.smart_loop_magnet_quantize_index,
+            self.sound_form.smart_loop_magnet_grid_division_index,
+            &self.sound_form.smart_loop_magnet_pulse_offset_draft,
+            "SmartLoop magnet",
+        ) {
+            Ok(q) => q,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let param = self
+            .sound_form
+            .smart_loop_magnet_cond_param_draft
+            .trim()
+            .to_string();
+        if param.is_empty() {
+            self.set_error_banner("Enter or select an RTPC Param for the magnet condition.");
+            return;
+        }
+        let operator = match condition_operator_from_index(
+            self.sound_form.smart_loop_magnet_cond_operator_index,
+        ) {
+            Ok(op) => op,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let value = match parse_required_f64(
+            &self.sound_form.smart_loop_magnet_cond_value_draft,
+            "Magnet condition value",
+        ) {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let hysteresis = match parse_optional_f64(
+            &self.sound_form.smart_loop_magnet_cond_hysteresis_draft,
+            "Magnet condition hysteresis",
+        ) {
+            Ok(Some(v)) if v < 0.0 => {
+                self.set_error_banner(format!(
+                    "Magnet condition hysteresis must be >= 0.0, got {v}."
+                ));
+                return;
+            }
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let crossfade_duration = match parse_optional_f64(
+            &self.sound_form.smart_loop_magnet_crossfade_draft,
+            "Magnet crossfade duration (ms)",
+        ) {
+            Ok(Some(v)) if v < 0.0 => {
+                self.set_error_banner(format!(
+                    "Magnet crossfade duration (ms) must be >= 0.0, got {v}."
+                ));
+                return;
+            }
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let tail_duration = match parse_optional_f64(
+            &self.sound_form.smart_loop_magnet_tail_draft,
+            "Magnet tail duration (ms)",
+        ) {
+            Ok(Some(v)) if v < 0.0 => {
+                self.set_error_banner(format!(
+                    "Magnet tail duration (ms) must be >= 0.0, got {v}."
+                ));
+                return;
+            }
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        let offset_mode =
+            match offset_mode_from_index(self.sound_form.smart_loop_magnet_offset_mode_index) {
+                Ok(m) => m,
+                Err(msg) => {
+                    self.set_error_banner(msg);
+                    return;
+                }
+            };
+
+        let magnet = SmartLoopMagnetConfig {
+            region,
+            target_region,
+            condition: ConditionConfig::new(param, operator, value, hysteresis),
+            quantize,
+            transition_region_name,
+            crossfade_duration,
+            tail_duration,
+            offset_mode,
+        };
+
+        if let Some(idx) = self.sound_form.smart_loop_selected_magnet_index
+            && idx < self.sound_form.smart_loop_magnets.len()
+        {
+            self.sound_form.smart_loop_magnets[idx] = magnet;
+            self.clear_smart_loop_magnet_draft();
+            self.set_status_info(format!("Updated SmartLoop magnet #{}.", idx + 1));
+        } else {
+            self.sound_form.smart_loop_magnets.push(magnet);
+            let count = self.sound_form.smart_loop_magnets.len();
+            self.clear_smart_loop_magnet_draft();
+            self.set_status_info(format!("Added SmartLoop magnet #{count}."));
+        }
+    }
+
+    pub fn select_smart_loop_magnet(&mut self, index: i32) {
+        let Ok(idx) = usize::try_from(index) else {
+            self.set_error_banner(format!("Invalid magnet index {index}."));
+            return;
+        };
+        if self.load_smart_loop_magnet_draft(idx) {
+            self.set_status_info(format!("Editing SmartLoop magnet #{}.", idx + 1));
+        } else {
+            self.set_error_banner(format!("SmartLoop magnet #{} was not found.", idx + 1));
+        }
+    }
+
+    pub fn cancel_smart_loop_magnet_edit(&mut self) {
+        self.clear_smart_loop_magnet_draft();
+        self.set_status_info("Cancelled SmartLoop magnet edit.");
+    }
+
+    pub fn remove_smart_loop_magnet(&mut self, index: i32) {
+        let Ok(idx) = usize::try_from(index) else {
+            self.set_error_banner(format!("Invalid magnet index {index}."));
+            return;
+        };
+        if idx >= self.sound_form.smart_loop_magnets.len() {
+            self.set_error_banner(format!("SmartLoop magnet #{} was not found.", idx + 1));
+            return;
+        }
+        self.sound_form.smart_loop_magnets.remove(idx);
+        match self.sound_form.smart_loop_selected_magnet_index {
+            Some(sel) if sel == idx => self.clear_smart_loop_magnet_draft(),
+            Some(sel) if sel > idx => {
+                self.sound_form.smart_loop_selected_magnet_index = Some(sel - 1);
+            }
+            _ => {}
+        }
+        self.set_status_info(format!("Removed SmartLoop magnet #{}.", idx + 1));
+    }
+
+    pub fn move_smart_loop_magnet_up(&mut self, index: i32) {
+        self.move_smart_loop_magnet(index, true);
+    }
+
+    pub fn move_smart_loop_magnet_down(&mut self, index: i32) {
+        self.move_smart_loop_magnet(index, false);
+    }
+
+    fn move_smart_loop_magnet(&mut self, index: i32, move_earlier: bool) {
+        let Ok(idx) = usize::try_from(index) else {
+            self.set_error_banner(format!("Invalid magnet index {index}."));
+            return;
+        };
+        let len = self.sound_form.smart_loop_magnets.len();
+        if idx >= len {
+            self.set_error_banner(format!("SmartLoop magnet #{} was not found.", idx + 1));
+            return;
+        }
+        let new_idx = if move_earlier {
+            if idx == 0 {
+                return;
+            }
+            idx - 1
+        } else {
+            if idx + 1 >= len {
+                return;
+            }
+            idx + 1
+        };
+        self.sound_form.smart_loop_magnets.swap(idx, new_idx);
+        if let Some(sel) = self.sound_form.smart_loop_selected_magnet_index {
+            if sel == idx {
+                self.sound_form.smart_loop_selected_magnet_index = Some(new_idx);
+            } else if sel == new_idx {
+                self.sound_form.smart_loop_selected_magnet_index = Some(idx);
+            }
+        }
+        self.set_status_info(format!(
+            "Moved SmartLoop magnet #{} to #{}.",
+            idx + 1,
+            new_idx + 1
+        ));
     }
 
     pub fn select_sound(&mut self, id: &str) {
@@ -3551,6 +4684,16 @@ impl DesktopController {
                 }
                 self.sound_form.scatterer_max_polyphony =
                     format_opt_display(scatterer.max_polyphony);
+                if let Some(sync) = scatterer.sync {
+                    let (q_idx, div_idx, pulse) = decompose_quantize(sync.quantize);
+                    self.sound_form.scatterer_sync_enabled = true;
+                    self.sound_form.scatterer_sync_reference_track_id = sync.reference_track_id;
+                    self.sound_form.scatterer_sync_quantize_index = q_idx;
+                    self.sound_form.scatterer_sync_grid_division_index = div_idx;
+                    self.sound_form.scatterer_sync_pulse_offset = pulse;
+                } else {
+                    self.clear_scatterer_sync_fields();
+                }
             } else {
                 self.sound_form.scatterer_sources.clear();
                 self.sound_form.scatterer_spawn_min = DEFAULT_SCATTERER_SPAWN_MIN.to_string();
@@ -3558,8 +4701,21 @@ impl DesktopController {
                 self.sound_form.scatterer_dist_min.clear();
                 self.sound_form.scatterer_dist_max.clear();
                 self.sound_form.scatterer_max_polyphony.clear();
+                self.clear_scatterer_sync_fields();
             }
             self.clear_scatterer_source_draft();
+
+            if let Some(smart_loop) = s.smart_loop {
+                self.sound_form.smart_loop_bpm = format_opt_f64(smart_loop.bpm);
+                self.sound_form.smart_loop_beats_per_bar = format_opt_f64(smart_loop.beats_per_bar);
+                self.sound_form.smart_loop_crossfade = format_opt_f64(smart_loop.crossfade);
+                self.sound_form.smart_loop_regions = smart_loop.regions;
+                self.sound_form.smart_loop_magnets = smart_loop.magnets;
+                self.clear_smart_loop_region_draft();
+                self.clear_smart_loop_magnet_draft();
+            } else {
+                self.clear_smart_loop_fields();
+            }
             self.sync_rtpc_draft_for_context(RtpcEditorContext::Sound, None);
         }
     }
@@ -4896,6 +6052,47 @@ impl DesktopController {
         }
     }
 
+    pub fn apply_sequencer_config(&mut self) {
+        let target = match sequencer_ppqn_from_index(self.sequencer_ppqn_index) {
+            Ok(v) => v,
+            Err(msg) => {
+                self.set_error_banner(msg);
+                return;
+            }
+        };
+        match target {
+            None => {
+                if self.snapshot.sequencer.is_none() {
+                    self.set_status_info("Sequencer PPQN is already unset (default 960).");
+                    return;
+                }
+                match self.core.clear_sequencer_config() {
+                    Ok(()) => {
+                        self.finish_mutation("Cleared sequencer PPQN (using Console default 960).");
+                    }
+                    Err(err) => self.handle_operation_error(err),
+                }
+            }
+            Some(ppqn) => {
+                if self.snapshot.sequencer.map(|s| s.ppqn) == Some(ppqn) {
+                    self.set_status_info(format!("Sequencer PPQN is already {}.", ppqn.as_u16()));
+                    return;
+                }
+                match self.core.set_sequencer_config(SequencerConfig::new(ppqn)) {
+                    Ok(()) => {
+                        self.finish_mutation(format!("Set sequencer PPQN to {}.", ppqn.as_u16()));
+                    }
+                    Err(err) => self.handle_operation_error(err),
+                }
+            }
+        }
+    }
+
+    pub fn clear_sequencer_config(&mut self) {
+        self.sequencer_ppqn_index = SEQUENCER_PPQN_UNSET_INDEX;
+        self.apply_sequencer_config();
+    }
+
     pub fn export_output_folder_initial_dir(&self) -> Option<std::path::PathBuf> {
         dialogs::resolve_folder_initial_dir(&self.export_output_dir_input, self.project_dir())
     }
@@ -5655,7 +6852,29 @@ impl DesktopController {
                         self.explorer_filter.clear();
                     }
                     self.select_sound(entity_id);
-                    if let Some(target) = parse_rtpc_target_from_field_path(field_path) {
+                    if let Some(region_id) =
+                        parse_smart_loop_region_from_field_path(field_path, entity_id)
+                        && self.load_smart_loop_region_draft(&region_id)
+                    {
+                        self.set_status_info(format!(
+                            "Jumped to SmartLoop '{entity_id}' region '{region_id}' ({}).",
+                            diag.code
+                        ));
+                    } else if let Some(magnet_idx) =
+                        parse_smart_loop_magnet_index_from_field_path(field_path, entity_id)
+                        && self.load_smart_loop_magnet_draft(magnet_idx)
+                    {
+                        self.set_status_info(format!(
+                            "Jumped to SmartLoop '{entity_id}' magnet #{} ({}).",
+                            magnet_idx + 1,
+                            diag.code
+                        ));
+                    } else if field_path.contains(".scatterer.sync.") {
+                        self.set_status_info(format!(
+                            "Jumped to Scatterer '{entity_id}' musical sync ({}).",
+                            diag.code
+                        ));
+                    } else if let Some(target) = parse_rtpc_target_from_field_path(field_path) {
                         self.select_rtpc_target(RtpcEditorContext::Sound, target);
                         self.set_status_info(format!(
                             "Jumped to sound '{entity_id}' rtpc.{} ({}).",
@@ -5858,7 +7077,12 @@ impl DesktopController {
             }
             _ => {
                 self.active_tab = TAB_EXPORT;
-                if field_path.is_empty() {
+                if field_path.starts_with("sequencer") {
+                    self.set_status_info(format!(
+                        "Jumped to Project & Export sequencer settings ({field_path}) ({}).",
+                        diag.code
+                    ));
+                } else if field_path.is_empty() {
                     self.set_status_info(format!(
                         "Switched to Export tab for diagnostic '{}'.",
                         diag.code
@@ -5902,6 +7126,7 @@ impl DesktopController {
         self.ram_quota_mb_input = format_opt_f64(s.ram_quota_mb);
         self.global_voice_limit_input = format_opt_display(s.global_voice_limit);
         self.seed_input = format_opt_display(s.seed);
+        self.sequencer_ppqn_index = index_from_sequencer_config(self.snapshot.sequencer);
 
         if let Some(first_bus) = self.snapshot.buses.first().map(|b| b.id.clone()) {
             self.select_bus(&first_bus);
@@ -5986,10 +7211,12 @@ impl DesktopController {
         self.ram_quota_mb_input = format_opt_f64(s.ram_quota_mb);
         self.global_voice_limit_input = format_opt_display(s.global_voice_limit);
         self.seed_input = format_opt_display(s.seed);
+        self.sequencer_ppqn_index = index_from_sequencer_config(self.snapshot.sequencer);
 
         let prev_bus_rtpc_target = rtpc_target_from_index(self.bus_rtpc_draft.target_index);
         let prev_snap_rtpc_target = rtpc_target_from_index(self.snapshot_rtpc_draft.target_index);
         let prev_sound_rtpc_target = rtpc_target_from_index(self.sound_rtpc_draft.target_index);
+        let prev_sl_region = self.sound_form.smart_loop_selected_region_id.clone();
 
         let prev_bus_id = self.bus_form.id.trim().to_string();
         if !prev_bus_id.is_empty() && self.snapshot.buses.iter().any(|b| b.id == prev_bus_id) {
@@ -6003,6 +7230,9 @@ impl DesktopController {
         let prev_sound_id = self.sound_form.id.trim().to_string();
         if !prev_sound_id.is_empty() && self.snapshot.sounds.iter().any(|s| s.id == prev_sound_id) {
             self.select_sound(&prev_sound_id);
+            if let Some(reg_id) = prev_sl_region {
+                let _ = self.load_smart_loop_region_draft(&reg_id);
+            }
         } else if let Some(first_sound) = self.snapshot.sounds.first().map(|s| s.id.clone()) {
             self.select_sound(&first_sound);
         } else {
@@ -6107,6 +7337,7 @@ impl DesktopController {
     fn clear_rename_inputs(&mut self) {
         self.bus_rename_input.clear();
         self.sound_rename_input.clear();
+        self.sound_form.smart_loop_region_rename_input.clear();
         self.bank_rename_input.clear();
         self.snapshot_rename_input.clear();
         self.event_rename_input.clear();
@@ -6182,6 +7413,18 @@ impl DesktopController {
         ids
     }
 
+    pub fn available_smart_loop_sound_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .snapshot
+            .sounds
+            .iter()
+            .filter(|s| s.kind == SoundKind::SmartLoop)
+            .map(|s| s.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
     pub fn available_bank_ids(&self) -> Vec<String> {
         let mut ids: Vec<String> = self.snapshot.banks.iter().map(|b| b.id.clone()).collect();
         ids.sort();
@@ -6250,6 +7493,21 @@ impl DesktopController {
     }
 
     fn follow_rename_history(&mut self, label: &str, is_undo: bool) {
+        if let Some((sound_id, old_region_id, new_region_id)) =
+            parse_smart_loop_region_rename_history_label(label)
+        {
+            let (from, to) = if is_undo {
+                (new_region_id, old_region_id)
+            } else {
+                (old_region_id, new_region_id)
+            };
+            if self.sound_form.id.trim() == sound_id
+                && self.sound_form.smart_loop_selected_region_id.as_deref() == Some(from)
+            {
+                self.sound_form.smart_loop_selected_region_id = Some(to.to_string());
+            }
+            return;
+        }
         let Some((kind, old_id, new_id)) = parse_rename_history_label(label) else {
             return;
         };
@@ -6276,6 +7534,9 @@ impl DesktopController {
             "sound" => {
                 if self.sound_form.id.trim() == from {
                     self.sound_form.id = to.to_string();
+                }
+                if self.sound_form.scatterer_sync_reference_track_id.trim() == from {
+                    self.sound_form.scatterer_sync_reference_track_id = to.to_string();
                 }
             }
             "bank" => {
@@ -6308,6 +7569,9 @@ impl DesktopController {
                 }
                 if self.sound_form.switch_group.trim() == from {
                     self.sound_form.switch_group = to.to_string();
+                }
+                if self.sound_form.smart_loop_magnet_cond_param_draft.trim() == from {
+                    self.sound_form.smart_loop_magnet_cond_param_draft = to.to_string();
                 }
                 if self.event_form.rtpc_param.trim() == from {
                     self.event_form.rtpc_param = to.to_string();
@@ -6625,8 +7889,18 @@ impl DesktopController {
                 self.select_rtpc_param(&outcome.new_id);
                 if let Some(sid) = prev_sound_id {
                     self.select_sound(&sid);
-                } else if self.sound_form.switch_group.trim() == old_id {
-                    self.sound_form.switch_group = outcome.new_id.clone();
+                } else {
+                    if self.sound_form.switch_group.trim() == old_id {
+                        self.sound_form.switch_group = outcome.new_id.clone();
+                    }
+                    if self.sound_form.smart_loop_magnet_cond_param_draft.trim() == old_id {
+                        self.sound_form.smart_loop_magnet_cond_param_draft = outcome.new_id.clone();
+                    }
+                    for magnet in &mut self.sound_form.smart_loop_magnets {
+                        if magnet.condition.param.trim() == old_id {
+                            magnet.condition.param = outcome.new_id.clone();
+                        }
+                    }
                 }
 
                 if self.selected_existing_event_id().is_some() {
@@ -6783,6 +8057,76 @@ impl DesktopController {
         let sound_ids = self.available_sound_ids();
         self.sound_form.scatterer_source_id_draft =
             decode_reference_picker_selection(selection, &sound_ids);
+    }
+
+    pub fn scatterer_sync_reference_track_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_smart_loop_sound_ids(),
+            &self.sound_form.scatterer_sync_reference_track_id,
+            false,
+        )
+    }
+
+    pub fn pick_scatterer_sync_reference_track(&mut self, selection: &str) {
+        let loop_ids = self.available_smart_loop_sound_ids();
+        self.sound_form.scatterer_sync_reference_track_id =
+            decode_reference_picker_selection(selection, &loop_ids);
+    }
+
+    pub fn smart_loop_magnet_region_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.smart_loop_region_ids(),
+            &self.sound_form.smart_loop_magnet_region_draft,
+            false,
+        )
+    }
+
+    pub fn pick_smart_loop_magnet_region(&mut self, selection: &str) {
+        let region_ids = self.smart_loop_region_ids();
+        self.sound_form.smart_loop_magnet_region_draft =
+            decode_reference_picker_selection(selection, &region_ids);
+    }
+
+    pub fn smart_loop_magnet_target_region_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.smart_loop_region_ids(),
+            &self.sound_form.smart_loop_magnet_target_region_draft,
+            false,
+        )
+    }
+
+    pub fn pick_smart_loop_magnet_target_region(&mut self, selection: &str) {
+        let region_ids = self.smart_loop_region_ids();
+        self.sound_form.smart_loop_magnet_target_region_draft =
+            decode_reference_picker_selection(selection, &region_ids);
+    }
+
+    pub fn smart_loop_magnet_transition_region_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.smart_loop_region_ids(),
+            &self.sound_form.smart_loop_magnet_transition_region_draft,
+            true,
+        )
+    }
+
+    pub fn pick_smart_loop_magnet_transition_region(&mut self, selection: &str) {
+        let region_ids = self.smart_loop_region_ids();
+        self.sound_form.smart_loop_magnet_transition_region_draft =
+            decode_reference_picker_selection(selection, &region_ids);
+    }
+
+    pub fn smart_loop_magnet_cond_param_picker(&self) -> ReferencePickerOptions {
+        build_reference_picker_options(
+            &self.available_rtpc_param_ids(),
+            &self.sound_form.smart_loop_magnet_cond_param_draft,
+            false,
+        )
+    }
+
+    pub fn pick_smart_loop_magnet_cond_param(&mut self, selection: &str) {
+        let rtpc_ids = self.available_rtpc_param_ids();
+        self.sound_form.smart_loop_magnet_cond_param_draft =
+            decode_reference_picker_selection(selection, &rtpc_ids);
     }
 
     pub fn snapshot_bus_id_picker(&self) -> ReferencePickerOptions {
@@ -7032,10 +8376,15 @@ impl DesktopController {
                         curve_mode_index,
                     };
                 }
-                if active_kind == Some(SoundKind::SmartLoop) {
+                if active_kind == Some(SoundKind::SmartLoop)
+                    || (self.active_sound_id().is_none()
+                        && self.sound_form.kind_index == SOUND_KIND_SMART_LOOP_INDEX)
+                {
                     return RtpcSectionMetaView {
                         enabled: false,
-                        guard_message: self.selected_deferred_sound_notice(),
+                        guard_message:
+                            "SmartLoop sounds do not support inline RTPC bindings — use SmartLoop Magnets instead."
+                                .to_string(),
                         context_note: String::new(),
                         context_note_is_warning: false,
                         binding_count: 0,
@@ -8103,6 +9452,14 @@ fn parse_rename_history_label(label: &str) -> Option<(&str, &str, &str)> {
     Some((kind, old_id, new_id))
 }
 
+fn parse_smart_loop_region_rename_history_label(label: &str) -> Option<(&str, &str, &str)> {
+    let rest = label.strip_prefix("Rename smart_loop '")?;
+    let (sound_id, after_sound) = rest.split_once("' region '")?;
+    let ids_inner = after_sound.strip_suffix('\'')?;
+    let (old_id, new_id) = ids_inner.split_once("' -> '")?;
+    Some((sound_id, old_id, new_id))
+}
+
 pub fn build_reference_picker_options(
     available_ids: &[String],
     current_value: &str,
@@ -8241,6 +9598,22 @@ fn matches_sound_filter(sound: &SoundView, needle_lower: &str) -> bool {
         cfg.sources
             .iter()
             .any(|item| contains_case_insensitive(item.sound_id(), needle_lower))
+            || cfg.sync.as_ref().is_some_and(|sync| {
+                contains_case_insensitive(&sync.reference_track_id, needle_lower)
+            })
+    });
+    let matches_smart_loop = sound.smart_loop.as_ref().is_some_and(|cfg| {
+        cfg.regions
+            .keys()
+            .any(|region_id| contains_case_insensitive(region_id, needle_lower))
+            || cfg.magnets.iter().any(|m| {
+                contains_case_insensitive(&m.region, needle_lower)
+                    || contains_case_insensitive(&m.target_region, needle_lower)
+                    || m.transition_region_name
+                        .as_deref()
+                        .is_some_and(|t| contains_case_insensitive(t, needle_lower))
+                    || contains_case_insensitive(&m.condition.param, needle_lower)
+            })
     });
     contains_case_insensitive(&sound.id, needle_lower)
         || contains_case_insensitive(kind_token, needle_lower)
@@ -8259,6 +9632,7 @@ fn matches_sound_filter(sound: &SoundView, needle_lower: &str) -> bool {
         || matches_layered
         || matches_switch
         || matches_scatterer
+        || matches_smart_loop
         || (!m3_summary.is_empty() && contains_case_insensitive(&m3_summary, needle_lower))
         || matches_rtpc_bindings_filter(&sound.rtpc, needle_lower)
 }
@@ -8405,6 +9779,37 @@ fn parse_rtpc_target_from_field_path(field_path: &str) -> Option<RtpcTargetPrope
     let (_, tail) = field_path.rsplit_once(".rtpc.")?;
     let segment = tail.split('.').next()?;
     RtpcTargetProperty::parse(segment)
+}
+
+fn parse_smart_loop_region_from_field_path(field_path: &str, sound_id: &str) -> Option<String> {
+    let expected_prefix = format!("sounds.{sound_id}.smart_loop.regions.");
+    let rest = if let Some(stripped) = field_path.strip_prefix(&expected_prefix) {
+        stripped
+    } else {
+        let (_, tail) = field_path.split_once(".smart_loop.regions.")?;
+        tail
+    };
+    let region_id = match rest.split_once('[') {
+        Some((name, _)) => name,
+        None => rest,
+    };
+    let trimmed = region_id.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn parse_smart_loop_magnet_index_from_field_path(
+    field_path: &str,
+    sound_id: &str,
+) -> Option<usize> {
+    let expected_prefix = format!("sounds.{sound_id}.smart_loop.magnets[");
+    let after_bracket = if let Some(stripped) = field_path.strip_prefix(&expected_prefix) {
+        stripped
+    } else {
+        let (_, tail) = field_path.split_once(".smart_loop.magnets[")?;
+        tail
+    };
+    let (idx_str, _) = after_bracket.split_once(']')?;
+    idx_str.parse::<usize>().ok()
 }
 
 pub fn format_rtpc_number(value: f64) -> String {
@@ -18225,7 +19630,7 @@ mod tests {
 
         assert_eq!(format_sound_kind_badge(SoundKind::Switch), "SW");
         assert_eq!(format_sound_kind_badge(SoundKind::Scatterer), "SCT");
-        assert_eq!(format_sound_kind_badge(SoundKind::SmartLoop), "SL");
+        assert_eq!(format_sound_kind_badge(SoundKind::SmartLoop), "LOOP");
 
         ctrl.select_sound("surface_sw");
         assert!(ctrl.selected_deferred_sound_notice().is_empty());
@@ -18241,23 +19646,13 @@ mod tests {
         );
 
         ctrl.select_sound("music_loop");
-        let notice = ctrl.selected_deferred_sound_notice();
-        assert!(
-            notice.contains("M8"),
-            "expected 'M8' notice for music_loop, got '{notice}'"
-        );
+        assert!(ctrl.selected_deferred_sound_notice().is_empty());
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_SMART_LOOP_INDEX);
         assert_eq!(
             format_sound_locked_kind_label(SoundKind::SmartLoop),
-            "SmartLoop (read-only)"
+            "SmartLoop"
         );
-        let before = ctrl.core.project().unwrap().sounds["music_loop"].clone();
-        ctrl.sound_form.bus_id = "master".to_string();
-        ctrl.sound_form.stem = "corrupt".to_string();
-        ctrl.save_sound();
-        assert!(ctrl.status_is_error);
-        assert!(ctrl.status_banner.contains("read-only deferred"));
-        let after = ctrl.core.project().unwrap().sounds["music_loop"].clone();
-        assert_eq!(before, after);
+        assert_eq!(format_sound_locked_kind_badge(SoundKind::SmartLoop), "LOOP");
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -21016,7 +22411,16 @@ mod tests {
             "Layered sounds do not support inline RTPC bindings."
         );
 
-        // SmartLoop stays read-only guarded.
+        // SmartLoop inline RTPC guard active both for unsaved new draft and saved SmartLoop.
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_SMART_LOOP_INDEX);
+        let new_sl_meta = ctrl.rtpc_section_meta(RtpcEditorContext::Sound);
+        assert!(!new_sl_meta.enabled);
+        assert_eq!(
+            new_sl_meta.guard_message,
+            "SmartLoop sounds do not support inline RTPC bindings — use SmartLoop Magnets instead."
+        );
+
         let mut smart_loop = studio_core::scenegrid::model::SoundConfig::leaf("master", "loop_sl");
         smart_loop.kind = SoundKind::SmartLoop;
         ctrl.core.add_sound("loop_sl", smart_loop).unwrap();
@@ -21024,7 +22428,10 @@ mod tests {
         ctrl.select_sound("loop_sl");
         let sl_meta = ctrl.rtpc_section_meta(RtpcEditorContext::Sound);
         assert!(!sl_meta.enabled);
-        assert!(sl_meta.guard_message.contains("SmartLoop"));
+        assert_eq!(
+            sl_meta.guard_message,
+            "SmartLoop sounds do not support inline RTPC bindings — use SmartLoop Magnets instead."
+        );
     }
 
     #[test]
@@ -21762,11 +23169,12 @@ mod tests {
             .clone();
         let initial_seq = ctrl.core.project().unwrap().sequencer;
 
-        // 1. Attempt to edit SmartLoop -> blocked cleanly, state preserved.
+        // 1. Selecting & re-saving SmartLoop via DesktopController preserves all fields losslessly.
         ctrl.select_sound("loop_bed");
-        ctrl.sound_form.stem = "corrupted".to_string();
+        assert!(ctrl.selected_deferred_sound_notice().is_empty());
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_SMART_LOOP_INDEX);
         ctrl.save_sound();
-        assert!(ctrl.status_is_error);
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
         assert_eq!(
             ctrl.core.project().unwrap().sounds["loop_bed"],
             initial_smart_loop
@@ -21840,6 +23248,671 @@ mod tests {
             initial_sync
         );
         assert_eq!(reopened.core.project().unwrap().sequencer, initial_seq);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn m8_1b_smart_loop_authoring_timeline_rename_region_rtpc_guard_and_undo_redo() {
+        let root = temp_dir("m8-1b-smart-loop");
+        let wav_dir = root.join("wav");
+        fs::create_dir_all(&wav_dir).unwrap();
+        // 48 kHz WAV with 96,000 frames (2 seconds) to verify both timeline scaling and rate note.
+        fs::write(
+            wav_dir.join("music_bed.wav"),
+            make_test_wav(2, 48_000, 16, 96_000),
+        )
+        .unwrap();
+        let proj_path = root.join("m8_1b_sl.studio.json");
+
+        let mut ctrl = DesktopController::new();
+        ctrl.project_name_input = "M8.1b SmartLoop".to_string();
+        ctrl.apply_metadata();
+        assert!(ctrl.save_project_as_to_path(&proj_path.to_string_lossy()));
+
+        ctrl.bus_form = BusFormState {
+            id: "music".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.bank_form.id = "music_bank".to_string();
+        ctrl.save_bank();
+        ctrl.rtpc_form = RtpcParamFormState {
+            id: "combat".to_string(),
+            default_value: "0".to_string(),
+            attack: String::new(),
+            release: String::new(),
+        };
+        ctrl.save_rtpc_param();
+
+        // Start a new SmartLoop sound.
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_SMART_LOOP_INDEX);
+        assert_eq!(ctrl.sound_form.kind_index, SOUND_KIND_SMART_LOOP_INDEX);
+        assert_eq!(format_sound_kind_badge(SoundKind::SmartLoop), "LOOP");
+        assert!(!ctrl.rtpc_section_meta(RtpcEditorContext::Sound).enabled);
+        assert_eq!(
+            ctrl.rtpc_section_meta(RtpcEditorContext::Sound)
+                .guard_message,
+            "SmartLoop sounds do not support inline RTPC bindings — use SmartLoop Magnets instead."
+        );
+
+        ctrl.sound_form.id = "music_bed".to_string();
+        ctrl.pick_sound_bus_id("music");
+        ctrl.pick_sound_bank_id("music_bank");
+        ctrl.sound_form.source_path = "wav/music_bed.wav".to_string();
+        ctrl.sound_form.priority_index = 1;
+        ctrl.sound_form.chunk_loop = true;
+        ctrl.sound_form.smart_loop_bpm = "128".to_string();
+        ctrl.sound_form.smart_loop_beats_per_bar = "4".to_string();
+        ctrl.sound_form.smart_loop_crossfade = "50".to_string();
+
+        // Add two regions (second with preEntry=100ms & tail=250ms).
+        ctrl.sound_form.smart_loop_region_id_draft = "intro".to_string();
+        ctrl.sound_form.smart_loop_region_start_draft = "0".to_string();
+        ctrl.sound_form.smart_loop_region_end_draft = "48000".to_string();
+        ctrl.sound_form.smart_loop_region_pre_entry_draft = "0".to_string();
+        ctrl.sound_form.smart_loop_region_tail_draft = "0".to_string();
+        ctrl.commit_smart_loop_region();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        ctrl.sound_form.smart_loop_region_id_draft = "chorus".to_string();
+        ctrl.sound_form.smart_loop_region_start_draft = "48000".to_string();
+        ctrl.sound_form.smart_loop_region_end_draft = "84000".to_string();
+        ctrl.sound_form.smart_loop_region_pre_entry_draft = "100".to_string();
+        ctrl.sound_form.smart_loop_region_tail_draft = "250".to_string();
+        ctrl.commit_smart_loop_region();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        // Unsaved regions cannot be renamed via rename_smart_loop_region yet.
+        ctrl.select_smart_loop_region("chorus");
+        assert!(!ctrl.smart_loop_can_rename_selected_region());
+
+        // Add a magnet with NextGridDivision::Eighth, RTPC condition, and Relative offset mode.
+        ctrl.pick_smart_loop_magnet_region("intro");
+        ctrl.pick_smart_loop_magnet_target_region("chorus");
+        ctrl.sound_form.smart_loop_magnet_quantize_index = QUANTIZE_NEXT_GRID_INDEX;
+        ctrl.sound_form.smart_loop_magnet_grid_division_index = GRID_DIVISION_EIGHTH_INDEX;
+        ctrl.pick_smart_loop_magnet_cond_param("combat");
+        ctrl.sound_form.smart_loop_magnet_cond_operator_index = CONDITION_OP_GTE_INDEX;
+        ctrl.sound_form.smart_loop_magnet_cond_value_draft = "0.75".to_string();
+        ctrl.sound_form.smart_loop_magnet_cond_hysteresis_draft = "0.05".to_string();
+        ctrl.sound_form.smart_loop_magnet_crossfade_draft = "120".to_string();
+        ctrl.sound_form.smart_loop_magnet_tail_draft = "80".to_string();
+        ctrl.sound_form.smart_loop_magnet_offset_mode_index = SMART_LOOP_OFFSET_RELATIVE_INDEX;
+        ctrl.commit_smart_loop_magnet();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        let depth_before_save = ctrl.history_state().undo_depth;
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.history_state().undo_depth, depth_before_save + 1);
+        assert!(ctrl.selected_deferred_sound_notice().is_empty());
+
+        // Verify saved sound data and inline RTPC guard.
+        let saved_sl = ctrl.core.project().unwrap().sounds["music_bed"]
+            .smart_loop
+            .as_ref()
+            .expect("smart_loop config");
+        assert_eq!(saved_sl.bpm, Some(128.0));
+        assert_eq!(saved_sl.beats_per_bar, Some(4.0));
+        assert_eq!(saved_sl.crossfade, Some(50.0));
+        assert_eq!(saved_sl.regions.len(), 2);
+        assert_eq!(saved_sl.magnets.len(), 1);
+        assert_eq!(
+            saved_sl.magnets[0].quantize,
+            QuantizeType::NextGridDivision {
+                division: GridDivision::Eighth
+            }
+        );
+        assert_eq!(
+            saved_sl.magnets[0].offset_mode,
+            Some(SmartLoopOffsetMode::Relative)
+        );
+        assert!(!ctrl.rtpc_section_meta(RtpcEditorContext::Sound).enabled);
+
+        // Verify timeline projection (96,000 frames @ 48,000 Hz + non-44.1kHz sample rate note).
+        let timeline = ctrl.smart_loop_timeline_view();
+        assert_eq!(timeline.wav_frames, Some(96_000));
+        assert_eq!(timeline.wav_sample_rate, Some(48_000));
+        assert!(timeline.sample_rate_note.contains("48000 Hz"));
+        assert_eq!(timeline.lane_count, 1);
+        assert_eq!(timeline.segments.len(), 2);
+        assert!((timeline.segments[0].start_pct - 0.0).abs() < 1e-5);
+        assert!((timeline.segments[0].width_pct - 0.5).abs() < 1e-5);
+        assert!((timeline.segments[1].start_pct - 0.5).abs() < 1e-5);
+        assert!((timeline.segments[1].width_pct - 0.375).abs() < 1e-5);
+        assert!(timeline.segments[1].has_pre_entry);
+        assert!(timeline.segments[1].has_tail);
+        assert!((timeline.segments[1].pre_width_pct - 0.05).abs() < 1e-4);
+        assert!((timeline.segments[1].tail_width_pct - 0.125).abs() < 1e-4);
+
+        // Clicking a timeline region selects it and enables safe Rename Region.
+        ctrl.select_smart_loop_region("chorus");
+        assert!(ctrl.smart_loop_can_rename_selected_region());
+        let timeline_sel = ctrl.smart_loop_timeline_view();
+        assert!(timeline_sel.segments[1].selected);
+        assert!(!timeline_sel.segments[0].selected);
+
+        // Safe rename region atomically updates magnet references and timeline in 1 Undo step.
+        let depth_before_rename = ctrl.history_state().undo_depth;
+        ctrl.rename_selected_smart_loop_region("chorus_renamed");
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.history_state().undo_depth, depth_before_rename + 1);
+        assert_eq!(
+            ctrl.sound_form.smart_loop_selected_region_id.as_deref(),
+            Some("chorus_renamed")
+        );
+        assert_eq!(
+            ctrl.smart_loop_region_ids(),
+            vec!["chorus_renamed".to_string(), "intro".to_string()]
+        );
+        let renamed_mag = &ctrl.core.project().unwrap().sounds["music_bed"]
+            .smart_loop
+            .as_ref()
+            .unwrap()
+            .magnets[0];
+        assert_eq!(renamed_mag.target_region, "chorus_renamed");
+        let after_rename_tl = ctrl.smart_loop_timeline_view();
+        assert_eq!(after_rename_tl.segments[1].region_id, "chorus_renamed");
+        assert!(after_rename_tl.segments[1].selected);
+
+        // Undo/Redo restores region ID, selection, and magnet reference atomically.
+        ctrl.undo();
+        assert_eq!(
+            ctrl.sound_form.smart_loop_selected_region_id.as_deref(),
+            Some("chorus")
+        );
+        assert_eq!(
+            ctrl.core.project().unwrap().sounds["music_bed"]
+                .smart_loop
+                .as_ref()
+                .unwrap()
+                .magnets[0]
+                .target_region,
+            "chorus"
+        );
+        ctrl.redo();
+        assert_eq!(
+            ctrl.sound_form.smart_loop_selected_region_id.as_deref(),
+            Some("chorus_renamed")
+        );
+        assert_eq!(
+            ctrl.core.project().unwrap().sounds["music_bed"]
+                .smart_loop
+                .as_ref()
+                .unwrap()
+                .magnets[0]
+                .target_region,
+            "chorus_renamed"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn m8_1b_scatterer_sync_editing_missing_picker_and_undo_redo() {
+        let root = temp_dir("m8-1b-scatterer-sync");
+        let wav_dir = root.join("wav");
+        fs::create_dir_all(&wav_dir).unwrap();
+        fs::write(
+            wav_dir.join("bed.wav"),
+            make_test_wav(2, 44_100, 16, 44_100),
+        )
+        .unwrap();
+        fs::write(wav_dir.join("hit.wav"), make_test_wav(1, 44_100, 16, 4_410)).unwrap();
+        let proj_path = root.join("scatterer_sync.studio.json");
+
+        let mut ctrl = DesktopController::new();
+        assert!(ctrl.save_project_as_to_path(&proj_path.to_string_lossy()));
+
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.bank_form.id = "core".to_string();
+        ctrl.save_bank();
+
+        // Add a Leaf sound and a SmartLoop track.
+        ctrl.core
+            .upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+                id: "hit".to_string(),
+                bus_id: "master".to_string(),
+                asset_stem: None,
+                source_path: Some("wav/hit.wav".to_string()),
+                bank_id: Some("core".to_string()),
+                manifest_priority_high: false,
+                is_loop: false,
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                voice_priority: None,
+                voice_virtualization: None,
+                chunk_is_looping: false,
+                ducking: None,
+                tail: None,
+                spatial: None,
+                has_panner: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_smart_loop_sound_from_input(SmartLoopSoundInput {
+                id: "bed".to_string(),
+                bus_id: "master".to_string(),
+                asset_stem: None,
+                source_path: Some("wav/bed.wav".to_string()),
+                bank_id: Some("core".to_string()),
+                manifest_priority_high: true,
+                chunk_is_looping: true,
+                regions: BTreeMap::from([(
+                    "main".to_string(),
+                    SmartLoopRegionInput::new(0.0, 44_100.0, 0.0, 0.0),
+                )]),
+                bpm: Some(120.0),
+                beats_per_bar: Some(4.0),
+                crossfade: None,
+                magnets: Vec::new(),
+            })
+            .unwrap();
+        ctrl.refresh_snapshot("Seeded.", false);
+
+        // Reference track picker includes ONLY SmartLoop sounds (not Leaf "hit").
+        assert_eq!(ctrl.available_smart_loop_sound_ids(), vec!["bed"]);
+
+        // Create Scatterer with sync enabled referencing "bed" at NextGridDivision::Sixteenth.
+        ctrl.start_new_sound();
+        ctrl.set_sound_kind_index(SOUND_KIND_SCATTERER_INDEX);
+        ctrl.sound_form.id = "rain_sct".to_string();
+        ctrl.sound_form.scatterer_sources = vec![ContainerSourceItem::SoundId("hit".to_string())];
+        ctrl.sound_form.scatterer_sync_enabled = true;
+        ctrl.pick_scatterer_sync_reference_track("bed");
+        ctrl.sound_form.scatterer_sync_quantize_index = QUANTIZE_NEXT_GRID_INDEX;
+        ctrl.sound_form.scatterer_sync_grid_division_index = GRID_DIVISION_SIXTEENTH_INDEX;
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        let sync_1 = ctrl.core.project().unwrap().sounds["rain_sct"]
+            .scatterer
+            .as_ref()
+            .unwrap()
+            .sync
+            .clone();
+        assert_eq!(
+            sync_1,
+            Some(ScattererSyncConfig {
+                quantize: QuantizeType::NextGridDivision {
+                    division: GridDivision::Sixteenth
+                },
+                reference_track_id: "bed".to_string(),
+            })
+        );
+
+        // Switch to ExactPulse { 240 }.
+        ctrl.sound_form.scatterer_sync_quantize_index = QUANTIZE_EXACT_PULSE_INDEX;
+        ctrl.sound_form.scatterer_sync_pulse_offset = "240".to_string();
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(
+            ctrl.core.project().unwrap().sounds["rain_sct"]
+                .scatterer
+                .as_ref()
+                .unwrap()
+                .sync,
+            Some(ScattererSyncConfig {
+                quantize: QuantizeType::ExactPulse {
+                    pulse_offset: 240.0
+                },
+                reference_track_id: "bed".to_string(),
+            })
+        );
+
+        // Verify "(missing)" preservation for a deleted or non-SmartLoop reference.
+        ctrl.sound_form.scatterer_sync_reference_track_id = "hit".to_string();
+        let picker = ctrl.scatterer_sync_reference_track_picker();
+        assert!(picker.is_missing);
+        assert_eq!(picker.options[0], "(missing) hit");
+
+        // Disable sync -> saves as None; Undo/Redo toggles cleanly.
+        ctrl.sound_form.scatterer_sync_enabled = false;
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert!(
+            ctrl.core.project().unwrap().sounds["rain_sct"]
+                .scatterer
+                .as_ref()
+                .unwrap()
+                .sync
+                .is_none()
+        );
+
+        ctrl.undo();
+        assert!(ctrl.sound_form.scatterer_sync_enabled);
+        assert_eq!(
+            ctrl.sound_form.scatterer_sync_reference_track_id,
+            "bed".to_string()
+        );
+        assert_eq!(
+            ctrl.sound_form.scatterer_sync_quantize_index,
+            QUANTIZE_EXACT_PULSE_INDEX
+        );
+        assert_eq!(ctrl.sound_form.scatterer_sync_pulse_offset, "240");
+
+        ctrl.redo();
+        assert!(!ctrl.sound_form.scatterer_sync_enabled);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn m8_1b_sequencer_ppqn_authoring_clear_and_undo_redo() {
+        let mut ctrl = DesktopController::new();
+        assert_eq!(ctrl.sequencer_ppqn_index, SEQUENCER_PPQN_UNSET_INDEX);
+        assert!(ctrl.core.project().unwrap().sequencer.is_none());
+
+        // No-op apply when already unset does not add history.
+        let initial_depth = ctrl.history_state().undo_depth;
+        ctrl.apply_sequencer_config();
+        assert_eq!(ctrl.history_state().undo_depth, initial_depth);
+
+        for (idx, expected) in [
+            (SEQUENCER_PPQN_96_INDEX, SequencerPpqn::Ppqn96),
+            (SEQUENCER_PPQN_192_INDEX, SequencerPpqn::Ppqn192),
+            (SEQUENCER_PPQN_480_INDEX, SequencerPpqn::Ppqn480),
+            (SEQUENCER_PPQN_960_INDEX, SequencerPpqn::Ppqn960),
+        ] {
+            let depth_before = ctrl.history_state().undo_depth;
+            ctrl.sequencer_ppqn_index = idx;
+            ctrl.apply_sequencer_config();
+            assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+            assert_eq!(ctrl.history_state().undo_depth, depth_before + 1);
+            assert_eq!(
+                ctrl.core.project().unwrap().sequencer,
+                Some(SequencerConfig::new(expected))
+            );
+            assert_eq!(ctrl.snapshot.sequencer.map(|s| s.ppqn), Some(expected));
+        }
+
+        // No-op apply at 960 does not push history.
+        let depth_at_960 = ctrl.history_state().undo_depth;
+        ctrl.apply_sequencer_config();
+        assert_eq!(ctrl.history_state().undo_depth, depth_at_960);
+
+        // Clear back to None in 1 atomic Undo step.
+        ctrl.clear_sequencer_config();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(ctrl.history_state().undo_depth, depth_at_960 + 1);
+        assert_eq!(ctrl.sequencer_ppqn_index, SEQUENCER_PPQN_UNSET_INDEX);
+        assert!(ctrl.core.project().unwrap().sequencer.is_none());
+
+        // Undo/Redo restores Some(960) and None.
+        ctrl.undo();
+        assert_eq!(ctrl.sequencer_ppqn_index, SEQUENCER_PPQN_960_INDEX);
+        assert_eq!(
+            ctrl.core.project().unwrap().sequencer,
+            Some(SequencerConfig::new(SequencerPpqn::Ppqn960))
+        );
+        ctrl.redo();
+        assert_eq!(ctrl.sequencer_ppqn_index, SEQUENCER_PPQN_UNSET_INDEX);
+        assert!(ctrl.core.project().unwrap().sequencer.is_none());
+    }
+
+    #[test]
+    fn m8_1b_safe_rename_and_diagnostic_navigation_synchronization() {
+        let root = temp_dir("m8-1b-rename-nav");
+        let wav_dir = root.join("wav");
+        fs::create_dir_all(&wav_dir).unwrap();
+        // 48 kHz WAV with 22,050 frames so region endSample=44,100 triggers InvalidSmartLoopRegion
+        // and 48 kHz triggers SmartLoopSampleRateQuirk.
+        fs::write(
+            wav_dir.join("loop_a.wav"),
+            make_test_wav(2, 48_000, 16, 22_050),
+        )
+        .unwrap();
+        fs::write(
+            wav_dir.join("leaf_a.wav"),
+            make_test_wav(1, 44_100, 16, 4_410),
+        )
+        .unwrap();
+        let proj_path = root.join("rename_nav.studio.json");
+
+        let mut ctrl = DesktopController::new();
+        assert!(ctrl.save_project_as_to_path(&proj_path.to_string_lossy()));
+
+        ctrl.bus_form = BusFormState {
+            id: "master".to_string(),
+            gain: "1.0".to_string(),
+            ..BusFormState::default()
+        };
+        ctrl.save_bus();
+        ctrl.bank_form.id = "core".to_string();
+        ctrl.save_bank();
+        ctrl.rtpc_form = RtpcParamFormState {
+            id: "tension".to_string(),
+            default_value: "0".to_string(),
+            attack: String::new(),
+            release: String::new(),
+        };
+        ctrl.save_rtpc_param();
+
+        ctrl.core
+            .upsert_leaf_sound_from_input(LeafSoundUpsertInput {
+                id: "leaf_a".to_string(),
+                bus_id: "master".to_string(),
+                asset_stem: None,
+                source_path: Some("wav/leaf_a.wav".to_string()),
+                bank_id: Some("core".to_string()),
+                manifest_priority_high: false,
+                is_loop: false,
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                voice_priority: None,
+                voice_virtualization: None,
+                chunk_is_looping: false,
+                ducking: None,
+                tail: None,
+                spatial: None,
+                has_panner: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_smart_loop_sound_from_input(SmartLoopSoundInput {
+                id: "loop_a".to_string(),
+                bus_id: "master".to_string(),
+                asset_stem: None,
+                source_path: Some("wav/loop_a.wav".to_string()),
+                bank_id: Some("core".to_string()),
+                manifest_priority_high: true,
+                chunk_is_looping: false,
+                regions: BTreeMap::from([
+                    (
+                        "verse".to_string(),
+                        SmartLoopRegionInput::new(0.0, 44_100.0, 0.0, 0.0),
+                    ),
+                    (
+                        "drop".to_string(),
+                        SmartLoopRegionInput::new(10_000.0, 20_000.0, 0.0, 0.0),
+                    ),
+                ]),
+                bpm: None,
+                beats_per_bar: Some(4.0),
+                crossfade: None,
+                magnets: vec![SmartLoopMagnetInput {
+                    region: "verse".to_string(),
+                    target_region: "missing_reg".to_string(),
+                    condition: EventActionCondition::new(
+                        "tension",
+                        ConditionOperator::Gt,
+                        0.5,
+                        None,
+                    ),
+                    quantize: QuantizeType::NextBar,
+                    transition_region_name: None,
+                    crossfade_duration: None,
+                    tail_duration: None,
+                    offset_mode: None,
+                }],
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_scatterer_sound_from_input(ScattererSoundUpsertInput {
+                id: "sct_bad".to_string(),
+                sources: vec![ContainerSourceItem::SoundId("leaf_a".to_string())],
+                spawn_rate: [100.0, 200.0],
+                scatter_distance: None,
+                max_polyphony: None,
+                sync: Some(ScattererSyncConfig {
+                    quantize: QuantizeType::NextBeat,
+                    reference_track_id: "leaf_a".to_string(),
+                }),
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                ducking: None,
+                tail: None,
+            })
+            .unwrap();
+        ctrl.core
+            .upsert_scatterer_sound_from_input(ScattererSoundUpsertInput {
+                id: "sct_good".to_string(),
+                sources: vec![ContainerSourceItem::SoundId("leaf_a".to_string())],
+                spawn_rate: [100.0, 200.0],
+                scatter_distance: None,
+                max_polyphony: None,
+                sync: Some(ScattererSyncConfig {
+                    quantize: QuantizeType::NextBeat,
+                    reference_track_id: "loop_a".to_string(),
+                }),
+                pitch_var: None,
+                volume_var: None,
+                random_offset: None,
+                ducking: None,
+                tail: None,
+            })
+            .unwrap();
+        ctrl.refresh_snapshot("Seeded M8.1a diagnostics.", false);
+
+        // Diagnostic navigation: InvalidSmartLoopRegion -> selects loop_a & region 'verse'.
+        let reg_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| d.code == "invalid_smart_loop_region" && d.entity_id == "loop_a")
+            .expect("invalid_smart_loop_region diagnostic");
+        ctrl.active_tab = TAB_BUSES;
+        ctrl.navigate_to_diagnostic(reg_idx);
+        assert_eq!(ctrl.active_tab, TAB_SOUNDS);
+        assert_eq!(ctrl.sound_form.id, "loop_a");
+        assert_eq!(
+            ctrl.sound_form.smart_loop_selected_region_id.as_deref(),
+            Some("verse")
+        );
+
+        // Diagnostic navigation: UnknownSmartLoopRegion -> selects loop_a & magnet #0.
+        let mag_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| d.code == "unknown_smart_loop_region" && d.entity_id == "loop_a")
+            .expect("unknown_smart_loop_region diagnostic");
+        ctrl.navigate_to_diagnostic(mag_idx);
+        assert_eq!(ctrl.active_tab, TAB_SOUNDS);
+        assert_eq!(ctrl.sound_form.id, "loop_a");
+        assert_eq!(ctrl.sound_form.smart_loop_selected_magnet_index, Some(0));
+
+        // Diagnostic navigation: BPM & sample-rate quirks jump to loop_a.
+        let bpm_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| d.code == "smart_loop_missing_bpm_quirk")
+            .expect("bpm quirk");
+        ctrl.active_tab = TAB_BUSES;
+        ctrl.navigate_to_diagnostic(bpm_idx);
+        assert_eq!(ctrl.active_tab, TAB_SOUNDS);
+        assert_eq!(ctrl.sound_form.id, "loop_a");
+
+        let sr_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| d.code == "smart_loop_sample_rate_quirk")
+            .expect("sample rate quirk");
+        ctrl.active_tab = TAB_BUSES;
+        ctrl.navigate_to_diagnostic(sr_idx);
+        assert_eq!(ctrl.active_tab, TAB_SOUNDS);
+        assert_eq!(ctrl.sound_form.id, "loop_a");
+
+        // Diagnostic navigation: ScattererSyncNonSmartLoop -> jumps to sct_bad.
+        let sync_idx = ctrl
+            .diagnostics
+            .iter()
+            .position(|d| d.code == "scatterer_sync_non_smart_loop" && d.entity_id == "sct_bad")
+            .expect("scatterer_sync_non_smart_loop");
+        ctrl.navigate_to_diagnostic(sync_idx);
+        assert_eq!(ctrl.active_tab, TAB_SOUNDS);
+        assert_eq!(ctrl.sound_form.id, "sct_bad");
+        assert!(ctrl.status_banner.contains("musical sync"));
+
+        // Diagnostic navigation: sequencer.ppqn project diagnostic -> jumps to TAB_EXPORT.
+        ctrl.diagnostics.push(DiagnosticView {
+            severity: "error".to_string(),
+            code: "invalid_export_setting".to_string(),
+            entity_type: "project".to_string(),
+            entity_id: "project".to_string(),
+            field_path: "sequencer.ppqn".to_string(),
+            message: "Simulated sequencer.ppqn diagnostic".to_string(),
+        });
+        let seq_diag_idx = ctrl.diagnostics.len() - 1;
+        ctrl.active_tab = TAB_SOUNDS;
+        ctrl.navigate_to_diagnostic(seq_diag_idx);
+        assert_eq!(ctrl.active_tab, TAB_EXPORT);
+        assert!(ctrl.status_banner.contains("sequencer"));
+
+        // Safe rename: rename_selected_sound on SmartLoop updates Scatterer.sync reference.
+        ctrl.select_sound("loop_a");
+        ctrl.rename_selected_sound("loop_main");
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(
+            ctrl.core.project().unwrap().sounds["sct_good"]
+                .scatterer
+                .as_ref()
+                .unwrap()
+                .sync
+                .as_ref()
+                .unwrap()
+                .reference_track_id,
+            "loop_main"
+        );
+
+        // Safe rename: rename_selected_rtpc updates SmartLoop magnet condition.param.
+        ctrl.select_rtpc_param("tension");
+        ctrl.rename_selected_rtpc("heat");
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(
+            ctrl.core.project().unwrap().sounds["loop_main"]
+                .smart_loop
+                .as_ref()
+                .unwrap()
+                .magnets[0]
+                .condition
+                .param,
+            "heat"
+        );
+
+        // Safe rename: rename_selected_smart_loop_region updates SmartLoop magnet region ref.
+        ctrl.select_sound("loop_main");
+        ctrl.select_smart_loop_region("verse");
+        ctrl.rename_selected_smart_loop_region("intro_v2");
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        assert_eq!(
+            ctrl.core.project().unwrap().sounds["loop_main"]
+                .smart_loop
+                .as_ref()
+                .unwrap()
+                .magnets[0]
+                .region,
+            "intro_v2"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

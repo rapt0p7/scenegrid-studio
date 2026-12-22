@@ -85,6 +85,40 @@ export struct ScattererSourceRow {
     can-move-down: bool,
 }
 
+export struct SmartLoopRegionRow {
+    id: string,
+    start-sample: string,
+    end-sample: string,
+    pre-entry: string,
+    tail: string,
+    summary: string,
+    selected: bool,
+}
+
+export struct SmartLoopTimelineSegment {
+    region-id: string,
+    label: string,
+    start-pct: float,
+    width-pct: float,
+    pre-start-pct: float,
+    pre-width-pct: float,
+    has-pre-entry: bool,
+    tail-width-pct: float,
+    has-tail: bool,
+    lane-index: int,
+    color-index: int,
+    selected: bool,
+}
+
+export struct SmartLoopMagnetRow {
+    index: int,
+    label: string,
+    summary: string,
+    selected: bool,
+    can-move-up: bool,
+    can-move-down: bool,
+}
+
 export struct BankRow {
     id: string,
     declared-id: string,
@@ -364,7 +398,7 @@ export global AppState {
     in-out property <string> bus-form-filter-reverb-time: "";
     in-out property <string> bus-form-filter-reverb-decay: "";
 
-    // Sound editor form (Leaf, Container, Layered, Switch, Scatterer)
+    // Sound editor form (Leaf, Container, Layered, Switch, Scatterer, SmartLoop)
     in-out property <int> sound-form-kind-index: 0;
     in property <string> sound-form-deferred-notice: "";
     in property <string> sound-form-locked-kind-label: "";
@@ -442,6 +476,56 @@ export global AppState {
     in-out property <string> sound-form-scatterer-dist-min: "";
     in-out property <string> sound-form-scatterer-dist-max: "";
     in-out property <string> sound-form-scatterer-max-polyphony: "";
+    in-out property <bool> sound-form-scatterer-sync-enabled: false;
+    in property <[string]> scatterer-sync-ref-options: [];
+    in-out property <int> scatterer-sync-ref-index: 0;
+    in property <bool> scatterer-sync-ref-missing: false;
+    in-out property <int> sound-form-scatterer-sync-quantize-index: 1;
+    in-out property <int> sound-form-scatterer-sync-grid-division-index: 0;
+    in-out property <string> sound-form-scatterer-sync-pulse-offset: "";
+
+    // SmartLoop sound editor state
+    in-out property <string> smart-loop-bpm: "";
+    in-out property <string> smart-loop-beats-per-bar: "";
+    in-out property <string> smart-loop-crossfade: "";
+    in property <string> smart-loop-wav-sample-rate-note: "";
+    in property <string> smart-loop-timeline-summary: "";
+    in property <string> smart-loop-timeline-end-label: "";
+    in property <int> smart-loop-timeline-lane-count: 1;
+    in property <[SmartLoopTimelineSegment]> smart-loop-timeline-segments: [];
+    in property <[SmartLoopRegionRow]> smart-loop-regions: [];
+    in property <string> smart-loop-selected-region-id: "";
+    in property <bool> smart-loop-can-rename-region: false;
+    in-out property <string> smart-loop-region-id-draft: "";
+    in-out property <string> smart-loop-region-start-draft: "";
+    in-out property <string> smart-loop-region-end-draft: "";
+    in-out property <string> smart-loop-region-pre-entry-draft: "0";
+    in-out property <string> smart-loop-region-tail-draft: "0";
+    in-out property <string> smart-loop-region-rename-input: "";
+    in property <[SmartLoopMagnetRow]> smart-loop-magnets: [];
+    in property <int> smart-loop-selected-magnet-index: -1;
+    in property <[string]> smart-loop-magnet-region-options: [];
+    in-out property <int> smart-loop-magnet-region-index: 0;
+    in property <bool> smart-loop-magnet-region-missing: false;
+    in property <[string]> smart-loop-magnet-target-options: [];
+    in-out property <int> smart-loop-magnet-target-index: 0;
+    in property <bool> smart-loop-magnet-target-missing: false;
+    in property <[string]> smart-loop-magnet-transition-options: [];
+    in-out property <int> smart-loop-magnet-transition-index: 0;
+    in property <bool> smart-loop-magnet-transition-missing: false;
+    in-out property <int> smart-loop-magnet-quantize-index: 2;
+    in-out property <int> smart-loop-magnet-grid-division-index: 0;
+    in-out property <string> smart-loop-magnet-pulse-offset-draft: "";
+    in-out property <string> smart-loop-magnet-cond-param-draft: "";
+    in property <[string]> smart-loop-magnet-cond-param-options: [];
+    in-out property <int> smart-loop-magnet-cond-param-index: 0;
+    in property <bool> smart-loop-magnet-cond-param-missing: false;
+    in-out property <int> smart-loop-magnet-cond-operator-index: 3;
+    in-out property <string> smart-loop-magnet-cond-value-draft: "0.5";
+    in-out property <string> smart-loop-magnet-cond-hysteresis-draft: "";
+    in-out property <string> smart-loop-magnet-crossfade-draft: "";
+    in-out property <string> smart-loop-magnet-tail-draft: "";
+    in-out property <int> smart-loop-magnet-offset-mode-index: 0;
 
     // Bank editor form
     in-out property <string> bank-form-id: "core";
@@ -575,6 +659,8 @@ export global AppState {
     in-out property <string> export-ram-quota-mb: "";
     in-out property <string> export-global-voice-limit: "";
     in-out property <string> export-seed: "";
+    in-out property <int> sequencer-ppqn-index: 0;
+    in property <bool> sequencer-is-configured: false;
     in property <string> export-preview-title: "No dry-run export planned yet";
     in property <[string]> export-preview-lines: [];
 }
@@ -679,6 +765,23 @@ export global AppActions {
     callback remove-scatterer-source(int);
     callback move-scatterer-source-up(int);
     callback move-scatterer-source-down(int);
+    callback pick-scatterer-sync-ref(string);
+
+    callback commit-smart-loop-region();
+    callback select-smart-loop-region(string);
+    callback cancel-smart-loop-region-edit();
+    callback remove-smart-loop-region(string);
+    callback rename-smart-loop-region(string);
+    callback pick-smart-loop-magnet-region(string);
+    callback pick-smart-loop-magnet-target(string);
+    callback pick-smart-loop-magnet-transition(string);
+    callback pick-smart-loop-magnet-cond-param(string);
+    callback commit-smart-loop-magnet();
+    callback select-smart-loop-magnet(int);
+    callback cancel-smart-loop-magnet-edit();
+    callback remove-smart-loop-magnet(int);
+    callback move-smart-loop-magnet-up(int);
+    callback move-smart-loop-magnet-down(int);
 
     callback save-bank();
     callback rename-bank(string);
@@ -750,6 +853,8 @@ export global AppActions {
 
     callback browse-export-output-dir();
     callback apply-export-settings();
+    callback apply-sequencer-config();
+    callback clear-sequencer-config();
     callback run-preflight();
     callback plan-export();
     callback export-package();

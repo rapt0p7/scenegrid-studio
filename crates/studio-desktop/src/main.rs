@@ -389,6 +389,154 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_sound_form_scatterer_max_polyphony(
         ctrl.sound_form.scatterer_max_polyphony.clone().into(),
     );
+    state.set_sound_form_scatterer_sync_enabled(ctrl.sound_form.scatterer_sync_enabled);
+    state.set_sound_form_scatterer_sync_quantize_index(
+        ctrl.sound_form.scatterer_sync_quantize_index,
+    );
+    state.set_sound_form_scatterer_sync_grid_division_index(
+        ctrl.sound_form.scatterer_sync_grid_division_index,
+    );
+    state.set_sound_form_scatterer_sync_pulse_offset(
+        ctrl.sound_form.scatterer_sync_pulse_offset.clone().into(),
+    );
+
+    state.set_smart_loop_bpm(ctrl.sound_form.smart_loop_bpm.clone().into());
+    state.set_smart_loop_beats_per_bar(ctrl.sound_form.smart_loop_beats_per_bar.clone().into());
+    state.set_smart_loop_crossfade(ctrl.sound_form.smart_loop_crossfade.clone().into());
+    let timeline = ctrl.smart_loop_timeline_view();
+    state.set_smart_loop_wav_sample_rate_note(timeline.sample_rate_note.into());
+    state.set_smart_loop_timeline_summary(timeline.summary_label.into());
+    state.set_smart_loop_timeline_end_label(timeline.end_label.into());
+    state.set_smart_loop_timeline_lane_count(timeline.lane_count);
+    let timeline_segments: Vec<SmartLoopTimelineSegment> = timeline
+        .segments
+        .into_iter()
+        .map(|seg| SmartLoopTimelineSegment {
+            region_id: seg.region_id.into(),
+            label: seg.label.into(),
+            start_pct: seg.start_pct,
+            width_pct: seg.width_pct,
+            pre_start_pct: seg.pre_start_pct,
+            pre_width_pct: seg.pre_width_pct,
+            has_pre_entry: seg.has_pre_entry,
+            tail_width_pct: seg.tail_width_pct,
+            has_tail: seg.has_tail,
+            lane_index: seg.lane_index,
+            color_index: seg.color_index,
+            selected: seg.selected,
+        })
+        .collect();
+    state.set_smart_loop_timeline_segments(ModelRc::new(VecModel::from(timeline_segments)));
+    let selected_sl_region = ctrl.sound_form.smart_loop_selected_region_id.as_deref();
+    let sl_region_rows: Vec<SmartLoopRegionRow> = ctrl
+        .sound_form
+        .smart_loop_regions
+        .iter()
+        .map(|(id, region)| SmartLoopRegionRow {
+            id: id.clone().into(),
+            start_sample: region.start_sample.to_string().into(),
+            end_sample: region.end_sample.to_string().into(),
+            pre_entry: region.pre_entry.to_string().into(),
+            tail: region.tail.to_string().into(),
+            summary: controller::format_smart_loop_region_summary(region).into(),
+            selected: selected_sl_region == Some(id.as_str()),
+        })
+        .collect();
+    state.set_smart_loop_regions(ModelRc::new(VecModel::from(sl_region_rows)));
+    state.set_smart_loop_selected_region_id(
+        ctrl.sound_form
+            .smart_loop_selected_region_id
+            .clone()
+            .unwrap_or_default()
+            .into(),
+    );
+    state.set_smart_loop_can_rename_region(ctrl.smart_loop_can_rename_selected_region());
+    state.set_smart_loop_region_id_draft(ctrl.sound_form.smart_loop_region_id_draft.clone().into());
+    state.set_smart_loop_region_start_draft(
+        ctrl.sound_form.smart_loop_region_start_draft.clone().into(),
+    );
+    state.set_smart_loop_region_end_draft(
+        ctrl.sound_form.smart_loop_region_end_draft.clone().into(),
+    );
+    state.set_smart_loop_region_pre_entry_draft(
+        ctrl.sound_form
+            .smart_loop_region_pre_entry_draft
+            .clone()
+            .into(),
+    );
+    state.set_smart_loop_region_tail_draft(
+        ctrl.sound_form.smart_loop_region_tail_draft.clone().into(),
+    );
+    state.set_smart_loop_region_rename_input(
+        ctrl.sound_form
+            .smart_loop_region_rename_input
+            .clone()
+            .into(),
+    );
+    let sl_magnet_total = ctrl.sound_form.smart_loop_magnets.len();
+    let sl_magnet_rows: Vec<SmartLoopMagnetRow> = ctrl
+        .sound_form
+        .smart_loop_magnets
+        .iter()
+        .enumerate()
+        .map(|(idx, mag)| SmartLoopMagnetRow {
+            index: idx as i32,
+            label: format!("#{}", idx + 1).into(),
+            summary: controller::format_smart_loop_magnet_summary(mag).into(),
+            selected: ctrl.sound_form.smart_loop_selected_magnet_index == Some(idx),
+            can_move_up: idx > 0,
+            can_move_down: idx + 1 < sl_magnet_total,
+        })
+        .collect();
+    state.set_smart_loop_magnets(ModelRc::new(VecModel::from(sl_magnet_rows)));
+    state.set_smart_loop_selected_magnet_index(
+        ctrl.sound_form
+            .smart_loop_selected_magnet_index
+            .map_or(-1, |idx| idx as i32),
+    );
+    state.set_smart_loop_magnet_quantize_index(ctrl.sound_form.smart_loop_magnet_quantize_index);
+    state.set_smart_loop_magnet_grid_division_index(
+        ctrl.sound_form.smart_loop_magnet_grid_division_index,
+    );
+    state.set_smart_loop_magnet_pulse_offset_draft(
+        ctrl.sound_form
+            .smart_loop_magnet_pulse_offset_draft
+            .clone()
+            .into(),
+    );
+    state.set_smart_loop_magnet_cond_param_draft(
+        ctrl.sound_form
+            .smart_loop_magnet_cond_param_draft
+            .clone()
+            .into(),
+    );
+    state.set_smart_loop_magnet_cond_operator_index(
+        ctrl.sound_form.smart_loop_magnet_cond_operator_index,
+    );
+    state.set_smart_loop_magnet_cond_value_draft(
+        ctrl.sound_form
+            .smart_loop_magnet_cond_value_draft
+            .clone()
+            .into(),
+    );
+    state.set_smart_loop_magnet_cond_hysteresis_draft(
+        ctrl.sound_form
+            .smart_loop_magnet_cond_hysteresis_draft
+            .clone()
+            .into(),
+    );
+    state.set_smart_loop_magnet_crossfade_draft(
+        ctrl.sound_form
+            .smart_loop_magnet_crossfade_draft
+            .clone()
+            .into(),
+    );
+    state.set_smart_loop_magnet_tail_draft(
+        ctrl.sound_form.smart_loop_magnet_tail_draft.clone().into(),
+    );
+    state.set_smart_loop_magnet_offset_mode_index(
+        ctrl.sound_form.smart_loop_magnet_offset_mode_index,
+    );
 
     state.set_bank_form_id(ctrl.bank_form.id.clone().into());
     state.set_bank_rename_input(ctrl.bank_rename_input.clone().into());
@@ -496,6 +644,31 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_scatterer_source_id_index(scatterer_source_picker.selected_index);
     state.set_scatterer_source_id_missing(scatterer_source_picker.is_missing);
 
+    let scatterer_sync_ref_picker = ctrl.scatterer_sync_reference_track_picker();
+    state.set_scatterer_sync_ref_options(string_model(scatterer_sync_ref_picker.options));
+    state.set_scatterer_sync_ref_index(scatterer_sync_ref_picker.selected_index);
+    state.set_scatterer_sync_ref_missing(scatterer_sync_ref_picker.is_missing);
+
+    let sl_mag_region_picker = ctrl.smart_loop_magnet_region_picker();
+    state.set_smart_loop_magnet_region_options(string_model(sl_mag_region_picker.options));
+    state.set_smart_loop_magnet_region_index(sl_mag_region_picker.selected_index);
+    state.set_smart_loop_magnet_region_missing(sl_mag_region_picker.is_missing);
+
+    let sl_mag_target_picker = ctrl.smart_loop_magnet_target_region_picker();
+    state.set_smart_loop_magnet_target_options(string_model(sl_mag_target_picker.options));
+    state.set_smart_loop_magnet_target_index(sl_mag_target_picker.selected_index);
+    state.set_smart_loop_magnet_target_missing(sl_mag_target_picker.is_missing);
+
+    let sl_mag_trans_picker = ctrl.smart_loop_magnet_transition_region_picker();
+    state.set_smart_loop_magnet_transition_options(string_model(sl_mag_trans_picker.options));
+    state.set_smart_loop_magnet_transition_index(sl_mag_trans_picker.selected_index);
+    state.set_smart_loop_magnet_transition_missing(sl_mag_trans_picker.is_missing);
+
+    let sl_mag_cond_picker = ctrl.smart_loop_magnet_cond_param_picker();
+    state.set_smart_loop_magnet_cond_param_options(string_model(sl_mag_cond_picker.options));
+    state.set_smart_loop_magnet_cond_param_index(sl_mag_cond_picker.selected_index);
+    state.set_smart_loop_magnet_cond_param_missing(sl_mag_cond_picker.is_missing);
+
     let snap_bus_picker = ctrl.snapshot_bus_id_picker();
     state.set_snap_bus_id_options(string_model(snap_bus_picker.options));
     state.set_snap_bus_id_index(snap_bus_picker.selected_index);
@@ -561,6 +734,8 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
     state.set_export_ram_quota_mb(ctrl.ram_quota_mb_input.clone().into());
     state.set_export_global_voice_limit(ctrl.global_voice_limit_input.clone().into());
     state.set_export_seed(ctrl.seed_input.clone().into());
+    state.set_sequencer_ppqn_index(ctrl.sequencer_ppqn_index);
+    state.set_sequencer_is_configured(ctrl.snapshot.sequencer.is_some());
     state.set_export_preview_title(ctrl.export_preview_title.clone().into());
     let preview_lines: Vec<SharedString> = ctrl
         .export_preview_lines
@@ -641,6 +816,46 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.sound_form.scatterer_dist_min = state.get_sound_form_scatterer_dist_min().into();
     ctrl.sound_form.scatterer_dist_max = state.get_sound_form_scatterer_dist_max().into();
     ctrl.sound_form.scatterer_max_polyphony = state.get_sound_form_scatterer_max_polyphony().into();
+    ctrl.sound_form.scatterer_sync_enabled = state.get_sound_form_scatterer_sync_enabled();
+    ctrl.sound_form.scatterer_sync_quantize_index =
+        state.get_sound_form_scatterer_sync_quantize_index();
+    ctrl.sound_form.scatterer_sync_grid_division_index =
+        state.get_sound_form_scatterer_sync_grid_division_index();
+    ctrl.sound_form.scatterer_sync_pulse_offset =
+        state.get_sound_form_scatterer_sync_pulse_offset().into();
+
+    ctrl.sound_form.smart_loop_bpm = state.get_smart_loop_bpm().into();
+    ctrl.sound_form.smart_loop_beats_per_bar = state.get_smart_loop_beats_per_bar().into();
+    ctrl.sound_form.smart_loop_crossfade = state.get_smart_loop_crossfade().into();
+    ctrl.sound_form.smart_loop_region_id_draft = state.get_smart_loop_region_id_draft().into();
+    ctrl.sound_form.smart_loop_region_start_draft =
+        state.get_smart_loop_region_start_draft().into();
+    ctrl.sound_form.smart_loop_region_end_draft = state.get_smart_loop_region_end_draft().into();
+    ctrl.sound_form.smart_loop_region_pre_entry_draft =
+        state.get_smart_loop_region_pre_entry_draft().into();
+    ctrl.sound_form.smart_loop_region_tail_draft = state.get_smart_loop_region_tail_draft().into();
+    ctrl.sound_form.smart_loop_region_rename_input =
+        state.get_smart_loop_region_rename_input().into();
+    ctrl.sound_form.smart_loop_magnet_quantize_index = state.get_smart_loop_magnet_quantize_index();
+    ctrl.sound_form.smart_loop_magnet_grid_division_index =
+        state.get_smart_loop_magnet_grid_division_index();
+    ctrl.sound_form.smart_loop_magnet_pulse_offset_draft =
+        state.get_smart_loop_magnet_pulse_offset_draft().into();
+    if ctrl.snapshot.rtpc_params.is_empty() {
+        ctrl.sound_form.smart_loop_magnet_cond_param_draft =
+            state.get_smart_loop_magnet_cond_param_draft().into();
+    }
+    ctrl.sound_form.smart_loop_magnet_cond_operator_index =
+        state.get_smart_loop_magnet_cond_operator_index();
+    ctrl.sound_form.smart_loop_magnet_cond_value_draft =
+        state.get_smart_loop_magnet_cond_value_draft().into();
+    ctrl.sound_form.smart_loop_magnet_cond_hysteresis_draft =
+        state.get_smart_loop_magnet_cond_hysteresis_draft().into();
+    ctrl.sound_form.smart_loop_magnet_crossfade_draft =
+        state.get_smart_loop_magnet_crossfade_draft().into();
+    ctrl.sound_form.smart_loop_magnet_tail_draft = state.get_smart_loop_magnet_tail_draft().into();
+    ctrl.sound_form.smart_loop_magnet_offset_mode_index =
+        state.get_smart_loop_magnet_offset_mode_index();
 
     ctrl.bank_form.id = state.get_bank_form_id().into();
     ctrl.bank_rename_input = state.get_bank_rename_input().into();
@@ -702,6 +917,7 @@ fn pull_forms_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     ctrl.ram_quota_mb_input = state.get_export_ram_quota_mb().into();
     ctrl.global_voice_limit_input = state.get_export_global_voice_limit().into();
     ctrl.seed_input = state.get_export_seed().into();
+    ctrl.sequencer_ppqn_index = state.get_sequencer_ppqn_index();
 
     ctrl.bus_filter = state.get_bus_filter().into();
     ctrl.sound_filter = state.get_sound_filter().into();
@@ -2422,6 +2638,154 @@ fn main() -> Result<(), Box<dyn Error>> {
             c.move_scatterer_source_down(idx);
         }
     );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_scatterer_sync_ref,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_scatterer_sync_reference_track(selection.as_str());
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_commit_smart_loop_region,
+        |c: &mut DesktopController| c.commit_smart_loop_region()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_smart_loop_region,
+        SharedString,
+        |c: &mut DesktopController, region_id: SharedString| {
+            c.select_smart_loop_region(region_id.as_str());
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_cancel_smart_loop_region_edit,
+        |c: &mut DesktopController| c.cancel_smart_loop_region_edit()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_remove_smart_loop_region,
+        SharedString,
+        |c: &mut DesktopController, region_id: SharedString| {
+            c.remove_smart_loop_region(region_id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_rename_smart_loop_region,
+        SharedString,
+        |c: &mut DesktopController, new_region_id: SharedString| {
+            c.rename_selected_smart_loop_region(new_region_id.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_smart_loop_magnet_region,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_smart_loop_magnet_region(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_smart_loop_magnet_target,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_smart_loop_magnet_target_region(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_smart_loop_magnet_transition,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_smart_loop_magnet_transition_region(selection.as_str());
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_pick_smart_loop_magnet_cond_param,
+        SharedString,
+        |c: &mut DesktopController, selection: SharedString| {
+            c.pick_smart_loop_magnet_cond_param(selection.as_str());
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_commit_smart_loop_magnet,
+        |c: &mut DesktopController| c.commit_smart_loop_magnet()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_select_smart_loop_magnet,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.select_smart_loop_magnet(idx);
+        }
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_cancel_smart_loop_magnet_edit,
+        |c: &mut DesktopController| c.cancel_smart_loop_magnet_edit()
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_remove_smart_loop_magnet,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.remove_smart_loop_magnet(idx);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_move_smart_loop_magnet_up,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.move_smart_loop_magnet_up(idx);
+        }
+    );
+    bind_arg_action!(
+        actions,
+        ui,
+        ctrl,
+        on_move_smart_loop_magnet_down,
+        i32,
+        |c: &mut DesktopController, idx: i32| {
+            c.move_smart_loop_magnet_down(idx);
+        }
+    );
 
     bind_action!(
         actions,
@@ -2881,6 +3245,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         ctrl,
         on_apply_export_settings,
         |c: &mut DesktopController| c.apply_export_settings()
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_apply_sequencer_config,
+        |c: &mut DesktopController| c.apply_sequencer_config()
+    );
+    bind_action!(
+        actions,
+        ui,
+        ctrl,
+        on_clear_sequencer_config,
+        |c: &mut DesktopController| c.clear_sequencer_config()
     );
     bind_action!(
         actions,
