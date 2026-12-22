@@ -1026,3 +1026,330 @@ Target a strict, verified subset across all three user-selectable packaging mode
   }
   ```
   Without this update, Split JSON golden fixtures and Split `--package-dir` exports with `rtpc-manifest.json` would silently skip `RTPCManifestRule` and would fail to trigger `SwitchSoundRule` / `EventsRule` `rtpcManifest` checks during Split verification.
+
+---
+
+## 13. M8 Audited Contract — SmartLoop, `sequencer`, `Scatterer.sync`, `musicFSM` & Music Event Actions (Pinned at `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5`)
+
+> **Audit scope:** Read-only git-plumbing inspection of `rapt0p7/scenegrid-console` strictly at pinned commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (`@scene-grid/engine@0.3.0`) across all four contract layers: (1) Draft-07 `packages/mcp-server/generated/schema.json`, (2) `@scene-grid/engine` and `@scene-grid/shared` TypeScript ports and `SceneGridRegistry.ts`, (3) `ConsistencyChecker` validation rules and unit tests (`SmartLoopRule`, `MusicFSMRule`, `QuantizeRule`, `ScattererSoundRule`, `EventsRule`, `SoundMapRule`, `BankSystemRule`, `OrphanManifestRule`, `RamQuotaRule`, `DuckingTargetRule`, `GhostDuckingRule`, `SpatialSettingsRule`), and (4) runtime engine classes (`Sequencer`, `AudioGrid`, `SmartLoopTransitionPolicy`, `MusicConductor`, `MusicFsmEvaluator`, `ScattererOrchestrator`, `AudioEventOrchestrator`, `AudioRouter`, `SoundRegistry`, `SoundController`, `AudioEngine`) plus `examples/audio-config/`.
+
+### 13.1 `SmartLoop` Sound (`SoundKind::SmartLoop`)
+
+**Audited Console sources (`7dfbcb35`):**
+- `packages/engine/src/Domain/Configuration/Ports/ISoundConfig.ts` (`IMagnetConfig` L62–71, `ISmartLoopSoundConfig` L73–85, `AnySoundConfig` L149–155)
+- `packages/shared/src/Types/Musical.ts` (`GridDivision` L3, `QuantizeType` L5–10), `packages/shared/src/Types/Condition.ts` (`ConditionOperator` L3, `IConditionConfig` L5–10), `packages/shared/src/Types/Branded.ts` (`RegionId` L12, `Milliseconds` L28, `Samples` L30, `BPM` L32, `Beats` L34, `Pulses` L36)
+- `packages/mcp-server/generated/schema.json` (`ISmartLoopSoundConfig` L522–577, `BPM` L578–580, `Beats` L581–583, `Samples` L584–586, `IMagnetConfig` L587–617, `RegionId` L618–620, `IConditionConfig` L621–638, `ConditionOperator` L639–642, `QuantizeType` L643–684, `GridDivision` L685–688, `Pulses` L689–691)
+- `packages/engine/src/Domain/Validation/Core/ValidationContext.ts` (`isSmartLoop` L130–132)
+- `packages/engine/src/Domain/Validation/Rules/SmartLoopRule.ts` (L10–125) & `__tests__/SmartLoopRule.test.ts`, `QuantizeRule.ts` (L7–75) & `__tests__/QuantizeRule.test.ts`, `SoundMapRule.ts` (L44–57), `BankSystemRule.ts` (L54–64), `OrphanManifestRule.ts` (L47–48), `RamQuotaRule.ts` (L18–33)
+- `packages/engine/src/Domain/Orchestration/Sequencer.ts` (L40–655), `AudioGrid.ts` (L6–105), `SmartLoopTransitionPolicy.ts` (L8–82), `Domain/Router/AudioRouter.ts` (L86–98, L104–168), `Domain/Configuration/SoundRegistry.ts` (L9–27), `Infrastructure/loader/SoundController.ts` (L105–157, L345–347), `Application/AudioEngine.ts` (L290–298, L475, L515–559)
+- `examples/audio-config/SoundMap.ts` (L67–84), `BankManifest.ts` (L6), `sound-manifest.json` (L154–156), `audio-sizes.json` (L10), `aliases.json` (L11)
+
+**Draft-07 `schema.json` & TypeScript Port Constraints:**
+- **Discriminator:** Unlike composite sounds, `ISmartLoopSoundConfig` has **no** boolean discriminator flag (`isSmartLoop` does not exist). Identity is strictly `'smartLoop' in cfg` (`ValidationContext.ts` L130–132; `Sequencer.ts` L112, L179, L389, L520).
+- **Top-level shape (`ISoundConfig.ts` L73–85; `schema.json` L522–577):** `ISmartLoopSoundConfig` does **not** extend `IBaseSoundConfig`. Exactly 2 top-level properties exist (`"required": ["busId", "smartLoop"]`, L576):
+  - `busId`: `BusId` (`string`) — **required**.
+  - `smartLoop`: `object` — **required** (`"required": ["regions"]`, L573):
+    - `regions`: `Record<RegionId, [startSample: Samples, endSample: Samples, preEntry?: Milliseconds, tail?: Milliseconds]>` — **required**.
+    - `bpm`: `BPM` (`number`) — optional (no bounds in `schema.json`).
+    - `beatsPerBar`: `Beats` (`number`) — optional (no `timeSignature` object exists; only scalar `beatsPerBar`).
+    - `crossfade`: `Milliseconds` (`number`) — optional.
+    - `magnets`: `IMagnetConfig[]` — optional array.
+- **Fields NOT declared on `ISmartLoopSoundConfig`:** No `type`, `rtpc`, `ducking`, `spatial`, `hasPanner`, `tail`, `variation`, `isLoop`, `voice`, `markers`, or `segments`. Although `SoundMapRule.ts` L53 / `DuckingTargetRule` / `GhostDuckingRule` / `SpatialSettingsRule` and `AudioRouter.applyConfigToPlayback()` L86–98 would inspect stray properties (because `schema.json` omits `"additionalProperties": false`), **Studio must not emit `rtpc`, `ducking`, `spatial`, `hasPanner`, `tail`, `variation`, `isLoop`, or `voice` on `SmartLoop` sounds**.
+- **CRITICAL Draft-07 `schema.json` Tuple Requirement on `smartLoop.regions` (`schema.json` L543–564):**
+  - TypeScript (`ISoundConfig.ts` L81) declares `[startSample: Samples, endSample: Samples, preEntry?: Milliseconds, tail?: Milliseconds]`, `SmartLoopRule.ts` L26–44 accepts 2 to 4 numbers, and `examples/audio-config/SoundMap.ts` L73–81 uses 2-element arrays (`[1057706, 1763630]`).
+  - **However, Draft-07 `schema.json` L544 & L563 enforces `"minItems": 4, "maxItems": 4`** with all 4 positional items (`startSample`, `endSample`, `preEntry`, `tail`) required! Any 2- or 3-element region tuple **fails Ajv `schema.json` validation** (`verify.mjs` fails).
+  - **Studio M8 Export Rule:** Studio **must always serialize every `smartLoop.regions.<regionId>` tuple with all 4 numbers `[startSample, endSample, preEntryMs, tailMs]`**, emitting `0` when `preEntry` or `tail` is unset. `Sequencer.calculateRegionTiming()` (L554) already defaults omitted `preEntry` and `tail` to `0`, so `[start, end, 0, 0]` is behaviorally identical at runtime and satisfies both `schema.json` and `ConsistencyChecker`.
+- **`IMagnetConfig` (`ISoundConfig.ts` L62–71; `schema.json` L587–617):**
+  - **Required (4, L616):** `region: RegionId`, `targetRegion: RegionId`, `condition: IConditionConfig`, `quantize: QuantizeType`.
+  - **Optional (4):** `transitionRegionName?: RegionId`, `crossfadeDuration?: Milliseconds`, `tailDuration?: Milliseconds`, `offsetMode?: "None" | "Relative" | "Inverted"`.
+  - **Condition field name:** Exact key is **`param`** (`IConditionConfig`, `Condition.ts` L5–10; `schema.json` L621–642), **not** `gameParam`, with `operator: "==" | "!=" | ">" | ">=" | "<" | "<="`, `value: number`, and optional `hysteresis?: number`.
+- **Musical & Timing Units:**
+  - `regions[id][0..1]` (`startSample`, `endSample`): **`Samples`** (sample frames relative to `AudioContext.sampleRate`, NOT bars/beats/seconds).
+  - `regions[id][2..3]` (`preEntry`, `tail`), `smartLoop.crossfade`, `magnet.crossfadeDuration`, `magnet.tailDuration`: **`Milliseconds`**.
+  - `bpm`: beats per minute; `beatsPerBar`: beats per bar; `QuantizeType` `ExactPulse.pulseOffset`: **`Pulses`** (relative to `sequencer.ppqn`, default `960`).
+
+**Manifest, Bank, RAM Quota & Composite Cycle Impact (Confirmed):**
+- `SmartLoop` **owns its own direct WAV asset** (1:1 canonical `SoundId`, identical to `Leaf`) and references **zero** child `SoundId`s:
+  - **`sound-manifest.json`:** **Required** under its own `SoundId` (`AudioEngine.createSoundRegistry()` L515–523 registers only `manifest` keys; `Sequencer.scheduleRegion()` L527 calls `controller.play(soundId, { when, offset, duration })` which resolves `soundRegistry.get(soundId)`).
+  - **`OrphanManifestRule.ts` L47–48:** Explicitly marks `key` as referenced for `context.isSmartLoop(cfg)`.
+  - **`BankSystemRule.ts` L54–64:** Not exempted at L55 -> **must belong to exactly 1 bank** (`examples/audio-config/BankManifest.ts` L6 includes `'smartLoop'`).
+  - **`audio-sizes.json` & `RamQuotaRule.ts` L18–33:** Accounted for via its `manifest` entry and pre-first-dot stem; triggers the `> 15.0 MB` warning if large (`examples/audio-config/audio-sizes.json` L10 lists `fmod-kurs: 28.26 MB`).
+  - **`aliases.json`:** Emitted identically to `Leaf` (`examples/audio-config/aliases.json` L11).
+  - **Composite cycle checks:** Because `SmartLoop` holds no child `SoundId` references, it is a terminal node in the sound reference graph and cannot introduce composite cycles. (`Layered.layers[].src`, `Container.sources[]`, `Switch.switches`, and `Scatterer.sources[]` can target a `SmartLoop` without violating `ConsistencyChecker`, though triggering it through `AudioRouter.play()` bypasses `Sequencer` and plays the full buffer linearly.)
+
+**`ConsistencyChecker` (`SmartLoopRule.ts` L10–125, `SoundMapRule.ts`, `QuantizeRule.ts`) — Errors vs. Warnings:**
+- **Errors only** (zero warnings emitted by `SmartLoopRule`):
+  - `busId`: required string existing in `config.buses` (`SoundMapRule.ts` L44–50).
+  - `smartLoop`: required plain object (L15); `bpm` and `crossfade` optional numbers (L17–18).
+  - `regions`: required plain object (L20); each `regions[regionId]` must be an array of 2..4 numbers with `range[0] < range[1]` (L24–45).
+  - `magnets` (when defined): optional array of objects (L59–123); each item checks required string `region` and `targetRegion` (L72–73), `quantize` via `QuantizeRule` (`required: true`, L74), optional string `transitionRegionName` (L76), optional numbers `crossfadeDuration` and `tailDuration` (L77–78), optional enum `offsetMode` in `['None', 'Relative', 'Inverted']` (L80–91), required object `condition` (L94) with required string `param` (checked against `rtpcManifest` **only when `Object.keys(rtpcManifest).length > 0`**, L99–106), required string `operator` (L109), required number `value` (L110), and optional number `hysteresis >= 0` (L112–121).
+- **Confirmed `SmartLoopRule` gaps (closed by `schema.json` or Studio preflight):**
+  1. `beatsPerBar` is **never checked** by `SmartLoopRule` (not even type-checked).
+  2. Empty `regions: {}` is not rejected by `SmartLoopRule` or `schema.json`.
+  3. No bounds checks on `bpm > 0`, `beatsPerBar > 0`, `crossfade >= 0`, `preEntry >= 0`, `tail >= 0`, `crossfadeDuration >= 0`, `tailDuration >= 0`, `startSample >= 0`, integer samples, or `endSample <= wav.sample_frames`.
+  4. `magnet.region`, `magnet.targetRegion`, and `magnet.transitionRegionName` are **never checked against `smartLoop.regions`!**
+  5. `magnet.condition.operator` is only checked for `typeof === 'string'` (not enum-checked against the 6 operators — unlike `EventsRule` L83–86; `schema.json` enforces the enum).
+
+**Runtime Behavior & Nuances (`Sequencer.ts`, `SmartLoopTransitionPolicy.ts`, `SoundController.ts`, `AudioEngine.ts`):**
+- **Sample-rate context quirk (`AudioEngine.ts` L475; `SoundController.ts` L345–347; `Sequencer.ts` L344, L555):** `AudioEngine.initCoreContext()` creates `new AudioContextManager(44_100)`, and `Sequencer` divides `startSample`/`endSample` by `this.controller.getSampleRate()` (`AudioContext.sampleRate`), **not** the source WAV's sample rate. If a 48 kHz WAV is resampled by a 44.1 kHz context, raw source-WAV sample indices drift. Studio preflight should emit a non-blocking warning when a `SmartLoop` WAV's `sample_rate != 44_100`.
+- **Inconsistent omitted-`bpm` defaults (`Sequencer.ts` L183 vs. L236):** `getPlaybackInfo()` defaults omitted `bpm` to **`120`**, whereas `calculateTransitionTargetTime()` defaults omitted `bpm` to **`60`**! (`beatsPerBar` consistently defaults to `4` in both and in `AudioGrid.ts` L7.) Studio preflight should emit a warning (or default explicitly to `120`) when `bpm` is omitted on a `SmartLoop`.
+- **`resolveTransitionCrossfade()` (`Sequencer.ts` L244–249):** When `options.quantize === 'Immediate'`, `smartLoop.crossfade` is ignored and crossfade defaults to `options.crossfadeDuration ?? 0`; for non-`Immediate` quantize modes it falls back `options.crossfadeDuration ?? config.smartLoop.crossfade ?? 0`.
+- **Region `preEntry` / `tail` scheduling (`Sequencer.ts` L554–572):** `preEntry` starts the voice early (`targetTime - preEntrySec`, offset `max(0, logicalOffsetSec - preEntrySec)`), except when `startOffsetSec > 0` (`offsetMode` `'Relative'`/`'Inverted'`), where `preEntrySec` is forced to `0` (L560). `tail` extends playback duration past `endSample` while `nextScheduleTime` advances strictly by `logicalDurationSec` so consecutive loop iterations overlap smoothly.
+- **Magnet evaluation (`Sequencer.ts` L386–415; `SmartLoopTransitionPolicy.ts` L25–81):** Runs at `Sequencer.TICK_DIVIDER = 2` only while `track.state === LoopState.LOOPING`. Iterates `magnets` in array order (first match wins), skips `magnet.region !== currentRegion` and `magnet.targetRegion === currentRegion`, maintains stateful per-index `magnetStates[i]` for `ConditionEvaluator` hysteresis, and triggers `transitionTo` with `interruptable: true` (L61).
+
+---
+
+### 13.2 `sequencer` / `sequencer.ppqn` & Remaining Top-Level `IAudioEngineConfig` Fields
+
+**Audited Console sources (`7dfbcb35`):**
+- `packages/engine/src/Application/Ports/IAudioEngineConfig.ts` (L11–31)
+- `packages/mcp-server/generated/schema.json` (`IAudioEngineConfig` L5–66, `sequencer` L49–57, `remoteSyncUri` L58–60, `loaderOptions` L61–63, `IAudioBufferLoaderOptions` L1730–1763)
+- `packages/engine/src/Domain/Validation/Ports/IConsistencyCheckerPayload.ts` (L12–23), `ValidationContext.ts` (L26–37)
+- `packages/engine/src/Application/AudioEngine.ts` (L291–298, L395–424)
+- `packages/engine/src/Domain/Orchestration/Sequencer.ts` (L51, L187, L239), `AudioGrid.ts` (L8, L19, L62–104)
+
+**Complete Top-Level `IAudioEngineConfig` Audit (All 15 Fields at `7dfbcb35`):**
+- **Covered in M1–M7 (11):** `manifest`, `buses`, `snapshots`, `soundMap`, `rtpcManifest`, `events`, `banks`, `globalVoiceLimit`, `seed`, `ramQuotaMb`, `precalculatedSizes`.
+- **New in M8 (2):** `musicFSM` (Section 13.3) and `sequencer` (below).
+- **Remaining host/infrastructure-only fields (2 — intentionally excluded from Studio authoring payloads):**
+  - `remoteSyncUri?: string` (`IAudioEngineConfig.ts` L29; `schema.json` L58–60) — Inspector WebSocket telemetry endpoint (`AudioEngine.ts` L443).
+  - `loaderOptions?: IAudioBufferLoaderOptions` (`IAudioEngineConfig.ts` L30; `schema.json` L61–63, L1730–1763) — host SSRF/network security policy (`allowedDomains`, `allowLoopback`, non-JSON-serializable function `customValidator`).
+
+**Exact `sequencer` Contract:**
+- **Schema & TS (`IAudioEngineConfig.ts` L26–28; `schema.json` L49–57):**
+  ```json
+  "sequencer": {
+      "type": "object",
+      "properties": {
+          "ppqn": {
+              "type": "number",
+              "enum": [96, 192, 480, 960]
+          }
+      }
+  }
+  ```
+- **Allowed values:** Strictly the 4-value enum **`96 | 192 | 480 | 960`** (all exact multiples of `8`, ensuring `Math.floor(ppqn / divisionFactor)` in `AudioGrid.getNextDivisionTime()` L97 is exact for `'1/4'`, `'1/8'`, `'1/16'`, `'1/32'`). Arbitrary positive integers fail `schema.json`.
+- **Default & omission behavior:** Runtime defaults omitted `sequencer` or omitted `ppqn` to **`960`** (`Sequencer.ts` L51, L239; `AudioGrid.ts` L8). When unset in Studio (`None`), Studio **must omit `"sequencer"` completely** so all M1–M7 golden fixtures remain byte-identical.
+- **Validation gap:** `sequencer` is absent from `IConsistencyCheckerPayload` (L12–23) and `ValidationContext` (L26–37), so `ConsistencyChecker` performs **zero** checks on `sequencer.ppqn`; Draft-07 `schema.json` is the sole upstream validator.
+- **Runtime usage (`AudioGrid.ts` L62–104):** `getTimeAtPulse(p) = startTime + (60 * p) / (bpm * ppqn)`, `getPulseAtTime(t) = t <= startTime ? 0 : Math.round(((t - startTime) * bpm * ppqn) / 60)`. `sequencer.ppqn` is read once at `AudioEngine.init()` (L296) and is **not** updated by `_hotReloadConfig()` (L395–424).
+
+---
+
+### 13.3 `musicFSM` (Interactive Music Finite State Machine)
+
+**Audited Console sources (`7dfbcb35`):**
+- `packages/engine/src/Domain/Configuration/Ports/IMusicFSMConfig.ts` (`IMusicFSMConfig` L11–15, `IMusicStateNode` L17–23, `IMusicTransitionEdge` L25–33)
+- `packages/mcp-server/generated/schema.json` (`IMusicFSMConfig` L1628–1648, `MusicStateId` L1649–1651, `IMusicTransitionEdge` L1652–1681, `IMusicStateNode` L1682–1705)
+- `packages/engine/src/Domain/Validation/Rules/MusicFSMRule.ts` (L11–165) & `__tests__/MusicFSMRule.test.ts` (L1–690)
+- `packages/engine/src/Domain/Orchestration/MusicConductor.ts` (L15–164), `MusicFsmEvaluator.ts` (L4–42), `Ports/IConductorState.ts` (L3–12)
+- `packages/engine/src/Application/AudioEngine.ts` (L120, L186–190, L767–770, L845–847) & `Application/Ports/IAudioEngine.ts` (L33–249)
+- `examples/audio-config/MusicFSM.ts` (L1–82), `examples/main.ts` (L43, L102)
+
+**Draft-07 `schema.json` & TypeScript Port Constraints:**
+- **`IAudioEngineConfig.musicFSM?: IMusicFSMConfig`** (optional; **must be omitted when unconfigured** — empty `{}` passes `MusicFSMRule` L15 but **fails `schema.json`** L1647!).
+- **`IMusicFSMConfig` (`IMusicFSMConfig.ts` L11–15; `schema.json` L1628–1648) — all 3 fields required:**
+  - `initialState`: `MusicStateId` (`string`) — **required**.
+  - `globalEdges`: `IMusicTransitionEdge[]` — **required** (may be `[]`; wildcard/any-state transitions evaluated *before* current-state edges).
+  - `states`: `Record<MusicStateId, IMusicStateNode>` — **required**.
+- **`IMusicStateNode` (`IMusicFSMConfig.ts` L17–23; `schema.json` L1682–1705) — 4 required, 1 optional:**
+  - `id`: `MusicStateId` (`string`) — **required** (must equal its `states` map key).
+  - `soundId`: `SoundId` (`string`) — **required** (must reference a `SmartLoop` in `soundMap`).
+  - `sequencerRegion`: `RegionId` (`string`) — **required** (must exist in `soundMap[soundId].smartLoop.regions`).
+  - `edges`: `IMusicTransitionEdge[]` — **required** in `schema.json` L1704 (may be `[]`).
+  - `activeSnapshot`: `SnapshotId` (`string`) — optional (must exist in `config.snapshots`).
+- **`IMusicTransitionEdge` (`IMusicFSMConfig.ts` L25–33; `schema.json` L1652–1681) — 4 required, 3 optional:**
+  - `targetState`: `MusicStateId` (`string`) — **required** (must exist in `musicFSM.states`).
+  - `conditions`: `IConditionConfig[]` — **required** (logical AND of flat RTPC predicates using **`param`**, `operator`, `value`, optional `hysteresis`).
+  - `syncRule`: `QuantizeType` — **required** (all 5 `QuantizeType` forms).
+  - `interruptable`: `boolean` — **required** (exact spelling **`interruptable`**, not `interruptible`).
+  - `crossfadeDuration`: `Milliseconds` (`number`) — optional.
+  - `transitionRegionName`: `RegionId` (`string`) — optional (must exist in `soundMap[states[targetState].soundId].smartLoop.regions` when non-empty).
+  - `stingerId`: `SoundId` (`string`) — optional (must exist in `config.soundMap`).
+- **No edge `priority` field exists:** Precedence is strictly array order (`globalEdges` first, then `states[currentStateId].edges`; first edge whose `conditions` all pass wins — `MusicFsmEvaluator.ts` L8–28).
+
+**`ConsistencyChecker` (`MusicFSMRule.ts` L11–165) — Errors ONLY (ZERO Warnings):**
+- Early return when `musicFSM` is absent or `{}` (L15).
+- **Checked errors (with exact formats verified against `MusicFSMRule.test.ts`):**
+  - `musicFSM.initialState` required string (L20) and key in `fsm.states` (L28–30: `'musicFSM.initialState "<id>" is missing from states dictionary.'`).
+  - `musicFSM.globalEdges` required array (L21); `musicFSM.states` required object (L23–25: `'musicFSM.states must be an object.'`).
+  - Per state `node`: object check (L47–49); `soundId` required string existing in `soundMap` (L52–55) and satisfying `isSmartLoop` (L64–68: `'<nodePath>.soundId "<id>" is linked to MusicFSM, but its config type in soundMap is NOT smartLoop.'`); `sequencerRegion` required string existing in `soundCfg.smartLoop.regions` (L57–62); optional `activeSnapshot` string existing in `config.snapshots` (L71–79: `'<nodePath>.activeSnapshot "<snap>" does not exist in global snapshots configuration.'`); `edges` optional array (`assertArray(..., true)` L81 — softer than `schema.json` L1704).
+  - Per edge (`validateMusicEdge` L90–164): object check (L96–98); `targetState` required string existing in `fsm.states` (L101–107: `'<path>.targetState "<id>" points to a non-existent state node.'`, returns early if missing); `syncRule` validated via `QuantizeRule` (`required: true`, L109); non-empty `transitionRegionName` checked against `soundMap[targetNode.soundId].smartLoop.regions` (L111–136); optional `stingerId` string checked against `config.soundMap` only (L138–144 — does not check `manifest`); `conditions` required array of objects (L146–155) where each `cond.param` is a required string checked **unconditionally** against `context.config.rtpcManifest` (L157–161: `'<condPath>.param "<param>" is missing from global RTPCManifest.'` — **fires even when `rtpcManifest` is omitted or empty `{}`, unlike `SwitchSoundRule`/`EventsRule`/`SmartLoopRule`!**).
+- **Confirmed `MusicFSMRule` validation gaps (vs. `schema.json` and runtime):**
+  1. Never checks `node.id` (required by `schema.json` L1704; runtime assigns `this.state.currentStateId = targetNode.id` at `MusicConductor.ts` L162, so a mismatched `node.id !== stateId` corrupts FSM state!).
+  2. Never checks `edge.interruptable` (required boolean in `schema.json` L1680) or `edge.crossfadeDuration` (type / `>= 0`).
+  3. Never checks `cond.operator`, `cond.value`, or `cond.hysteresis` inside `edge.conditions[i]`.
+  4. Never rejects empty `conditions: []` (which vacuously evaluates to `true` every tick!).
+
+**Runtime Behavior & Critical `MusicConductor` Quirks (`7dfbcb35`):**
+- **Lifecycle & API (`AudioEngine.ts` L120, L186–190, L767–770, L845–847):** Instantiated and ticked at `MusicConductor.TICK_DIVIDER = 1` only when `config.musicFSM` is present. Does **not** auto-start; host calls `audio.conductor.start()`. `AudioEngine.conductor` exposes only `start()` (omits `MusicConductor.stop()` L67–78) and is omitted from the `IAudioEngine` interface. No `EventAction` controls the conductor, and `_hotReloadConfig()` does not reload `musicFSM`.
+- **Quirk 1 — `condition.hysteresis` is IGNORED in `MusicConductor` (`MusicConductor.ts` L105–108):** `checkCondition` calls `ConditionEvaluator.evaluate(value, cond.operator, cond.value)` with only 3 arguments (dropping `cond.hysteresis` and `previouslyMet`). Studio preflight should emit a quirk warning if `hysteresis` is authored on a `musicFSM` edge condition.
+- **Quirk 2 — `globalEdges` self-retriggering & vacuous empty `conditions: []` (`MusicFsmEvaluator.ts` L8–42; `MusicConductor.ts` L95–102):** `evaluateEdges()` does **not** skip `edge.targetState === currentStateId`, and `evaluateConditions([])` returns `true` unconditionally. An edge with `conditions: []` or a `globalEdge` whose condition remains true in `targetState` will re-fire `executeTransition()` on every tick! Studio preflight should warn (or error) on empty `conditions: []` and warn on `globalEdges` that can self-retrigger.
+- **Quirk 3 — Multi-`SmartLoop` (`soundId`) FSM transitions do not work at runtime (`MusicConductor.ts` L110–163; `Sequencer.ts` L107–108):** `executeTransition()` calls `sequencer.transitionTo({ soundId: targetNode.soundId, ... })` without stopping `currentNode.soundId` or calling `playLoop` on an idle `targetNode.soundId`. Because `Sequencer.transitionTo()` returns early when `track.state === LoopState.IDLE`, switching between two different `SmartLoop` tracks silently fails while the old track keeps looping. All states in a `musicFSM` at `7dfbcb35` should share a single `SmartLoop` `soundId` (as in `examples/audio-config/MusicFSM.ts`); Studio preflight should warn if states reference multiple distinct `soundId`s.
+- **Quirk 4 — Quantized stinger & `activeSnapshot` timing race (`MusicConductor.ts` L116–160; `Sequencer.ts` L115, L174):** `executeTransition()` calls `sequencer.transitionTo(...)` *before* calling `sequencer.playStinger(...)` (L128) and `sequencer.getPlaybackInfo(currentNode.soundId)` (L135). When `syncRule` schedules more than `lookaheadWindowSec` (`0.1` s) ahead, `transitionTo()` leaves `track.state === LoopState.TRANSITIONING`, for which `getPlaybackInfo()` (L174) returns `null`! Consequently, the stinger fires immediately (`delay: 0`) and `pendingMixer.executionTime` falls back to `currentTime` (activating `activeSnapshot` on the next tick instead of on the quantized beat/bar).
+- **Quirk 5 — Mixer layer `'music_fsm'` (`MusicConductor.ts` L19–20, L54–60, L86–92):** `activeSnapshot` activates on layer `'music_fsm'` at priority `100` (`PRIORITY.OVERLAY`), fade `0` ms on `start()` and `edge.crossfadeDuration ?? 0` ms on transitions. Transitioning to a state without `activeSnapshot` (or calling `stop()`) never clears `'music_fsm'`. Also `state.isTransitioning` is only set when `targetNode.activeSnapshot` is defined (L159).
+
+---
+
+### 13.4 `Scatterer.sync` (Deferred from M6 → M8)
+
+**Audited Console sources (`7dfbcb35`):**
+- `packages/engine/src/Domain/Configuration/Ports/ISoundConfig.ts` (`IScattererSyncConfig` L131–134, `IScattererSoundConfig` L136–147)
+- `packages/mcp-server/generated/schema.json` (`IScattererSoundConfig` L894–975, `IScattererSyncConfig` L976–987, `QuantizeType` L643–691)
+- `packages/engine/src/Domain/Validation/Rules/ScattererSoundRule.ts` (L37–63) & `__tests__/ScattererSoundRule.test.ts`, `QuantizeRule.ts` (L7–75)
+- `packages/engine/src/Domain/Orchestration/ScattererOrchestrator.ts` (L42, L68–71, L113–142)
+
+**Contract Summary & Completeness Check:**
+- **Completeness from M6:** `sync` is the **only** `IScattererSoundConfig` field still unimplemented after M6/M7 (all other fields — `isScatterer`, `sources`, `spawnRate`, `scatterDistance`, `maxPolyphony`, plus inherited `IBaseSoundConfig` caveats — were audited in Section 11.4). In `studio-core`, `ScattererSyncConfig` (`crates/studio-core/src/scenegrid/model.rs` L738–743) currently stores `quantize: serde_json::Value` as a lossless placeholder and upgrades to strongly typed `QuantizeType` in M8.1a.
+- **Exact wire shape (`schema.json` L976–987, `"required": ["quantize", "referenceTrackId"]`):**
+  - `quantize`: `QuantizeType` (`"Immediate" | "NextBeat" | "NextBar" | { "type": "NextGridDivision", "division": "1/4" | "1/8" | "1/16" | "1/32" } | { "type": "ExactPulse", "pulseOffset": number }`).
+  - `referenceTrackId`: `SoundId` (`string`).
+- **Validation (`ScattererSoundRule.ts` L37–63):** Validates `sync.quantize` via `QuantizeRule` (`required: true`, L42) and unconditionally requires `sync.referenceTrackId` to exist in `soundMap` AND satisfy `isSmartLoop` (even when `quantize === "Immediate"`). Zero warnings.
+- **Runtime behavior (`ScattererOrchestrator.ts` L68–71, L113–142):** Draws `rawNextTime = currentTimeMs + prng.nextRange(minMs, maxMs)`. When `sync.quantize !== 'Immediate'`, calls `sequencer.getPlaybackInfo(referenceTrackId)` and snaps `rawNextTime / 1000` onto the reference track's `AudioGrid` across all 4 quantized modes (`NextBar`, `NextBeat`, `NextGridDivision`, `ExactPulse`). Falls back silently to unsnapped `rawNextTime` if the reference `SmartLoop` is `IDLE` or `TRANSITIONING` (`getPlaybackInfo()` returns `null`). Note that `spawn()` triggers `router.play()` on `tick()` without a Web Audio `when` lookahead timestamp, so timing accuracy is quantized to `EngineTicker` tick granularity.
+
+---
+
+### 13.5 Remaining `EventAction` Variants (Music Actions & 16-Variant Completeness Audit)
+
+**Audited Console sources (`7dfbcb35`):**
+- `packages/engine/src/Domain/Configuration/Ports/IEventConfig.ts` (`IBaseEventAction` L20–25, `IStartLoopAction` L54–58, `IStopLoopAction` L60–63, `IMusicTransitionAction` L65–71, `IPlayStingerAction` L73–78, `EventAction` L118–134)
+- `packages/engine/src/Domain/Orchestration/Ports/ISequencer.ts` (`TransitionBlendMode` L19, `ITransitionToParameters` L21–26, `TransitionOptions` L28–37)
+- `packages/mcp-server/generated/schema.json` (`EventAction` L1026–1077, `IStartLoopAction` L1235–1265, `IStopLoopAction` L1266–1293, `IMusicTransitionAction` L1294–1330, `TransitionOptions` L1331–1360, `IAudioGrid` L1361–1372, `TransitionBlendMode` L1373–1376, `IPlayStingerAction` L1377–1410)
+- `packages/engine/src/Domain/Validation/Rules/EventsRule.ts` (L38–99, L152–221, L284–285), `QuantizeRule.ts` (L7–75)
+- `packages/engine/src/Domain/Orchestration/AudioEventOrchestrator.ts` (L87–104, L132–165, L181–202, L232–251), `Sequencer.ts` (L57–173, L214–384), `AudioRouter.ts` (L147–151)
+
+**Completeness Verification (`7dfbcb35`):**
+- The `EventAction` union contains **exactly 16 variants** across `IEventConfig.ts` L118–134, `schema.json` L1026–1077, `EventsRule.ts` L103–286, and `AudioEventOrchestrator.ts` L216–277:
+  - **12 already implemented (M1/M3/M7):** `play`, `stop`, `pause`, `resume`, `set_rtpc`, `set_mixer_state`, `add_mixer_modifier`, `remove_mixer_modifier`, `trigger_event`, `load_bank`, `unload_bank`, `cancel_pending`.
+  - **4 remaining M8 music actions (no other variants exist):** `start_loop`, `stop_loop`, `music_transition`, `play_stinger`. *(No conductor or MusicFSM event actions exist at `7dfbcb35`.)*
+
+**M8 Music Event Action Contract Table:**
+
+| Action `type` | Required JSON fields | Optional JSON fields *(beyond base `delay`, `probability`, `condition`, `tags`)* | `EventsRule` Errors *(0 warnings for all 4)* | Runtime / Schema Nuances (`7dfbcb35`) |
+|---|---|---|---|---|
+| `start_loop` | `type`, `target` (`SoundId`), `startRegion` (`RegionId`) | — | `target` or `startRegion` missing/non-string *(does NOT check `soundMap`, `isSmartLoop`, or `regions`!)* | Calls `sequencer.playLoop(target, startRegion)`. If `tags` present, pushes `target` into `trackedPlaybacks`, **but `isTrackedPlaybackStopped()` (L164) has an inverted `===` check**, removing running tagged loops after 1 tick so `cancel_pending` cannot stop them (only cancels delayed `start_loop` actions). |
+| `stop_loop` | `type`, `target` (`SoundId`) | — *(no `options`/`fadeOut`)* | `target` missing/non-string *(does NOT check `soundMap` or `isSmartLoop`!)* | Calls `sequencer.stopLoop(target)` (cancels scheduled regions immediately). |
+| `music_transition` | `type`, `target` (`SoundId`), `targetRegion` (`RegionId`) | `transitionRegionName?: RegionId`, `options?: TransitionOptions` *(see below)* | `target`/`targetRegion` missing/non-string; `transitionRegionName` non-string; `options` non-object; `options.quantize` via `QuantizeRule` (`required: false`); `crossfadeDuration`/`tailDuration` non-number; `interruptable` non-boolean; `offsetMode` not in `'None'\|'Relative'\|'Inverted'` *(does NOT check `soundMap`, `isSmartLoop`, `regions`, `quantizeInterval`, `blendMode`, `grid`, or negative durations!)* | Calls `sequencer.transitionTo(...)`. See `TransitionOptions` quirks below (`grid` crashes if serialized, `blendMode` is dead, `options: {...}` without `interruptable` defaults to non-interruptable!). |
+| `play_stinger` | `type`, `target` (`SoundId`) | `quantize?: QuantizeType`, `referenceTrackId?: SoundId` | `target` missing/non-string; `quantize` via `QuantizeRule` (`required: false`); `referenceTrackId` non-string *(does NOT check `target` or `referenceTrackId` exist — not even a warning!)* | Calls `sequencer.playStinger(target, quantize, referenceTrackId)`. Omitted `quantize` defaults to **`'NextBeat'`** (`Sequencer.ts` L147). Omitted `referenceTrackId` picks first `LOOPING` track; if none, plays immediately via `router.play(target, { delay: 0 })` (supports any sound kind). **Runtime bug (`Sequencer.ts` L168 + `AudioRouter.ts` L147–151):** passes absolute `ContextTime` into `router.play(..., { when: targetTime })`, where `AudioRouter` treats `options.when` as a relative delay and adds `currentTime` a second time! |
+
+**`music_transition.options` (`TransitionOptions`, `ISequencer.ts` L28–37; `schema.json` L1331–1376):**
+1. `quantize?: QuantizeType` — runtime default `'Immediate'`.
+2. `quantizeInterval?: Beats` (`number`) — beat/bar multiplier for `'NextBeat'`/`'NextBar'` (`Sequencer.ts` L224, L314; default `1`; unvalidated by `EventsRule`).
+3. `crossfadeDuration?: Milliseconds` (`number`) — runtime fallback `0` for `'Immediate'`, else `smartLoop.crossfade ?? 0` (`Sequencer.ts` L244–249).
+4. `tailDuration?: Milliseconds` (`number`) — when defined, overrides crossfade fade-out and stops outgoing voice at `targetTime + tailDuration` (`Sequencer.ts` L289–294).
+5. `interruptable?: boolean` — **default trap (`Sequencer.ts` L105, L109):** `options = { interruptable: true, quantize: 'Immediate' }` applies *only* when the entire `options` object is omitted (`undefined`). Passing `options: { quantize: 'NextBar' }` without `interruptable` evaluates `!options.interruptable === true` (non-interruptable). Studio should either always emit explicit `interruptable` when `options` is present or surface its effective default clearly in UI/docs.
+6. `offsetMode?: "None" | "Relative" | "Inverted"` — phase-matches target region start offset (`Sequencer.ts` L330–356; default `'None'`).
+7. `blendMode?: "overlap" | "crossfade"` (`TransitionBlendMode`) — **dead field at `7dfbcb35`** (zero runtime consumers; unvalidated by `EventsRule`).
+8. `grid?: IAudioGrid` (`schema.json` L1346–1348, L1361–1372) — **runtime-only class/interface!** `schema.json` strips `IAudioGrid`'s methods and emits `{ ppqn, beatsPerBar }`, which **crashes `Sequencer.ts` L234/L314 at runtime** (`grid.getNextBarTime is not a function`). **Studio must never author or emit `options.grid`.**
+
+**Interaction with `delay`, `probability`, `condition`, `tags`, and `quantize`:**
+- All 4 music actions inherit `IBaseEventAction` (`delay >= 0`, `probability` in `[0, 1]`, `condition`, `tags: string[]`). `AudioEventOrchestrator` evaluates `condition` -> `probability` -> `delay` on `postEvent()` before invoking `Sequencer`, so `quantize` resolves *after* any `delay` expires.
+- `quantize` is **not** a base-action field; it exists only on `music_transition.options.quantize` and `play_stinger.quantize` (not on `start_loop` or `stop_loop`).
+- `cancel_pending` cancels delayed actions for all 4 music actions via `tags`, does not track active voices spawned by `play_stinger` or `music_transition`, and fails to stop already-running tagged `start_loop` tracks after 1 tick due to the inverted `isTrackedPlaybackStopped()` bug above.
+
+---
+
+### 13.6 Export Formats, Split Reassembly, ES/TS Barrel, `SceneGridRegistry` & `verify.mjs`
+
+**Audited Console sources (`7dfbcb35`):**
+- `examples/audio-config/index.ts` (L1–9), `examples/audio-config/MusicFSM.ts` (L1–82), `examples/main.ts` (L5–48)
+- `packages/engine/README.md` (L25–62)
+- `packages/engine/src/Application/Ports/SceneGridRegistry.ts` (L1–9)
+- `packages/engine/src/Application/Ports/IAudioEngine.ts` (L44–166), `AudioEngine.ts` (L142–190)
+- Studio harness: `tools/compat-verify/verify.mjs` (`assembleSplitPayload` L53–80, `POSITIVE_FIXTURES` L9–15)
+
+**1. `SceneGridRegistry` Completeness Check (`SceneGridRegistry.ts` L1–9):**
+- Exact 5 recognized keys ONLY: `SoundIds`, `EventIds`, `BankIds`, `SnapshotIds`, `GameParamIds`.
+- **No `MusicStateIds`, `RegionIds`, or `BusIds` keys exist at `7dfbcb35`.** `SmartLoop` IDs automatically flow into `SoundIds: keyof typeof SoundMap`. Studio must **not** add any extra keys to `declare module '@scene-grid/engine' { export interface SceneGridRegistry { ... } }`.
+
+**2. Cross-Format Emission & Backward-Compatibility Rules (M1–M7 Byte-Identity):**
+- **Combined JSON (`scenegrid.config.json`):**
+  - `soundMap` emits `SmartLoop` entries (with 4-element `[startSample, endSample, preEntry, tail]` regions) and `Scatterer.sync`.
+  - `manifest`, `precalculatedSizes`, and `banks` include `SmartLoop` assets identically to `Leaf`.
+  - `events` emits typed `start_loop`, `stop_loop`, `music_transition`, `play_stinger` actions.
+  - Top-level `"musicFSM"`: emitted **only** when `project.music_fsm` is `Some(...)`; **omitted completely** when `None`.
+  - Top-level `"sequencer"`: `{ "ppqn": <96|192|480|960> }` emitted **only** when configured; **omitted completely** when `None`.
+- **Split JSON:**
+  - Existing 7 core files + conditional `rtpc-manifest.json` (M7).
+  - **New conditional file: `music-fsm.json`** (matching Section 6 Decision #3.2) — emitted **only** when `project.music_fsm` is `Some(...)`; omitted when `None` so M1–M7 Split exports remain byte-identical.
+  - **No `sequencer.json`:** `examples/audio-config/` has no `sequencer.json`; `sequencer.ppqn` is a top-level engine scalar option alongside `ramQuotaMb`, `globalVoiceLimit`, and `seed` (emitted in Combined JSON only; host apps using Split JSON pass `sequencer: { ppqn }` directly to `new AudioEngine(...)`).
+- **ES / TypeScript Barrel:**
+  - **New conditional module: `MusicFSM.ts`** (`export default <json> as const;`, matching `examples/audio-config/MusicFSM.ts`) and conditional `export { default as MusicFSM } from './MusicFSM.js';` in `index.ts` (matching `examples/audio-config/index.ts` L7) — emitted **only** when `project.music_fsm` is `Some(...)`.
+  - **No `Sequencer.ts`:** None exists in `examples/audio-config/` or `packages/engine/README.md`.
+  - Opt-in `SceneGridRegistry` augmentation remains unchanged (exact 5 keys).
+
+**3. Required `tools/compat-verify/verify.mjs` Updates in M8 (`M8.3`):**
+- Update `assembleSplitPayload(splitDir, combinedRef)` (L53–80) to:
+  1. Conditionally load `music-fsm.json` when present on disk:
+     ```js
+     const musicFsmPath = path.join(splitDir, 'music-fsm.json');
+     if (fs.existsSync(musicFsmPath)) {
+         payload.musicFSM = readJson(musicFsmPath);
+     }
+     ```
+  2. Forward `combinedRef.sequencer` alongside `ramQuotaMb`, `globalVoiceLimit`, and `seed` (L69–77):
+     ```js
+     if (combinedRef.sequencer && typeof combinedRef.sequencer === 'object') {
+         payload.sequencer = combinedRef.sequencer;
+     }
+     ```
+- Append the new M8 positive fixture(s) (e.g., `'m8-music-and-smartloop'`) to `POSITIVE_FIXTURES` (L9–15).
+
+---
+
+### 13.7 Contract Drift & Engine Quirks Summary, Safe Rename Matrix & M8 Implementation Plan
+
+#### Confirmed Contract Drift & Engine Quirks at `7dfbcb35`
+
+| # | Area | Drift / Quirk | Exact `7dfbcb35` Citations | Studio M8 Mitigation |
+|---|---|---|---|---|
+| 1 | `SmartLoop.regions` | `schema.json` requires `minItems: 4, maxItems: 4`, whereas TS, `SmartLoopRule`, and `examples/audio-config/SoundMap.ts` allow 2..4 elements | `schema.json` L544, L563; `ISoundConfig.ts` L81; `SmartLoopRule.ts` L26–44; `SoundMap.ts` L73–81 | Always emit 4-element `[startSample, endSample, preEntryMs, tailMs]` tuples (defaulting omitted `preEntry`/`tail` to `0`). |
+| 2 | `SmartLoop` BPM default | Omitted `bpm` defaults to `120` in `getPlaybackInfo()` vs. **`60`** in `calculateTransitionTargetTime()` | `Sequencer.ts` L183 vs. L236 | Preflight warns when `bpm` is omitted (or UI defaults explicit `120`). |
+| 3 | `SmartLoop` sample rate | `Sequencer` divides sample indices by `AudioContext.sampleRate` (`44_100`), not source WAV sample rate | `AudioEngine.ts` L475; `SoundController.ts` L345–347; `Sequencer.ts` L344, L555 | Preflight warns if a `SmartLoop` WAV asset has `sample_rate != 44_100`. |
+| 4 | `SmartLoopRule` gaps | Ignores `beatsPerBar`, empty `regions: {}`, negative durations/samples, unknown magnet `region`/`targetRegion`/`transitionRegionName`, and `condition.operator` enum | `SmartLoopRule.ts` L17–121 | Studio preflight validates all of these strictly. |
+| 5 | `sequencer.ppqn` | Absent from `IConsistencyCheckerPayload` (unvalidated by `ConsistencyChecker`); enforced only by `schema.json` enum `[96, 192, 480, 960]` | `IConsistencyCheckerPayload.ts` L12–23; `schema.json` L49–57 | Model as a 4-variant Rust enum (`96 \| 192 \| 480 \| 960`); omit `sequencer` when unset. |
+| 6 | `musicFSM` `{}` & `MusicFSMRule` gaps | Empty `{}` passes `MusicFSMRule` but fails `schema.json`; `MusicFSMRule` skips `node.id` (yet runtime assigns `currentStateId = targetNode.id`), allows omitted `node.edges`, skips `edge.interruptable`/`crossfadeDuration`/`conditions[].operator`/`.value`/`.hysteresis`, and checks `rtpcManifest[cond.param]` **unconditionally** even when `rtpcManifest` is empty | `MusicFSMRule.ts` L15, L47–163; `schema.json` L1628–1705; `MusicConductor.ts` L162 | Omit `musicFSM` when absent; enforce `node.id == stateId`, always emit `edges: []` & `interruptable`, enforce `rtpcManifest` membership unconditionally for FSM conditions, and validate full `IConditionConfig`. |
+| 7 | `MusicConductor` hysteresis | `checkCondition()` passes only `(value, operator, target)` — `condition.hysteresis` is ignored at runtime | `MusicConductor.ts` L105–108 | Preflight emits quirk warning when `hysteresis` is set on a `musicFSM` condition. |
+| 8 | `MusicConductor` self-retrigger & empty `conditions` | `evaluateEdges()` does not guard `targetState === currentStateId` on `globalEdges`, and `conditions: []` vacuously returns `true` every tick | `MusicFsmEvaluator.ts` L8–42; `MusicConductor.ts` L95–102 | Preflight errors/warns on empty `conditions: []` and warns on potentially self-retriggering `globalEdges`. |
+| 9 | Multi-`SmartLoop` `musicFSM` | `executeTransition()` calls `transitionTo(targetNode.soundId)` without stopping old track or starting idle target track -> cross-`SmartLoop` transitions silently fail | `MusicConductor.ts` L110–125; `Sequencer.ts` L107–108 | Preflight warns when `musicFSM.states` reference more than one distinct `soundId`. |
+| 10 | `MusicConductor` quantized stinger/snapshot race | `transitionTo()` sets `LoopState.TRANSITIONING` (>100 ms ahead), causing subsequent `getPlaybackInfo()` to return `null` -> stinger fires immediately and `activeSnapshot` activates next tick | `MusicConductor.ts` L116–160; `Sequencer.ts` L115, L159, L174 | Documented upstream runtime quirk; no schema workaround exists. |
+| 11 | `music_transition.options` | `options.grid` crashes at runtime if deserialized from JSON; `options.blendMode` is dead; passing `options: {...}` without `interruptable` flips default from `true` to `false`; `'Immediate'` ignores `smartLoop.crossfade` | `schema.json` L1331–1376; `Sequencer.ts` L105, L109, L234, L244–249 | Never emit `options.grid`; avoid/warn on dead `blendMode`; emit explicit `interruptable` whenever `options` is present (or document default). |
+| 12 | `EventsRule` & `AudioEventOrchestrator` music action bugs | `EventsRule` skips `soundMap`/`isSmartLoop`/`regions` checks on all 4 music actions; `isTrackedPlaybackStopped()` has inverted `===` for tagged `start_loop`; `playStinger()` passes absolute `targetTime` to `AudioRouter.play({ when })` which adds `currentTime` again | `EventsRule.ts` L152–221; `AudioEventOrchestrator.ts` L160–165; `Sequencer.ts` L168; `AudioRouter.ts` L147–151 | Studio preflight validates `target`/`referenceTrackId` (`SmartLoop` where required) and region existence; document the two upstream runtime bugs. |
+| 13 | `Scatterer.sync` | `getPlaybackInfo()` returns `null` while reference `SmartLoop` is `TRANSITIONING` (falls back to unsnapped spawn), and spawns run on ticker ticks without `when` lookahead | `ScattererOrchestrator.ts` L68–71, L117–142; `Sequencer.ts` L174 | Documented runtime behavior; `ScattererSoundRule` strictly requires `SmartLoop` `referenceTrackId`. |
+
+#### Safe Rename Impact Matrix for M8
+
+All updates below must execute atomically inside a single `StudioCore` Undo/Redo transaction:
+
+| Operation | Existing / New | Complete M8 Reference Sites to Update |
+|---|---|---|
+| `rename_bus(old_id, new_id)` | Update existing | `sounds.<id>.bus_id` for `SoundKind::SmartLoop` (alongside `Leaf`/`Layered`/`Container`/`Switch`). |
+| `rename_sound(old_id, new_id)` | Update existing | (1) `sounds.<id>` key + **`explicit_stem_mapping = asset_stem != new_id` guard extended to `SoundKind::SmartLoop`** (not just `Leaf`); (2) `banks.<bankId>.sounds[]`; (3) `sounds.<id>.scatterer.sync.reference_track_id`; (4) `events.<eventId>.actions[i].target` for `StartLoop`, `StopLoop`, `MusicTransition`, `PlayStinger`; (5) `events.<eventId>.actions[i].reference_track_id` for `PlayStinger`; (6) `music_fsm.states.<stateId>.sound_id`; (7) `music_fsm.global_edges[i].stinger_id` and `music_fsm.states.<stateId>.edges[i].stinger_id`. |
+| `rename_bank(old_id, new_id)` | Unchanged | No new M8 references (`banks` already holds `SmartLoop` sound IDs). |
+| `rename_snapshot(old_id, new_id)` | Update existing | `music_fsm.states.<stateId>.active_snapshot`. |
+| `rename_event(old_id, new_id)` | Unchanged | No new M8 references. |
+| `rename_rtpc(old_id, new_id)` | Update existing | (1) `sounds.<id>.smart_loop.magnets[i].condition.param`; (2) `music_fsm.global_edges[i].conditions[j].param`; (3) `music_fsm.states.<stateId>.edges[i].conditions[j].param`. |
+| `rename_music_state(old_id, new_id)` | **New (Required)** | (1) `music_fsm.states` map key + `states[new_id].id = new_id`; (2) `music_fsm.initial_state`; (3) `music_fsm.global_edges[i].target_state`; (4) `music_fsm.states.<any>.edges[i].target_state`. |
+| `rename_smart_loop_region(sound_id, old_region_id, new_region_id)` | **New (Recommended)** | Scoped to `sound_id`: (1) `sounds[sound_id].smart_loop.regions` map key; (2) `sounds[sound_id].smart_loop.magnets[i].region`, `.target_region`, and `.transition_region_name`; (3) `StartLoop.start_region` where `target == sound_id`; (4) `MusicTransition.target_region` and `.transition_region_name` where `target == sound_id`; (5) `music_fsm.states[s].sequencer_region` where `state.sound_id == sound_id`; (6) `music_fsm.global_edges[i].transition_region_name` and `states[s].edges[i].transition_region_name` where `states[edge.target_state].sound_id == sound_id`. |
+| *(Magnets)* | **Not needed** | `IMagnetConfig[]` is an anonymous array without IDs; index-based add/update/remove/reorder suffices. |
+
+#### Recommended Dependency-Ordered M8 Implementation Split
+
+1. **`M8.1a` — `studio-core` SmartLoop, `QuantizeType`, `sequencer.ppqn` & `Scatterer.sync`:**
+   - Model (`scenegrid/model.rs`): Add `QuantizeType`, `GridDivision`, `SmartLoopOffsetMode`, `SmartLoopRegion`, `SmartLoopMagnetConfig`, `SmartLoopConfig`, `SequencerPpqn` (`96 | 192 | 480 | 960`), upgrade `ScattererSyncConfig.quantize` from `serde_json::Value` to `QuantizeType`, add `smart_loop: Option<SmartLoopConfig>` on `SoundConfig`, add `sequencer_ppqn: Option<SequencerPpqn>` on `ExportSettings`.
+   - Validation (`scenegrid/validation.rs`): Implement `QuantizeRule`, `SmartLoopRule`, `Scatterer.sync` validation, and quirk warnings (missing `bpm`, `sample_rate != 44_100`).
+   - Export (`scenegrid/export.rs`): Include `SmartLoop` in WAV planning/`sound-manifest.json`/`audio-sizes.json`/`aliases.json`/1-bank checks; always emit 4-element region tuples `[start, end, preEntry, tail]`; emit `Scatterer.sync` and optional Combined-JSON `sequencer: { ppqn }`.
+   - Operations & Safe Rename (`lib.rs`, `operations.rs`): Add SmartLoop/region/magnet CRUD, `rename_smart_loop_region`, and update `rename_bus`/`rename_sound`/`rename_rtpc` + unit tests.
+2. **`M8.1b` — `studio-mcp` & `studio-desktop` SmartLoop, `sequencer.ppqn` & `Scatterer.sync`:**
+   - `studio-mcp`: Expose SmartLoop, region/magnet, `rename_smart_loop_region`, `Scatterer.sync`, and `sequencer.ppqn` tools via `McpAdapter` -> `StudioCore`.
+   - `studio-desktop`: Add SmartLoop inspector (WAV stem, bus, bank, BPM, beats/bar, crossfade, regions & magnets editors), Scatterer `sync` editor, and Export `sequencer.ppqn` selector via `DesktopController`.
+3. **`M8.2a` — `studio-core` `musicFSM`, Typed Music Event Actions & Cross-Format Export:**
+   - Model (`scenegrid/model.rs`): Add `MusicFsmConfig`, `MusicStateNode`, `MusicTransitionEdge`, `MusicTransitionOptions` (excluding runtime-only `grid`); replace deferred `StartLoop`/`StopLoop`/`MusicTransition`/`PlayStinger` `extra` maps with strongly typed variants (preserving backward-compatible `.studio.json` loading).
+   - Validation (`scenegrid/validation.rs`): Implement `MusicFSMRule` (including unconditional `rtpcManifest` lookup) + music event action reference/region checks + quirk warnings (`hysteresis` ignored in FSM, empty `conditions`, self-retriggering `globalEdges`, multi-`SmartLoop` FSM, dead `blendMode`).
+   - Export (`scenegrid/export.rs`): Emit `musicFSM` in Combined JSON, conditional `music-fsm.json` in Split JSON, and conditional `MusicFSM.ts` + `index.ts` re-export in ES/TS Barrel (leaving `SceneGridRegistry` at its exact 5 keys).
+   - Operations & Safe Rename (`lib.rs`, `operations.rs`): Add `musicFSM` state/edge/globalEdge CRUD, `rename_music_state`, and update `rename_sound`/`rename_snapshot`/`rename_rtpc`/`rename_smart_loop_region`.
+4. **`M8.2b` — `studio-mcp` & `studio-desktop` `musicFSM` & Music Event Actions:**
+   - `studio-mcp`: Expose `musicFSM` CRUD, `rename_music_state`, and typed music event action mutations via `McpAdapter` -> `StudioCore`.
+   - `studio-desktop`: Add `Music FSM` authoring panel (initial state, states, local & global edges) and typed editors for `start_loop`, `stop_loop`, `music_transition`, and `play_stinger` in Events.
+5. **`M8.3` — M8 Golden/Negative Fixtures, `verify.mjs` Split Update & Pinned Compatibility Verification:**
+   - Update `tools/compat-verify/verify.mjs` `assembleSplitPayload()` (`music-fsm.json` + `combinedRef.sequencer`) and `POSITIVE_FIXTURES`.
+   - Add `m8-music-and-smartloop` golden fixture + negative tests; run `verify.mjs --console-dir ../scenegrid-console --fail-on-warnings` (fixtures + real exported Combined & Split `--package-dir`), `tsc --noEmit --strict` on generated TS barrels (including opt-in `SceneGridRegistry`), and sync `docs/COMPATIBILITY-VERIFICATION.md`, `docs/GETTING-STARTED.md`, and `docs/MCP-SERVER.md`.
