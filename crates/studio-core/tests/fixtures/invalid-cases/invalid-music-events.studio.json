@@ -1,0 +1,101 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "invalid-music-events"
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    }
+  },
+  "sounds": {
+    "hit": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "hit"
+    },
+    "theme": {
+      "kind": "smart_loop",
+      "bus_id": "master",
+      "asset_stem": "theme",
+      "smart_loop": {
+        "regions": {
+          "explore": [
+            0,
+            4410,
+            0.0,
+            0.0
+          ]
+        },
+        "bpm": 120.0
+      }
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": [
+        "hit",
+        "theme"
+      ]
+    }
+  },
+  "snapshots": {},
+  "events": {
+    "bad_music_actions": {
+      "actions": [
+        {
+          "type": "start_loop",
+          "target": "hit",
+          "start_region": "explore"
+        },
+        {
+          "type": "start_loop",
+          "target": "theme",
+          "start_region": "missing_start"
+        },
+        {
+          "type": "stop_loop",
+          "target": "hit"
+        },
+        {
+          "type": "music_transition",
+          "target": "theme",
+          "target_region": "missing_target",
+          "transition_region_name": "missing_bridge",
+          "options": {
+            "quantize": {
+              "type": "ExactPulse",
+              "pulseOffset": -1.0
+            },
+            "quantize_interval": 0.0,
+            "crossfade_duration": -5.0,
+            "tail_duration": -2.0,
+            "interruptable": true
+          }
+        },
+        {
+          "type": "play_stinger",
+          "target": "missing_stinger",
+          "quantize": "Immediate",
+          "reference_track_id": "hit"
+        }
+      ]
+    }
+  },
+  "assets": {
+    "hit": {
+      "stem": "hit",
+      "duration_sec": 0.0625,
+      "channels": 1,
+      "sample_rate": 48000
+    },
+    "theme": {
+      "stem": "theme",
+      "duration_sec": 1.0,
+      "channels": 1,
+      "sample_rate": 44100
+    }
+  }
+}

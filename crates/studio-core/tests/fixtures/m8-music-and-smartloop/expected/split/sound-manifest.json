@@ -1,0 +1,14 @@
+{
+  "grain_spark": {
+    "url": "assets/grain_spark.wav",
+    "priority": "low"
+  },
+  "music_theme": {
+    "url": "assets/music_theme.wav",
+    "priority": "low"
+  },
+  "stinger_hit": {
+    "url": "assets/stinger_hit.wav",
+    "priority": "low"
+  }
+}

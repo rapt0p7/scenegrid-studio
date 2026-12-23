@@ -1,0 +1,248 @@
+{
+  "manifest": {
+    "grain_spark": {
+      "url": "assets/grain_spark.wav",
+      "priority": "low"
+    },
+    "music_theme": {
+      "url": "assets/music_theme.wav",
+      "priority": "low"
+    },
+    "stinger_hit": {
+      "url": "assets/stinger_hit.wav",
+      "priority": "low"
+    }
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    },
+    "music": {
+      "gain": 1.0,
+      "sends": {
+        "master": 1.0
+      }
+    },
+    "sfx": {
+      "gain": 1.0,
+      "sends": {
+        "master": 1.0
+      }
+    }
+  },
+  "snapshots": {
+    "battle_mix": {
+      "buses": {
+        "music": {
+          "gain": 1.0
+        },
+        "sfx": {
+          "gain": 0.85
+        }
+      }
+    }
+  },
+  "soundMap": {
+    "ambient_grains": {
+      "isScatterer": true,
+      "sources": [
+        "grain_spark"
+      ],
+      "spawnRate": [
+        400.0,
+        900.0
+      ],
+      "scatterDistance": [
+        2.0,
+        12.0
+      ],
+      "maxPolyphony": 4,
+      "sync": {
+        "quantize": "NextBeat",
+        "referenceTrackId": "music_theme"
+      }
+    },
+    "grain_spark": {
+      "busId": "sfx"
+    },
+    "music_theme": {
+      "busId": "music",
+      "smartLoop": {
+        "regions": {
+          "bridge": [
+            4410,
+            6615,
+            0.0,
+            0.0
+          ],
+          "combat": [
+            6615,
+            11025,
+            50.0,
+            150.0
+          ],
+          "explore": [
+            0,
+            4410,
+            0.0,
+            120.0
+          ]
+        },
+        "bpm": 120.0,
+        "beatsPerBar": 4.0,
+        "crossfade": 250.0,
+        "magnets": [
+          {
+            "region": "explore",
+            "targetRegion": "combat",
+            "condition": {
+              "param": "tension",
+              "operator": ">=",
+              "value": 0.75,
+              "hysteresis": 0.05
+            },
+            "quantize": {
+              "type": "NextGridDivision",
+              "division": "1/4"
+            },
+            "transitionRegionName": "bridge",
+            "crossfadeDuration": 180.0,
+            "tailDuration": 120.0,
+            "offsetMode": "Relative"
+          }
+        ]
+      }
+    },
+    "stinger_hit": {
+      "busId": "sfx"
+    }
+  },
+  "events": {
+    "enter_combat_music": {
+      "actions": [
+        {
+          "type": "music_transition",
+          "target": "music_theme",
+          "targetRegion": "combat",
+          "transitionRegionName": "bridge",
+          "options": {
+            "quantize": "NextBar",
+            "quantizeInterval": 1.0,
+            "crossfadeDuration": 250.0,
+            "tailDuration": 100.0,
+            "interruptable": true,
+            "offsetMode": "None"
+          }
+        },
+        {
+          "type": "play_stinger",
+          "target": "stinger_hit",
+          "quantize": "Immediate",
+          "referenceTrackId": "music_theme"
+        }
+      ]
+    },
+    "start_music": {
+      "actions": [
+        {
+          "type": "start_loop",
+          "target": "music_theme",
+          "startRegion": "explore"
+        }
+      ]
+    },
+    "stop_music": {
+      "actions": [
+        {
+          "type": "stop_loop",
+          "target": "music_theme"
+        }
+      ]
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": [
+        "grain_spark",
+        "music_theme",
+        "stinger_hit"
+      ]
+    }
+  },
+  "rtpcManifest": {
+    "combat_intensity": {
+      "attack": 100.0,
+      "release": 250.0,
+      "defaultValue": 0.0
+    },
+    "tension": {
+      "attack": 120.0,
+      "release": 300.0,
+      "defaultValue": 0.0
+    }
+  },
+  "musicFSM": {
+    "initialState": "explore",
+    "globalEdges": [
+      {
+        "targetState": "combat",
+        "conditions": [
+          {
+            "param": "combat_intensity",
+            "operator": ">=",
+            "value": 0.9
+          }
+        ],
+        "syncRule": {
+          "type": "ExactPulse",
+          "pulseOffset": 240
+        },
+        "interruptable": true,
+        "crossfadeDuration": 200.0,
+        "transitionRegionName": "bridge",
+        "stingerId": "stinger_hit"
+      }
+    ],
+    "states": {
+      "combat": {
+        "id": "combat",
+        "soundId": "music_theme",
+        "sequencerRegion": "combat",
+        "activeSnapshot": "battle_mix",
+        "edges": []
+      },
+      "explore": {
+        "id": "explore",
+        "soundId": "music_theme",
+        "sequencerRegion": "explore",
+        "edges": [
+          {
+            "targetState": "combat",
+            "conditions": [
+              {
+                "param": "tension",
+                "operator": ">=",
+                "value": 0.6
+              }
+            ],
+            "syncRule": "NextBar",
+            "interruptable": true,
+            "crossfadeDuration": 250.0,
+            "transitionRegionName": "bridge",
+            "stingerId": "stinger_hit"
+          }
+        ]
+      }
+    }
+  },
+  "precalculatedSizes": {
+    "grain_spark": 0.011444091796875,
+    "music_theme": 0.042057037353515625,
+    "stinger_hit": 0.011444091796875
+  },
+  "sequencer": {
+    "ppqn": 480
+  },
+  "ramQuotaMb": 32.0,
+  "globalVoiceLimit": 24
+}

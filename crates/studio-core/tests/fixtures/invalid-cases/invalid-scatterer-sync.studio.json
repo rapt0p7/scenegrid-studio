@@ -1,0 +1,72 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "invalid-scatterer-sync"
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    }
+  },
+  "sounds": {
+    "bad_sync_non_smartloop": {
+      "kind": "scatterer",
+      "scatterer": {
+        "sources": [
+          "leaf_sound"
+        ],
+        "spawn_rate": [
+          400.0,
+          800.0
+        ],
+        "sync": {
+          "quantize": {
+            "type": "ExactPulse",
+            "pulseOffset": -4.0
+          },
+          "reference_track_id": "leaf_sound"
+        }
+      }
+    },
+    "bad_sync_unknown": {
+      "kind": "scatterer",
+      "scatterer": {
+        "sources": [
+          "leaf_sound"
+        ],
+        "spawn_rate": [
+          400.0,
+          800.0
+        ],
+        "sync": {
+          "quantize": "NextBar",
+          "reference_track_id": "missing_track"
+        }
+      }
+    },
+    "leaf_sound": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "leaf_sound"
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": [
+        "leaf_sound"
+      ]
+    }
+  },
+  "snapshots": {},
+  "events": {},
+  "assets": {
+    "leaf_sound": {
+      "stem": "leaf_sound",
+      "duration_sec": 0.25,
+      "channels": 1,
+      "sample_rate": 48000
+    }
+  }
+}

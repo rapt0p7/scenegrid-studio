@@ -193,7 +193,7 @@ jobs:
         shell: bash
         run: |
           export_root="${RUNNER_TEMP}/compat-exports"
-          for fixture in minimal-valid multi-bus-basic m3-mixing-and-events m6-composite-sounds m7-rtpc-and-curves; do
+          for fixture in minimal-valid multi-bus-basic m3-mixing-and-events m6-composite-sounds m7-rtpc-and-curves m8-music-and-smartloop; do
             for variant in combined split; do
               node tools/compat-verify/verify.mjs \
                 --console-dir .compat-upstream \
@@ -224,7 +224,8 @@ jobs:
             "${export_root}/multi-bus-basic/ts-barrel/index.ts" \
             "${export_root}/m3-mixing-and-events/ts-barrel/index.ts" \
             "${export_root}/m6-composite-sounds/ts-barrel/index.ts" \
-            "${export_root}/m7-rtpc-and-curves/ts-barrel/index.ts"
+            "${export_root}/m7-rtpc-and-curves/ts-barrel/index.ts" \
+            "${export_root}/m8-music-and-smartloop/ts-barrel/index.ts"
 
       - name: Type-check opt-in SceneGridRegistry TS barrels against pinned Console
         shell: bash
@@ -232,7 +233,7 @@ jobs:
           export_root="${RUNNER_TEMP}/compat-exports"
           console_root="$(pwd)/.compat-upstream"
           tsc_bin="${console_root}/node_modules/.bin/tsc"
-          for fixture in m3-mixing-and-events m6-composite-sounds m7-rtpc-and-curves; do
+          for fixture in m3-mixing-and-events m6-composite-sounds m7-rtpc-and-curves m8-music-and-smartloop; do
             tsconfig="${export_root}/tsconfig.registry.${fixture}.json"
             cat > "${tsconfig}" <<EOF
           {
@@ -257,8 +258,9 @@ jobs:
             "${tsc_bin}" -p "${tsconfig}"
           done
 
-          golden_tsconfig="${export_root}/tsconfig.registry.m7-rtpc-and-curves-golden.json"
-          cat > "${golden_tsconfig}" <<EOF
+          for golden_fixture in m7-rtpc-and-curves m8-music-and-smartloop; do
+            golden_tsconfig="${export_root}/tsconfig.registry.${golden_fixture}-golden.json"
+            cat > "${golden_tsconfig}" <<EOF
           {
             "compilerOptions": {
               "noEmit": true,
@@ -274,19 +276,20 @@ jobs:
               }
             },
             "files": [
-              "$(pwd)/crates/studio-core/tests/fixtures/m7-rtpc-and-curves/expected/ts-barrel/index.ts"
+              "$(pwd)/crates/studio-core/tests/fixtures/${golden_fixture}/expected/ts-barrel/index.ts"
             ]
           }
           EOF
-          "${tsc_bin}" -p "${golden_tsconfig}"
+            "${tsc_bin}" -p "${golden_tsconfig}"
+          done
 
-      - name: Build studio-mcp and export M3, M6, and M7 projects over stdio JSON-RPC
+      - name: Build studio-mcp and export M3, M6, M7, and M8 projects over stdio JSON-RPC
         shell: bash
         run: |
           cargo build -p studio-mcp --bin studio-mcp --locked
           mcp_root="${RUNNER_TEMP}/compat-mcp-ws"
           rm -rf "${mcp_root}"
-          for fixture in m3-mixing-and-events m6-composite-sounds m7-rtpc-and-curves; do
+          for fixture in m3-mixing-and-events m6-composite-sounds m7-rtpc-and-curves m8-music-and-smartloop; do
             mcp_ws="${mcp_root}/${fixture}"
             mkdir -p "${mcp_ws}"
             cp -R "${RUNNER_TEMP}/compat-exports/_work/${fixture}/." "${mcp_ws}/"
@@ -335,7 +338,7 @@ jobs:
           console_root="$(pwd)/.compat-upstream"
           tsc_bin="${console_root}/node_modules/.bin/tsc"
 
-          for fixture in m3-mixing-and-events m6-composite-sounds m7-rtpc-and-curves; do
+          for fixture in m3-mixing-and-events m6-composite-sounds m7-rtpc-and-curves m8-music-and-smartloop; do
             mcp_ws="${mcp_root}/${fixture}"
             node tools/compat-verify/verify.mjs \
               --console-dir .compat-upstream \
@@ -378,11 +381,12 @@ jobs:
           EOF
             "${tsc_bin}" -p "${mcp_ws}/tsconfig.registry.json"
 
-            if [[ "${fixture}" == "m7-rtpc-and-curves" ]]; then
+            if [[ "${fixture}" == "m7-rtpc-and-curves" || "${fixture}" == "m8-music-and-smartloop" ]]; then
               node -e '
                 const fs = require("node:fs");
                 const path = require("node:path");
-                const expectedRoot = path.resolve("crates/studio-core/tests/fixtures/m7-rtpc-and-curves/expected");
+                const fixture = process.argv[2];
+                const expectedRoot = path.resolve(`crates/studio-core/tests/fixtures/${fixture}/expected`);
                 const mcpOut = path.resolve(process.argv[1]);
                 const checks = [
                   ["combined", "combined", ["scenegrid.config.json"]],
@@ -394,12 +398,12 @@ jobs:
                     const exp = fs.readFileSync(path.join(expectedRoot, expDir, name), "utf8").replace(/\r\n/g, "\n");
                     const act = fs.readFileSync(path.join(mcpOut, actDir, name), "utf8").replace(/\r\n/g, "\n");
                     if (exp !== act) {
-                      throw new Error(`Byte mismatch in ${actDir}/${name} vs expected/${expDir}/${name}`);
+                      throw new Error(`Byte mismatch in ${fixture} ${actDir}/${name} vs expected/${expDir}/${name}`);
                     }
                   }
                 }
-                console.log("m7-rtpc-and-curves live studio-mcp exports match expected/ byte-for-byte.");
-              ' "${mcp_ws}/out"
+                console.log(`${fixture} live studio-mcp exports match expected/ byte-for-byte.`);
+              ' "${mcp_ws}/out" "${fixture}"
             fi
           done
 

@@ -1,0 +1,117 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "invalid-music-fsm"
+  },
+  "rtpc_manifest": {},
+  "buses": {
+    "master": {
+      "gain": 1.0
+    }
+  },
+  "sounds": {
+    "hit": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "hit"
+    },
+    "theme": {
+      "kind": "smart_loop",
+      "bus_id": "master",
+      "asset_stem": "theme",
+      "smart_loop": {
+        "regions": {
+          "explore": [
+            0,
+            4410,
+            0.0,
+            0.0
+          ]
+        },
+        "bpm": 120.0
+      }
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": [
+        "hit",
+        "theme"
+      ]
+    }
+  },
+  "snapshots": {},
+  "music_fsm": {
+    "initial_state": "missing_initial",
+    "global_edges": [],
+    "states": {
+      "bad_non_smartloop": {
+        "id": "wrong_id",
+        "sound_id": "hit",
+        "sequencer_region": "explore",
+        "edges": []
+      },
+      "combat": {
+        "id": "combat",
+        "sound_id": "theme",
+        "sequencer_region": "explore",
+        "edges": []
+      },
+      "explore": {
+        "id": "explore",
+        "sound_id": "theme",
+        "sequencer_region": "missing_region",
+        "active_snapshot": "missing_snap",
+        "edges": [
+          {
+            "target_state": "missing_state",
+            "conditions": [
+              {
+                "param": "tension",
+                "operator": ">=",
+                "value": 0.5
+              }
+            ],
+            "sync_rule": {
+              "type": "ExactPulse",
+              "pulseOffset": -2.0
+            },
+            "interruptable": true,
+            "crossfade_duration": -10.0,
+            "stinger_id": "missing_stinger"
+          },
+          {
+            "target_state": "combat",
+            "conditions": [
+              {
+                "param": "combat_intensity",
+                "operator": ">=",
+                "value": 0.8
+              }
+            ],
+            "sync_rule": "NextBar",
+            "interruptable": true,
+            "transition_region_name": "missing_bridge"
+          }
+        ]
+      }
+    }
+  },
+  "events": {},
+  "assets": {
+    "hit": {
+      "stem": "hit",
+      "duration_sec": 0.0625,
+      "channels": 1,
+      "sample_rate": 48000
+    },
+    "theme": {
+      "stem": "theme",
+      "duration_sec": 1.0,
+      "channels": 1,
+      "sample_rate": 44100
+    }
+  }
+}

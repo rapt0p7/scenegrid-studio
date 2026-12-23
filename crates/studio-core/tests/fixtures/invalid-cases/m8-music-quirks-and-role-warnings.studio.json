@@ -1,0 +1,163 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "m8-music-quirks-and-role-warnings"
+  },
+  "rtpc_manifest": {
+    "tension": {
+      "default_value": 0.5
+    }
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    }
+  },
+  "sounds": {
+    "stinger_hit": {
+      "kind": "leaf",
+      "bus_id": "master",
+      "asset_stem": "stinger_hit"
+    },
+    "theme_a": {
+      "kind": "smart_loop",
+      "bus_id": "master",
+      "asset_stem": "theme_a",
+      "smart_loop": {
+        "regions": {
+          "bridge": [
+            4410,
+            6615,
+            0.0,
+            0.0
+          ],
+          "explore": [
+            0,
+            4410,
+            0.0,
+            0.0
+          ]
+        },
+        "transition_regions": [
+          "bridge"
+        ]
+      }
+    },
+    "theme_b": {
+      "kind": "smart_loop",
+      "bus_id": "master",
+      "asset_stem": "theme_b",
+      "smart_loop": {
+        "regions": {
+          "combat": [
+            0,
+            4410,
+            0.0,
+            0.0
+          ]
+        },
+        "bpm": 120.0
+      }
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": [
+        "stinger_hit",
+        "theme_a",
+        "theme_b"
+      ]
+    }
+  },
+  "snapshots": {},
+  "music_fsm": {
+    "initial_state": "explore",
+    "global_edges": [
+      {
+        "target_state": "combat",
+        "conditions": [
+          {
+            "param": "tension",
+            "operator": ">=",
+            "value": 0.2,
+            "hysteresis": 0.05
+          }
+        ],
+        "sync_rule": "NextBar",
+        "interruptable": true
+      }
+    ],
+    "states": {
+      "combat": {
+        "id": "combat",
+        "sound_id": "theme_b",
+        "sequencer_region": "combat",
+        "edges": []
+      },
+      "explore": {
+        "id": "explore",
+        "sound_id": "theme_a",
+        "sequencer_region": "bridge",
+        "edges": [
+          {
+            "target_state": "combat",
+            "conditions": [],
+            "sync_rule": "NextBeat",
+            "interruptable": true
+          }
+        ]
+      }
+    }
+  },
+  "events": {
+    "quirky_music_events": {
+      "actions": [
+        {
+          "type": "start_loop",
+          "target": "theme_a",
+          "start_region": "explore",
+          "tags": [
+            "bgm"
+          ]
+        },
+        {
+          "type": "music_transition",
+          "target": "theme_a",
+          "target_region": "explore",
+          "options": {
+            "quantize": "NextBar",
+            "blend_mode": "crossfade"
+          }
+        },
+        {
+          "type": "play_stinger",
+          "target": "stinger_hit",
+          "quantize": "NextBeat",
+          "reference_track_id": "theme_a"
+        }
+      ]
+    }
+  },
+  "assets": {
+    "stinger_hit": {
+      "stem": "stinger_hit",
+      "duration_sec": 0.0625,
+      "channels": 1,
+      "sample_rate": 48000
+    },
+    "theme_a": {
+      "stem": "theme_a",
+      "duration_sec": 1.0,
+      "channels": 1,
+      "sample_rate": 48000
+    },
+    "theme_b": {
+      "stem": "theme_b",
+      "duration_sec": 1.0,
+      "channels": 1,
+      "sample_rate": 44100
+    }
+  }
+}

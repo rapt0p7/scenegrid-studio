@@ -11,7 +11,8 @@ const POSITIVE_FIXTURES = [
     'multi-bus-basic',
     'm3-mixing-and-events',
     'm6-composite-sounds',
-    'm7-rtpc-and-curves'
+    'm7-rtpc-and-curves',
+    'm8-music-and-smartloop'
 ];
 
 function parseArgs(argv) {

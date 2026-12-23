@@ -1,5 +1,5 @@
 //! Generates temporary Combined JSON, Split JSON, and ES/TypeScript Barrel packages
-//! from checked-in Milestone 1, Milestone 3, Milestone 6, and Milestone 7 fixtures using `studio_core::StudioCore`.
+//! from checked-in Milestone 1, Milestone 3, Milestone 6, Milestone 7, and Milestone 8 fixtures using `studio_core::StudioCore`.
 
 use std::env;
 use std::fs;
@@ -10,17 +10,19 @@ use studio_core::StudioCore;
 use studio_core::operations::WavAssetUpsertInput;
 use studio_core::scenegrid::model::ExportPackagingMode;
 
-const FIXTURES: [&str; 5] = [
+const FIXTURES: [&str; 6] = [
     "minimal-valid",
     "multi-bus-basic",
     "m3-mixing-and-events",
     "m6-composite-sounds",
     "m7-rtpc-and-curves",
+    "m8-music-and-smartloop",
 ];
-const REGISTRY_AUGMENTED_FIXTURES: [&str; 3] = [
+const REGISTRY_AUGMENTED_FIXTURES: [&str; 4] = [
     "m3-mixing-and-events",
     "m6-composite-sounds",
     "m7-rtpc-and-curves",
+    "m8-music-and-smartloop",
 ];
 
 fn synthesize_pcm16_wav(
@@ -69,6 +71,16 @@ fn ensure_non_empty_file(path: &Path) -> Result<(), String> {
     if !meta.is_file() || meta.len() == 0 {
         return Err(format!(
             "Expected exported file '{}' must be a non-empty regular file",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_absent_file(path: &Path) -> Result<(), String> {
+    if path.exists() {
+        return Err(format!(
+            "Unexpected exported file '{}' must not be emitted",
             path.display()
         ));
     }
@@ -177,6 +189,9 @@ fn export_fixture(repo_root: &Path, output_root: &Path, fixture_name: &str) -> R
     let has_rtpc_manifest = core
         .project()
         .is_some_and(|project| !project.rtpc_manifest.is_empty());
+    let has_music_fsm = core
+        .project()
+        .is_some_and(|project| project.music_fsm.is_some());
 
     // Ensure standalone ts-barrel/ exports omit SceneGridRegistry augmentation even if a fixture
     // enables emit_registry_augmentation by default (e.g. m7-rtpc-and-curves).
@@ -220,11 +235,23 @@ fn export_fixture(repo_root: &Path, output_root: &Path, fixture_name: &str) -> R
         for expected_file in expected_mode_files(mode) {
             ensure_non_empty_file(&out_dir.join(expected_file))?;
         }
-        if mode == ExportPackagingMode::SplitJson && has_rtpc_manifest {
-            ensure_non_empty_file(&out_dir.join("rtpc-manifest.json"))?;
+        if mode == ExportPackagingMode::SplitJson {
+            if has_rtpc_manifest {
+                ensure_non_empty_file(&out_dir.join("rtpc-manifest.json"))?;
+            }
+            if has_music_fsm {
+                ensure_non_empty_file(&out_dir.join("music-fsm.json"))?;
+            }
+            ensure_absent_file(&out_dir.join("sequencer.json"))?;
         }
-        if mode == ExportPackagingMode::EsTypeScriptBarrel && has_rtpc_manifest {
-            ensure_non_empty_file(&out_dir.join("RTPCManifest.ts"))?;
+        if mode == ExportPackagingMode::EsTypeScriptBarrel {
+            if has_rtpc_manifest {
+                ensure_non_empty_file(&out_dir.join("RTPCManifest.ts"))?;
+            }
+            if has_music_fsm {
+                ensure_non_empty_file(&out_dir.join("MusicFSM.ts"))?;
+            }
+            ensure_absent_file(&out_dir.join("Sequencer.ts"))?;
         }
         if emit_aliases {
             ensure_non_empty_file(&out_dir.join("aliases.json"))?;
@@ -276,6 +303,10 @@ fn export_fixture(repo_root: &Path, output_root: &Path, fixture_name: &str) -> R
         if has_rtpc_manifest {
             ensure_non_empty_file(&out_dir.join("RTPCManifest.ts"))?;
         }
+        if has_music_fsm {
+            ensure_non_empty_file(&out_dir.join("MusicFSM.ts"))?;
+        }
+        ensure_absent_file(&out_dir.join("Sequencer.ts"))?;
         if emit_aliases {
             ensure_non_empty_file(&out_dir.join("aliases.json"))?;
         }
@@ -298,6 +329,20 @@ fn export_fixture(repo_root: &Path, output_root: &Path, fixture_name: &str) -> R
         {
             return Err(format!(
                 "Registry-augmented index.ts '{}' is missing GameParamIds augmentation",
+                index_path.display()
+            ));
+        }
+        if has_music_fsm
+            && !index_content.contains("export { default as MusicFSM } from './MusicFSM.js';")
+        {
+            return Err(format!(
+                "Registry-augmented index.ts '{}' is missing MusicFSM re-export",
+                index_path.display()
+            ));
+        }
+        if index_content.contains("MusicStateIds") {
+            return Err(format!(
+                "Registry-augmented index.ts '{}' must not emit unsupported MusicStateIds key",
                 index_path.display()
             ));
         }

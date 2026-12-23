@@ -1,0 +1,100 @@
+{
+  "metadata": {
+    "studio_format_version": "1.0.0",
+    "target_console_version": "0.3.0",
+    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "project_name": "invalid-smart-loop"
+  },
+  "rtpc_manifest": {
+    "tension": {
+      "default_value": 0.0
+    }
+  },
+  "buses": {
+    "master": {
+      "gain": 1.0
+    }
+  },
+  "sounds": {
+    "theme": {
+      "kind": "smart_loop",
+      "bus_id": "master",
+      "asset_stem": "theme",
+      "smart_loop": {
+        "regions": {
+          "bad_order": [
+            8000,
+            4000,
+            0.0,
+            0.0
+          ],
+          "loop_a": [
+            0,
+            4410,
+            0.0,
+            0.0
+          ],
+          "out_of_bounds": [
+            0,
+            99999,
+            0.0,
+            0.0
+          ]
+        },
+        "transition_regions": [
+          "ghost_bridge"
+        ],
+        "bpm": 0.0,
+        "beats_per_bar": -2.0,
+        "crossfade": -10.0,
+        "magnets": [
+          {
+            "region": "missing_src",
+            "target_region": "missing_dst",
+            "condition": {
+              "param": "undeclared_param",
+              "operator": ">=",
+              "value": 0.5,
+              "hysteresis": -0.1
+            },
+            "quantize": {
+              "type": "ExactPulse",
+              "pulseOffset": -1.5
+            },
+            "transition_region_name": "missing_tr",
+            "crossfade_duration": -5.0
+          }
+        ]
+      },
+      "rtpc": {
+        "gain": {
+          "gameParam": "tension",
+          "curve": {
+            "type": "linear",
+            "minX": 0.0,
+            "maxX": 1.0,
+            "minY": 0.5,
+            "maxY": 1.0
+          }
+        }
+      }
+    }
+  },
+  "banks": {
+    "core": {
+      "sounds": [
+        "theme"
+      ]
+    }
+  },
+  "snapshots": {},
+  "events": {},
+  "assets": {
+    "theme": {
+      "stem": "theme",
+      "duration_sec": 1.0,
+      "channels": 1,
+      "sample_rate": 44100
+    }
+  }
+}
