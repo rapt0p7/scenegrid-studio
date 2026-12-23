@@ -2717,7 +2717,17 @@ fn detect_composite_sound_cycles(project: &StudioProject, report: &mut Validatio
                     }
                 }
             }
-            SoundKind::Leaf | SoundKind::Layered | SoundKind::SmartLoop => {}
+            SoundKind::Layered => {
+                if let Some(ref layered) = sound.layered {
+                    for (idx, layer) in layered.layers.iter().enumerate() {
+                        record_edge(
+                            layer.src.as_str(),
+                            format!("sounds.{sound_id}.layered.layers[{idx}].src"),
+                        );
+                    }
+                }
+            }
+            SoundKind::Leaf | SoundKind::SmartLoop => {}
         }
     }
 
