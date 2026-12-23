@@ -373,4 +373,100 @@ mod tests {
             Err(McpToolError::InvalidPath { .. })
         );
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_windows_root_relative_and_drive_relative_paths() {
+        let ws = TempWorkspace::new("win-rel");
+        let boundary = WorkspaceBoundary::new(&ws.dir).unwrap();
+
+        assert_matches!(
+            boundary.resolve_target_path("/root_rel.studio.json"),
+            Err(McpToolError::InvalidPath { .. })
+        );
+        assert_matches!(
+            boundary.resolve_target_path(r"\root_rel.studio.json"),
+            Err(McpToolError::InvalidPath { .. })
+        );
+        assert_matches!(
+            boundary.resolve_target_path("C:drive_rel.studio.json"),
+            Err(McpToolError::InvalidPath { .. })
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn strips_only_valid_windows_verbatim_drive_and_unc_prefixes() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(r"\\?\C:\workspace\file.json")),
+            PathBuf::from(r"C:\workspace\file.json")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\file.json")),
+            PathBuf::from(r"\\server\share\file.json")
+        );
+
+        for unchanged in [
+            r"\\?\C:",
+            r"\\?\1:\foo",
+            r"\\?\Cx\foo",
+            r"\\?\C:foo",
+            r"\\?\Volume{01234567}\foo",
+        ] {
+            let path = PathBuf::from(unchanged);
+            assert_eq!(strip_windows_verbatim_prefix(path.clone()), path);
+        }
+
+        let ws = TempWorkspace::new("verbatim");
+        let boundary = WorkspaceBoundary::new(&ws.dir).unwrap();
+        assert!(
+            !boundary
+                .display_root()
+                .to_string_lossy()
+                .starts_with(r"\\?\")
+        );
+    }
+
+    #[test]
+    fn classifies_dangling_symlinks_inside_vs_outside_workspace_when_supported() {
+        let parent = TempWorkspace::new("dangling");
+        let ws_dir = parent.dir.join("workspace");
+        let outside_dir = parent.dir.join("outside");
+        fs::create_dir_all(&ws_dir).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+
+        let boundary = WorkspaceBoundary::new(&ws_dir).unwrap();
+        let in_link = ws_dir.join("dangling_in.studio.json");
+        let out_link = ws_dir.join("dangling_out.studio.json");
+
+        #[cfg(unix)]
+        let (res_in, res_out) = (
+            std::os::unix::fs::symlink("missing_inside.studio.json", &in_link),
+            std::os::unix::fs::symlink("../outside/missing_outside.studio.json", &out_link),
+        );
+        #[cfg(windows)]
+        let (res_in, res_out) = (
+            std::os::windows::fs::symlink_file("missing_inside.studio.json", &in_link),
+            std::os::windows::fs::symlink_file("../outside/missing_outside.studio.json", &out_link),
+        );
+
+        if res_in.is_ok() && res_out.is_ok() {
+            assert_matches!(
+                boundary.resolve_existing_path("dangling_in.studio.json"),
+                Err(McpToolError::InvalidPath { .. })
+            );
+            assert_matches!(
+                boundary.resolve_target_path("dangling_in.studio.json"),
+                Err(McpToolError::InvalidPath { .. })
+            );
+            assert_matches!(
+                boundary.resolve_existing_path("dangling_out.studio.json"),
+                Err(McpToolError::PathOutsideWorkspace { .. })
+            );
+            assert_matches!(
+                boundary.resolve_target_path("dangling_out.studio.json"),
+                Err(McpToolError::PathOutsideWorkspace { .. })
+            );
+        }
+    }
 }

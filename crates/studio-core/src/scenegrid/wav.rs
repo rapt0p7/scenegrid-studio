@@ -401,4 +401,135 @@ mod tests {
             Err(WavParseError::MalformedOrTruncatedData(_))
         );
     }
+
+    #[test]
+    fn validates_riff_header_length_signature_and_size_boundaries() {
+        // 11 bytes (< 12) => InvalidHeader
+        std::assert_matches!(
+            parse_wav_bytes(b"RIFF\x04\x00\x00\x00WAV"),
+            Err(WavParseError::InvalidHeader(_))
+        );
+
+        // Exact 12-byte RIFF/WAVE header declaring a larger payload => MalformedOrTruncatedData
+        std::assert_matches!(
+            parse_wav_bytes(b"RIFF\x24\x00\x00\x00WAVE"),
+            Err(WavParseError::MalformedOrTruncatedData(_))
+        );
+
+        // Bad 'RIFF' signature with valid 'WAVE'
+        let mut bad_riff = synthetic_pcm_wav(WAVE_FORMAT_PCM, 1, 48_000, 16, 16);
+        bad_riff[0..4].copy_from_slice(b"RIFX");
+        std::assert_matches!(
+            parse_wav_bytes(&bad_riff),
+            Err(WavParseError::InvalidHeader(_))
+        );
+
+        // Bad 'WAVE' signature with valid 'RIFF'
+        let mut bad_wave = synthetic_pcm_wav(WAVE_FORMAT_PCM, 1, 48_000, 16, 16);
+        bad_wave[8..12].copy_from_slice(b"AVI ");
+        std::assert_matches!(
+            parse_wav_bytes(&bad_wave),
+            Err(WavParseError::InvalidHeader(_))
+        );
+
+        // riff_size < 4 (0 and 3) => InvalidHeader
+        for invalid_size in [0u32, 3u32] {
+            let mut small_riff = synthetic_pcm_wav(WAVE_FORMAT_PCM, 1, 48_000, 16, 16);
+            small_riff[4..8].copy_from_slice(&invalid_size.to_le_bytes());
+            std::assert_matches!(
+                parse_wav_bytes(&small_riff),
+                Err(WavParseError::InvalidHeader(_))
+            );
+        }
+
+        // riff_size == 4 passes header check and fails on missing 'data' chunk
+        let mut min_riff = synthetic_pcm_wav(WAVE_FORMAT_PCM, 1, 48_000, 16, 16);
+        min_riff.truncate(12 + 24);
+        min_riff[4..8].copy_from_slice(&4u32.to_le_bytes());
+        std::assert_matches!(
+            parse_wav_bytes(&min_riff),
+            Err(WavParseError::MalformedOrTruncatedData(_))
+        );
+
+        // riff_size larger than actual buffer by 1 byte => MalformedOrTruncatedData
+        let mut short_by_one = synthetic_pcm_wav(WAVE_FORMAT_PCM, 1, 48_000, 16, 16);
+        let declared = u32::from_le_bytes(short_by_one[4..8].try_into().unwrap());
+        short_by_one[4..8].copy_from_slice(&(declared + 1).to_le_bytes());
+        std::assert_matches!(
+            parse_wav_bytes(&short_by_one),
+            Err(WavParseError::MalformedOrTruncatedData(_))
+        );
+
+        // 3 trailing bytes (< 8-byte chunk header) => InvalidHeader without panicking
+        let mut trailing = synthetic_pcm_wav(WAVE_FORMAT_PCM, 1, 48_000, 16, 16);
+        trailing.extend_from_slice(b"JUN");
+        let new_riff_size = (trailing.len() - 8) as u32;
+        trailing[4..8].copy_from_slice(&new_riff_size.to_le_bytes());
+        std::assert_matches!(
+            parse_wav_bytes(&trailing),
+            Err(WavParseError::InvalidHeader(_))
+        );
+    }
+
+    fn synthetic_extensible_wav(fmt_payload_len: usize, sample_frames: usize) -> Vec<u8> {
+        let channels = 2u16;
+        let sample_rate = 48_000u32;
+        let bits_per_sample = 24u16;
+        let block_align = channels * (bits_per_sample / 8);
+        let byte_rate = sample_rate * u32::from(block_align);
+        let data_size = sample_frames * usize::from(block_align);
+        let fmt_padded = fmt_payload_len + (fmt_payload_len % 2);
+        let riff_size = 4 + (8 + fmt_padded) + (8 + data_size);
+
+        let mut fmt_payload = vec![0u8; fmt_payload_len];
+        fmt_payload[0..2].copy_from_slice(&WAVE_FORMAT_EXTENSIBLE.to_le_bytes());
+        fmt_payload[2..4].copy_from_slice(&channels.to_le_bytes());
+        fmt_payload[4..8].copy_from_slice(&sample_rate.to_le_bytes());
+        fmt_payload[8..12].copy_from_slice(&byte_rate.to_le_bytes());
+        fmt_payload[12..14].copy_from_slice(&block_align.to_le_bytes());
+        fmt_payload[14..16].copy_from_slice(&bits_per_sample.to_le_bytes());
+        if fmt_payload_len >= 40 {
+            let cb_size = (fmt_payload_len - 18) as u16;
+            fmt_payload[16..18].copy_from_slice(&cb_size.to_le_bytes());
+            fmt_payload[18..20].copy_from_slice(&bits_per_sample.to_le_bytes());
+            fmt_payload[24..40].copy_from_slice(&KSDATAFORMAT_SUBTYPE_PCM);
+        }
+
+        let mut out = Vec::with_capacity(8 + riff_size);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(riff_size as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&(fmt_payload_len as u32).to_le_bytes());
+        out.extend_from_slice(&fmt_payload);
+        if fmt_payload_len % 2 == 1 {
+            out.push(0);
+        }
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&(data_size as u32).to_le_bytes());
+        out.resize(out.len() + data_size, 0u8);
+        out
+    }
+
+    #[test]
+    fn validates_extensible_fmt_chunk_length_boundaries() {
+        for short_len in [16usize, 39usize] {
+            let wav = synthetic_extensible_wav(short_len, 64);
+            std::assert_matches!(parse_wav_bytes(&wav), Err(WavParseError::InvalidHeader(_)));
+        }
+
+        let wav = synthetic_extensible_wav(42, 64);
+        let parsed = parse_wav_bytes(&wav).expect("valid 42-byte extensible PCM WAV should parse");
+        assert_eq!(parsed.channels, 2);
+        assert_eq!(parsed.sample_rate, 48_000);
+        assert_eq!(parsed.bits_per_sample, 24);
+        assert_eq!(parsed.sample_frames, 64);
+    }
+
+    #[test]
+    fn formats_chunk_ids_safely_for_diagnostics() {
+        assert_eq!(format_chunk_id(b"fmt "), "fmt ");
+        assert_eq!(format_chunk_id(b"data"), "data");
+        assert_eq!(format_chunk_id(&[0x00, b'A', 0x1B, 0xFF]), "?A??");
+    }
 }

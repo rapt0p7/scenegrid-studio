@@ -261,3 +261,30 @@ pub fn parse_message(line: &str) -> Result<JsonRpcMessage, Box<JsonRpcResponse>>
         }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jsonrpc_and_mcp_error_codes_match_wire_specification() {
+        assert_eq!(ERROR_PARSE, -32_700);
+        assert_eq!(ERROR_INVALID_REQUEST, -32_600);
+        assert_eq!(ERROR_METHOD_NOT_FOUND, -32_601);
+        assert_eq!(ERROR_INVALID_PARAMS, -32_602);
+        assert_eq!(ERROR_SERVER_NOT_INITIALIZED, -32_002);
+    }
+
+    #[test]
+    fn parse_message_rejects_empty_method_for_requests_and_notifications() {
+        let req_err = parse_message(r#"{"jsonrpc":"2.0","id":7,"method":""}"#)
+            .expect_err("request with empty method must be rejected");
+        assert_eq!(req_err.id, JsonRpcId::Number(7.into()));
+        assert_eq!(req_err.error.as_ref().unwrap().code, -32_600);
+
+        let notif_err = parse_message(r#"{"jsonrpc":"2.0","method":""}"#)
+            .expect_err("notification with empty method must be rejected");
+        assert_eq!(notif_err.id, JsonRpcId::Null);
+        assert_eq!(notif_err.error.as_ref().unwrap().code, -32_600);
+    }
+}
