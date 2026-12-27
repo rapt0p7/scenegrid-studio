@@ -602,11 +602,83 @@ fn unified_composite_cycle_detection_catches_self_and_cross_kind_cycles() {
         report
             .errors()
             .any(|d| d.code == DiagnosticCode::CyclicSoundReference
-                && d.message.contains("cycle_cnt")
-                && d.message.contains("cycle_sw")
-                && d.message.contains("cycle_sct")),
-        "expected cross-kind cycle diagnostic, got: {:?}",
+                && d.message
+                    .contains("cycle_cnt -> cycle_sw -> cycle_sct -> cycle_cnt")),
+        "expected closed cross-kind cycle diagnostic, got: {:?}",
         report.diagnostics
+    );
+}
+
+#[test]
+fn composite_cycle_diagnostic_reports_closed_cycle_excluding_acyclic_prefix() {
+    let mut core = build_clean_switch_scatterer_core();
+
+    // Lasso graph: a_entry (alphabetically first so BTreeMap DFS visits it first)
+    // leads into the 2-node cycle b_cycle -> c_cycle -> b_cycle.
+    core.add_sound(
+        "a_entry",
+        SoundConfig::container(
+            None,
+            ContainerConfig {
+                mode: ContainerMode::Random,
+                sources: vec![ContainerSourceItem::SoundId("b_cycle".to_string())],
+                volume_range: None,
+                pitch_range: None,
+            },
+        ),
+    )
+    .unwrap();
+    core.add_sound(
+        "b_cycle",
+        SoundConfig::switch(
+            None,
+            SwitchConfig {
+                switch_group: "surface".to_string(),
+                switches: BTreeMap::from([("0".to_string(), "c_cycle".to_string())]),
+                default_switch: None,
+                hysteresis: None,
+            },
+        ),
+    )
+    .unwrap();
+    core.add_sound(
+        "c_cycle",
+        SoundConfig::scatterer(ScattererConfig {
+            sources: vec![ContainerSourceItem::SoundId("b_cycle".to_string())],
+            spawn_rate: [100.0, 200.0],
+            scatter_distance: None,
+            max_polyphony: None,
+            sync: None,
+        }),
+    )
+    .unwrap();
+
+    let report = core.preflight_validate().unwrap();
+    let cycle_errors: Vec<_> = report
+        .errors()
+        .filter(|d| d.code == DiagnosticCode::CyclicSoundReference)
+        .collect();
+    assert_eq!(
+        cycle_errors.len(),
+        1,
+        "expected exactly one CyclicSoundReference, got: {cycle_errors:?}"
+    );
+    assert_eq!(cycle_errors[0].entity_id, "c_cycle");
+    assert_eq!(
+        cycle_errors[0].field_path,
+        "sounds.c_cycle.scatterer.sources[0]"
+    );
+    assert!(
+        cycle_errors[0]
+            .message
+            .contains("b_cycle -> c_cycle -> b_cycle"),
+        "expected closed cycle without prefix, got: {}",
+        cycle_errors[0].message
+    );
+    assert!(
+        !cycle_errors[0].message.contains("a_entry"),
+        "expected acyclic prefix 'a_entry' to be excluded, got: {}",
+        cycle_errors[0].message
     );
 }
 

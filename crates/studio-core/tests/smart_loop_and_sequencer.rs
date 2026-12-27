@@ -706,3 +706,67 @@ fn safe_rename_region_rtpc_bus_sound_and_single_step_undo_redo() {
         Err(OperationError::ValidationFailed(_))
     );
 }
+
+#[test]
+fn exact_pulse_zero_boundary_is_valid_and_invalid_values_rejected() {
+    let tmp = TempDirGuard::new("quantize-boundary");
+    let core = build_clean_m8_1a_core(&tmp);
+    let base_project = core.project().unwrap().clone();
+
+    // ExactPulse { pulse_offset: 0.0 } is valid on both Scatterer sync and SmartLoop magnet.
+    let mut valid_zero = base_project.clone();
+    valid_zero
+        .sounds
+        .get_mut("ambient_sparkle")
+        .unwrap()
+        .scatterer
+        .as_mut()
+        .unwrap()
+        .sync
+        .as_mut()
+        .unwrap()
+        .quantize = QuantizeType::ExactPulse { pulse_offset: 0.0 };
+    valid_zero
+        .sounds
+        .get_mut("music_bed")
+        .unwrap()
+        .smart_loop
+        .as_mut()
+        .unwrap()
+        .magnets[0]
+        .quantize = QuantizeType::ExactPulse { pulse_offset: 0.0 };
+    let valid_report = validate_project(&valid_zero);
+    assert!(
+        valid_report.is_valid(),
+        "expected ExactPulse(0.0) to be valid, got errors: {:?}",
+        valid_report.errors().collect::<Vec<_>>()
+    );
+    assert!(!valid_report.has_code(DiagnosticCode::InvalidQuantize));
+
+    // Negative, fractional, and non-finite pulseOffset values must be rejected.
+    for bad_offset in [-1.0, 0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut invalid = base_project.clone();
+        invalid
+            .sounds
+            .get_mut("ambient_sparkle")
+            .unwrap()
+            .scatterer
+            .as_mut()
+            .unwrap()
+            .sync
+            .as_mut()
+            .unwrap()
+            .quantize = QuantizeType::ExactPulse {
+            pulse_offset: bad_offset,
+        };
+        let report = validate_project(&invalid);
+        assert!(
+            report.errors().any(|d| {
+                d.code == DiagnosticCode::InvalidQuantize
+                    && d.field_path == "sounds.ambient_sparkle.scatterer.sync.quantize.pulseOffset"
+            }),
+            "expected InvalidQuantize for pulse_offset={bad_offset:?}, got: {:?}",
+            report.diagnostics
+        );
+    }
+}
