@@ -307,12 +307,66 @@ proptest! {
     }
 }
 
+fn build_adversarial_path(
+    ws: &TempWorkspace,
+    variant: u8,
+    platform_variant: u8,
+    up_count: usize,
+    ctrl_byte: u8,
+    stem: &str,
+) -> String {
+    match variant {
+        // Cross-platform escapes and invalid paths (all OSes).
+        0 => format!("{}{stem}.json", "../".repeat(up_count)),
+        1 => format!("../workspace-sibling/{stem}.json"),
+        2 => ws
+            .sibling_dir
+            .join(format!("{stem}.json"))
+            .to_string_lossy()
+            .into_owned(),
+        3 => ws
+            .dir
+            .join(format!("ext_{stem}.json"))
+            .to_string_lossy()
+            .into_owned(),
+        4 => format!("safe/\0{stem}.wav"),
+        5 => format!("safe/{}{stem}.wav", char::from(ctrl_byte)),
+        // OS-specific adversarial paths guaranteed to be rejected on the target OS.
+        _ => cfg_select! {
+            windows => {
+                match platform_variant % 6 {
+                    0 => format!("{}{stem}.json", "..\\".repeat(up_count)),
+                    1 => format!("C:{stem}.json"),
+                    2 => format!(r"C:\scenegrid-outside-{stem}.json"),
+                    3 => format!(r"\\?\C:\scenegrid-outside-{stem}.json"),
+                    4 => format!(r"\abs\{stem}.json"),
+                    _ => format!("/abs/{stem}.json"),
+                }
+            }
+            unix => {
+                match platform_variant % 3 {
+                    0 => "/etc/passwd".to_string(),
+                    1 => format!("/tmp/scenegrid-outside-{stem}.json"),
+                    _ => format!("/abs/{stem}.json"),
+                }
+            }
+            _ => {
+                {
+                    let _ = platform_variant;
+                    format!("{}{stem}.json", "../".repeat(up_count))
+                }
+            }
+        },
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
     #[test]
     fn path_containment_fuzz_every_path_accepting_mcp_tool(
-        variant in 0u8..8,
+        variant in 0u8..9,
+        platform_variant in 0u8..6,
         up_count in 1usize..=4,
         ctrl_byte in 0x00u8..0x20,
         stem in "[a-z0-9_]{1,10}",
@@ -343,20 +397,8 @@ proptest! {
             )
             .unwrap();
 
-        let bad_path = match variant {
-            0 => format!("{}{stem}.json", "../".repeat(up_count)),
-            1 => format!("{}{stem}.json", "..\\".repeat(up_count)),
-            2 => format!("../workspace-sibling/{stem}.json"),
-            3 => ws.sibling_dir.join(format!("{stem}.json")).to_string_lossy().into_owned(),
-            4 => ws.dir.join(format!("ext_{stem}.json")).to_string_lossy().into_owned(),
-            5 => format!("safe/\0{stem}.wav"),
-            6 => format!("safe/{}{stem}.wav", char::from(ctrl_byte)),
-            _ => match up_count % 3 {
-                0 => format!("C:{stem}.json"),
-                1 => format!("/abs/{stem}.json"),
-                _ => format!("\\abs\\{stem}.json"),
-            },
-        };
+        let bad_path =
+            build_adversarial_path(&ws, variant, platform_variant, up_count, ctrl_byte, &stem);
 
         assert_boundary_error(
             "open_project_file",
