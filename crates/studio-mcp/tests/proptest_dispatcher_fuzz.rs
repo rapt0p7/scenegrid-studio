@@ -417,7 +417,7 @@ proptest! {
                 "update_project_metadata",
                 json!({
                     "project_name": "Path Fuzz",
-                    "target_console_version": "0.3.0",
+                    "target_console_version": "0.4.0",
                     "source_wav_dir": bad_path
                 }),
             ),
@@ -429,7 +429,7 @@ proptest! {
                 "update_project_metadata",
                 json!({
                     "project_name": "Path Fuzz",
-                    "target_console_version": "0.3.0",
+                    "target_console_version": "0.4.0",
                     "export_output_dir": bad_path
                 }),
             ),

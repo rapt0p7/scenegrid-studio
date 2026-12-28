@@ -1,7 +1,7 @@
 //! SceneGrid Console compatibility contract, validation, asset planning, and export modules.
 //!
 //! Targets the audited `rapt0p7/scenegrid-console` Milestone 1 contract at commit
-//! `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (`@scene-grid/engine@0.3.0`).
+//! `5792402dde290faf7961af23237f1aff69117c25` (`@scene-grid/engine@0.4.0`).
 //! External `@scene-grid/engine` compatibility checks remain decoupled in `tools/compat-verify/`.
 
 pub mod export;
@@ -48,6 +48,6 @@ pub const fn boundary_info() -> SceneGridBoundaryInfo {
         status: CompatibilityStatus::LocalPreflightOnly,
         target_console_version: model::PINNED_SCENEGRID_ENGINE_VERSION,
         pinned_commit_sha: model::PINNED_SCENEGRID_COMMIT_SHA,
-        summary: "Milestone 1 core (buses, leaf sounds, banks, snapshots, events, WAV manifests, and 3 export formats) runs pure-Rust preflight checks against the pinned 0.3.0 contract. Run external @scene-grid/engine verification separately.",
+        summary: "Milestone 1 core (buses, leaf sounds, banks, snapshots, events, WAV manifests, and 3 export formats) runs pure-Rust preflight checks against the pinned 0.4.0 contract. Run external @scene-grid/engine verification separately.",
     }
 }

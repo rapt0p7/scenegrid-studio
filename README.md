@@ -17,7 +17,7 @@ SceneGrid Studio implements the **Milestone 1 SceneGrid Compatibility Core**, **
 - **On-disk WAV pipeline & preflight:** 8/16/24/32-bit uncompressed integer PCM (plus `WAVE_FORMAT_EXTENSIBLE` integer PCM), SceneGrid 32-bit float PCM MiB calculation, single-dot stem validation, and structured diagnostics (`asset_source_missing`, `unsupported_wav_format`, etc.).
 - **Dry-run & atomic export:** **Plan Export** preview (writes zero files) and transactional **Export Package** across **Combined JSON**, **Split JSON**, and **ES / TypeScript Barrel** modes plus optional `@scene-grid/cli` hand-off (`aliases.json`).
 - **Clean runtime contract separation:** Studio metadata (`studio_format_version`, `target_console_version`, `target_console_commit`, local paths) is persisted strictly in `.studio.json` and excluded from SceneGrid runtime payloads.
-- Verified externally against pinned `rapt0p7/scenegrid-console` commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (`@scene-grid/engine@0.3.0`).
+- Verified externally against pinned `rapt0p7/scenegrid-console` commit `5792402dde290faf7961af23237f1aff69117c25` (`@scene-grid/engine@0.4.0`).
 
 ### Intentionally Deferred Beyond Milestone 1
 
@@ -59,7 +59,7 @@ For quick setup and authoring instructions, start with [docs/GETTING-STARTED.md]
 
 - Rust toolchain (`rustc` and `cargo`, Rust 1.100.1+, edition `2024`)
 - Platform dependencies required by Slint 1.19 on your OS (standard Windows MSVC toolchain on Windows)
-- Optional (for external compatibility verification): Node.js 20+ and sibling `../scenegrid-console` pinned to `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5`
+- Optional (for external compatibility verification): Node.js 20+ and sibling `../scenegrid-console` pinned to `5792402dde290faf7961af23237f1aff69117c25`
 
 ### Build, Test, and Run
 

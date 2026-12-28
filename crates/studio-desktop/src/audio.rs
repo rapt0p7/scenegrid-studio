@@ -750,7 +750,7 @@ pub struct PendingRegionTransition {
     pub looped: bool,
     /// Dual-voice equal-power crossfade duration in milliseconds (`0.0` uses a 4 ms anti-click ramp).
     pub crossfade_ms: f64,
-    /// Optional phase-matched destination offset mode (matching Console `7dfbcb35` `offsetMode`).
+    /// Optional phase-matched destination offset mode (matching Console `0.4.0` (`5792402d`) `offsetMode`).
     pub offset_mode: Option<SmartLoopOffsetMode>,
 }
 
@@ -961,7 +961,7 @@ pub struct PlaybackRequest {
 }
 
 /// Sample-accurate multi-voice PCM playback engine with linear resampling, channel mapping,
-/// zipper-free smoothed volume, and faithful Console `7dfbcb35` `SmartLoop` transitions.
+/// zipper-free smoothed volume, and faithful Console `0.4.0` (`5792402d`) `SmartLoop` transitions.
 pub struct PlaybackCursor {
     audio: Arc<DecodedPcmAudio>,
     shared: Arc<PlaybackSharedState>,
@@ -1356,7 +1356,7 @@ impl PlaybackCursor {
                         }
                     }
 
-                    // Promote B at FULL UNITY GAIN (matches Console 7dfbcb35 Sequencer.ts L374 / L479–480).
+                    // Promote B at FULL UNITY GAIN (matches Console 0.4.0 (5792402d) Sequencer.ts L374 / L479–480).
                     // Never disturb still-fading secondary voices (e.g. A when crossfade > bridge duration).
                     let target = followup.target_region;
                     let new_primary_slot = if let Some(early_slot) = followup.pre_entry_voice_slot {
@@ -1677,7 +1677,7 @@ impl PlaybackCursor {
                 )
             } else {
                 // Seamless handoff with no overlap enters at immediate unity (matching Console
-                // 7dfbcb35 Sequencer.ts L479–480 setVolume(playbackId, 1)), avoiding a 0.0 dip.
+                // 0.4.0 (5792402d) Sequencer.ts L479–480 setVolume(playbackId, 1)), avoiding a 0.0 dip.
                 (VoiceGainEnv::Unity, 0)
             };
             self.spawn_voice(ActiveVoice {
@@ -2888,7 +2888,7 @@ mod tests {
     }
 
     #[test]
-    fn bridged_transition_a_to_b_no_silence_and_7dfbcb35_parity() {
+    fn bridged_transition_a_to_b_no_silence_and_console_0_4_0_parity() {
         // 48 kHz mono: A [0..48_000)=0.3, bridge [48_000..72_000)=0.5, B [72_000..120_000)=0.8
         let sr = 48_000u32;
         let total = 120_000usize;

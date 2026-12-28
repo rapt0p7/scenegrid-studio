@@ -227,8 +227,8 @@ fn multi_entity_undo_redo_restores_exact_state_and_byte_identical_exports() {
     .unwrap();
     core.update_project_metadata(ProjectMetadataUpdate {
         project_name: "History Final".to_string(),
-        target_console_version: "0.3.0".to_string(),
-        target_console_commit: Some("7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5".to_string()),
+        target_console_version: "0.4.0".to_string(),
+        target_console_commit: Some("5792402dde290faf7961af23237f1aff69117c25".to_string()),
         source_wav_dir: Some("raw".to_string()),
         export_output_dir: None,
     })
@@ -507,7 +507,7 @@ fn every_project_mutating_method_records_undoable_history() {
     check_step(&mut core, "Update export config");
     core.update_project_metadata(ProjectMetadataUpdate {
         project_name: "All Mutators Edited".to_string(),
-        target_console_version: "0.3.0".to_string(),
+        target_console_version: "0.4.0".to_string(),
         target_console_commit: None,
         source_wav_dir: None,
         export_output_dir: None,

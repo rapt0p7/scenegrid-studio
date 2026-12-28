@@ -1,6 +1,6 @@
 # External SceneGrid Compatibility Verification Harness
 
-Standalone Node verification script and temporary export helper that validate SceneGrid Studio exported JSON fixtures (`minimal-valid`, `multi-bus-basic`, `m3-mixing-and-events`, `m6-composite-sounds`, `m7-rtpc-and-curves`, `m8-music-and-smartloop`) and real exported WAV packages (`--package-dir`) directly against upstream `rapt0p7/scenegrid-console` (pinned to commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5`).
+Standalone Node verification script and temporary export helper that validate SceneGrid Studio exported JSON fixtures (`minimal-valid`, `multi-bus-basic`, `m3-mixing-and-events`, `m6-composite-sounds`, `m7-rtpc-and-curves`, `m8-music-and-smartloop`) and real exported WAV packages (`--package-dir`) directly against upstream `rapt0p7/scenegrid-console` (pinned to `0.4.0` commit `5792402dde290faf7961af23237f1aff69117c25`).
 
 Keeping this harness outside the root `Cargo.toml` workspace ensures pure-Rust builds and `cargo test` require no Node.js runtime or network access.
 

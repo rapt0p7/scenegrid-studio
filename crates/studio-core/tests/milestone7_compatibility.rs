@@ -470,7 +470,7 @@ fn m7_warning_only_fixtures_pass_preflight_with_expected_warnings() {
         .expect("warning-only veto fixture should export cleanly");
     assert_eq!(veto_bundle.warnings.len(), 2);
 
-    // 2. All 5 Console 7dfbcb35 RTPC runtime quirk warnings (0 errors, 5 warnings)
+    // 2. All 5 Console 0.4.0 (5792402d) RTPC runtime quirk warnings (0 errors, 5 warnings)
     let quirk_core =
         load_core_from_fixture("invalid-cases/rtpc-runtime-quirk-warnings.studio.json");
     let quirk_report = quirk_core.preflight_validate().unwrap();

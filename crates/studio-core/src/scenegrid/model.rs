@@ -11,9 +11,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// Current SceneGrid Studio project file format version.
 pub const STUDIO_PROJECT_FORMAT_VERSION: &str = "1.0.0";
 /// Target `@scene-grid/engine` and `@scene-grid/cli` version audited for Milestone 1.
-pub const PINNED_SCENEGRID_ENGINE_VERSION: &str = "0.3.0";
+pub const PINNED_SCENEGRID_ENGINE_VERSION: &str = "0.4.0";
 /// Exact `rapt0p7/scenegrid-console` commit SHA pinned by `docs/SCENEGRID-COMPATIBILITY.md`.
-pub const PINNED_SCENEGRID_COMMIT_SHA: &str = "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5";
+pub const PINNED_SCENEGRID_COMMIT_SHA: &str = "5792402dde290faf7961af23237f1aff69117c25";
 /// Default relative URL base directory for exported WAV assets.
 pub const DEFAULT_ASSET_BASE_URL: &str = "assets";
 /// Default RAM quota used when `ram_quota_mb` is omitted, matching `RamQuotaRule.ts`.
@@ -501,7 +501,7 @@ impl RtpcBinding {
 /// Map of inline RTPC bindings keyed by target property (`Partial<Record<RTPCTargetProperty, IRTPCConfig>>`).
 pub type RtpcBindings = BTreeMap<RtpcTargetProperty, RtpcBinding>;
 
-/// Evaluates an RTPC curve at `x`, mirroring SceneGrid Console `7dfbcb35`'s `evaluateRTPCCurve`.
+/// Evaluates an RTPC curve at `x`, mirroring SceneGrid Console `0.4.0` (`5792402d`)'s `evaluateRTPCCurve`.
 ///
 /// Returns `None` for non-finite inputs/parameters, piecewise curves with fewer than 2 points or
 /// duplicate `x` values (preventing `0/0 = NaN`), or degenerate presets with `minX >= maxX`.
@@ -1100,7 +1100,7 @@ pub struct SmartLoopConfig {
 /// Interactive Music FSM transition edge (`IMusicTransitionEdge`).
 ///
 /// Precedence is strictly array order (`globalEdges` first, then `states[currentStateId].edges`);
-/// no `priority` field exists at `7dfbcb35`.
+/// no `priority` field exists at `0.4.0` (`5792402d`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MusicTransitionEdge {
     #[serde(alias = "targetState")]
@@ -1929,7 +1929,7 @@ pub struct StopOptions {
 
 /// Optional blend mode field on `music_transition.options` (`TransitionBlendMode`).
 ///
-/// NOTE: Dead field at SceneGrid Console `7dfbcb35` (zero runtime consumers).
+/// NOTE: Dead field at SceneGrid Console `0.4.0` (`5792402d`) (zero runtime consumers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TransitionBlendMode {
@@ -1959,7 +1959,7 @@ impl TransitionBlendMode {
 /// Optional transition options for `music_transition` event actions (`TransitionOptions`).
 ///
 /// Per Section 13.5 of `docs/SCENEGRID-COMPATIBILITY.md`, runtime-only `grid: IAudioGrid` is
-/// strictly excluded so it can never be serialized to JSON and crash `7dfbcb35` at runtime.
+/// strictly excluded so it can never be serialized to JSON and crash `0.4.0` (`5792402d`) at runtime.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MusicTransitionOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]

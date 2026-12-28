@@ -1,5 +1,5 @@
 //! Integration tests for M7.2: inline `rtpc` bindings, `Point2D[]` & preset curves,
-//! `evaluate_rtpc_curve`, `RTPCRule`, `MultiplicativeVetoesRule`, Console `7dfbcb35` runtime
+//! `evaluate_rtpc_curve`, `RTPCRule`, `MultiplicativeVetoesRule`, Console `0.4.0` (`5792402d`) runtime
 //! quirk warnings, preservation across upserts, 7-site `rename_rtpc`, `rename_bus` refactoring
 //! `sendTargetBus`, and cross-format exports.
 
@@ -612,7 +612,7 @@ fn multiplicative_vetoes_rule_and_runtime_quirk_warnings_match_console() {
     assert!(!snap_only_report.has_code(DiagnosticCode::RtpcBusBaseGainBelowUnity));
     assert!(!snap_only_report.has_code(DiagnosticCode::RtpcMultiplicativeVeto));
 
-    // Console 7dfbcb35 runtime quirk warnings.
+    // Console 0.4.0 (5792402d) runtime quirk warnings.
     let mut quirks = base_m7_2_core();
     let unit_curve = RtpcCurve::preset(RtpcCurvePresetType::Linear, 0.0, 1.0, 0.0, 1.0);
     quirks

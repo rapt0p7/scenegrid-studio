@@ -2,14 +2,14 @@
 
 SceneGrid Studio keeps pure-Rust builds and `cargo test` free of JavaScript/Node.js dependencies. Upstream compatibility against [`rapt0p7/scenegrid-console`](https://github.com/rapt0p7/scenegrid-console) is verified via the separate external harness in [`tools/compat-verify/`](../tools/compat-verify/verify.mjs), pinned to commit:
 
-- **Pinned commit SHA:** `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5`
-- **Target `@scene-grid/engine` version:** `0.3.0`
+- **Pinned commit SHA:** `5792402dde290faf7961af23237f1aff69117c25`
+- **Target `@scene-grid/engine` version:** `0.4.0`
 
 ## What the External Harness Checks
 
 For each positive fixture (`minimal-valid`, `multi-bus-basic`, `m3-mixing-and-events`, `m6-composite-sounds`, `m7-rtpc-and-curves`, and `m8-music-and-smartloop`, in both **Combined JSON** and **reassembled Split JSON** forms):
 
-1. Verifies the `--console-dir` checkout is at commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (unless `--allow-unpinned` is passed).
+1. Verifies the `--console-dir` checkout is at commit `5792402dde290faf7961af23237f1aff69117c25` (unless `--allow-unpinned` is passed).
 2. Validates the payload against the upstream Draft-07 JSON Schema at `<console-dir>/packages/mcp-server/generated/schema.json` via `ajv` (loaded from `tools/compat-verify/node_modules` or resolved automatically from `--console-dir/node_modules`).
 3. Executes `@scene-grid/engine`'s `ConsistencyChecker.validate(payload, { isReturnWithReport: true })`.
 4. Reports schema pass/fail, error count, and warning count, exiting non-zero on schema failures, engine validation errors, or (with `--fail-on-warnings`) any warnings.
@@ -24,7 +24,7 @@ For each positive fixture (`minimal-valid`, `multi-bus-basic`, `m3-mixing-and-ev
   - `invalid-rtpc-events.studio.json` — unknown `set_rtpc.param`, unknown `condition.param`, negative `condition.hysteresis`, and undeclared `Switch.switchGroup` with non-empty `rtpc_manifest`.
 - **Warning-only fixtures (`crates/studio-core/tests/fixtures/invalid-cases/`, 0 errors):**
   - `rtpc-multiplicative-veto-warnings.studio.json` — triggers both `MultiplicativeVetoesRule` warnings (`RtpcBusBaseGainBelowUnity` `[Orchestration Rule]` and `RtpcMultiplicativeVeto` `[Multiplicative Veto]`).
-  - `rtpc-runtime-quirk-warnings.studio.json` — triggers all 5 Console `7dfbcb35` RTPC quirk warnings (`BusRtpcNoopTargetQuirk`, `BusRtpcSendLevelWithoutStaticSendQuirk`, `ScattererUnusedRtpcQuirk`, `SoundRtpcUnsupportedTargetQuirk`, `SoundRtpcPanWithoutPannerQuirk`).
+  - `rtpc-runtime-quirk-warnings.studio.json` — triggers all 5 Console `0.4.0` (`5792402d`) RTPC quirk warnings (`BusRtpcNoopTargetQuirk`, `BusRtpcSendLevelWithoutStaticSendQuirk`, `ScattererUnusedRtpcQuirk`, `SoundRtpcUnsupportedTargetQuirk`, `SoundRtpcPanWithoutPannerQuirk`).
 
 ### Milestone 8 Golden, Negative & Warning Fixtures
 
@@ -35,20 +35,20 @@ For each positive fixture (`minimal-valid`, `multi-bus-basic`, `m3-mixing-and-ev
   - `invalid-music-fsm.studio.json` — `MusicFSMRule` errors including unknown `initialState`, `MusicStateIdMismatch`, non-`SmartLoop` `soundId`, unknown regions/snapshot/target/stinger, invalid `syncRule`/`crossfadeDuration`, and unconditional RTPC condition errors with empty `rtpc_manifest: {}` (12 errors, 0 warnings).
   - `invalid-music-events.studio.json` — music event action errors across `start_loop`, `stop_loop`, `music_transition`, and `play_stinger` (11 errors, 0 warnings).
 - **Warning-only fixture (`crates/studio-core/tests/fixtures/invalid-cases/`, 0 errors):**
-  - `m8-music-quirks-and-role-warnings.studio.json` — triggers Studio `SmartLoopRegionRoleMismatch` and all Console `7dfbcb35` M8 quirk warnings (`SmartLoopSampleRateQuirk`, `SmartLoopMissingBpmQuirk`, `MusicFsmMultiSmartLoopQuirk`, `MusicFsmEmptyConditionsQuirk`, `MusicFsmHysteresisIgnoredQuirk`, `MusicFsmGlobalEdgeSelfRetriggerQuirk`, `StartLoopTaggedCancelPendingQuirk`, `MusicTransitionDeadBlendModeQuirk`, `MusicTransitionOptionsDefaultInterruptableQuirk`, `PlayStingerQuantizedTimingQuirk` — 0 errors, 11 warnings).
+  - `m8-music-quirks-and-role-warnings.studio.json` — triggers Studio `SmartLoopRegionRoleMismatch` and all Console `0.4.0` (`5792402d`) M8 quirk warnings (`SmartLoopSampleRateQuirk`, `SmartLoopMissingBpmQuirk`, `MusicFsmMultiSmartLoopQuirk`, `MusicFsmEmptyConditionsQuirk`, `MusicFsmHysteresisIgnoredQuirk`, `MusicFsmGlobalEdgeSelfRetriggerQuirk`, `StartLoopTaggedCancelPendingQuirk`, `MusicTransitionDeadBlendModeQuirk`, `MusicTransitionOptionsDefaultInterruptableQuirk`, `PlayStingerQuantizedTimingQuirk` — 0 errors, 11 warnings).
 
 ## Running Locally (Manual)
 
 Prerequisites:
 - Node.js 20+ (CI uses Node 22 matching Console `engines.node`) and npm
-- A read-only clone of `rapt0p7/scenegrid-console` checked out at `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5`
+- A read-only clone of `rapt0p7/scenegrid-console` checked out at `5792402dde290faf7961af23237f1aff69117c25`
 
 Steps:
 
 ```sh
 # 1. Prepare upstream SceneGrid Console at the pinned SHA (read-only)
 git clone https://github.com/rapt0p7/scenegrid-console.git ../scenegrid-console
-git -C ../scenegrid-console checkout 7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5
+git -C ../scenegrid-console checkout 5792402dde290faf7961af23237f1aff69117c25
 npm --prefix ../scenegrid-console ci
 npm --prefix ../scenegrid-console run build --workspace=@scene-grid/shared
 npm --prefix ../scenegrid-console run build --workspace=@scene-grid/engine
@@ -95,7 +95,7 @@ Use SceneGrid Console's TypeScript compiler to type-check both standalone golden
 
 [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) keeps Rust `fmt`, `check`, and `msrv` jobs pure-Rust and runs a separate `compat-verify` job (`ubuntu-latest`) that:
 
-1. Checks out `rapt0p7/scenegrid-console` at the exact pinned commit SHA `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` into `.compat-upstream` and asserts `git -C .compat-upstream rev-parse HEAD` matches before running checks.
+1. Checks out `rapt0p7/scenegrid-console` at the exact pinned commit SHA `5792402dde290faf7961af23237f1aff69117c25` into `.compat-upstream` and asserts `git -C .compat-upstream rev-parse HEAD` matches before running checks.
 2. Runs `npm ci`, builds `@scene-grid/shared` and `@scene-grid/engine`, and verifies `packages/mcp-server/generated/schema.json` and `packages/engine/dist/engine.es.js`.
 3. Runs `node tools/compat-verify/verify.mjs --console-dir .compat-upstream --fail-on-warnings` on all 6 golden fixtures (`minimal-valid`, `multi-bus-basic`, `m3-mixing-and-events`, `m6-composite-sounds`, `m7-rtpc-and-curves`, `m8-music-and-smartloop`).
 4. Builds and runs [`tools/compat-verify/export-helper`](../tools/compat-verify/export-helper/src/main.rs) into `${RUNNER_TEMP}/compat-exports` and runs `verify.mjs --fail-on-warnings --package-dir` on the freshly exported Combined JSON and Split JSON packages for all 6 fixtures.

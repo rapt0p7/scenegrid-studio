@@ -1,6 +1,6 @@
 # Getting Started with SceneGrid Studio (Milestone 1 MVP)
 
-SceneGrid Studio is a local Rust + Slint authoring companion for **SceneGrid Console**. Milestone 1 implements end-to-end project authoring, on-disk PCM WAV inspection, structured preflight diagnostics, transactional WAV package export, and external schema/consistency verification against the pinned SceneGrid Console contract (`@scene-grid/engine@0.3.0`, commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5`).
+SceneGrid Studio is a local Rust + Slint authoring companion for **SceneGrid Console**. Milestone 1 implements end-to-end project authoring, on-disk PCM WAV inspection, structured preflight diagnostics, transactional WAV package export, and external schema/consistency verification against the pinned SceneGrid Console contract (`@scene-grid/engine@0.4.0`, commit `5792402dde290faf7961af23237f1aff69117c25`).
 
 ## 1. Prerequisites
 
@@ -8,7 +8,7 @@ SceneGrid Studio is a local Rust + Slint authoring companion for **SceneGrid Con
 - **Slint 1.19 desktop build environment** (Windows MSVC or standard Linux/macOS GUI libraries)
 - **Optional (for external compatibility verification):**
   - **Node.js 20+**
-  - Sibling checkout of `rapt0p7/scenegrid-console` at `../scenegrid-console` checked out to `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (with built workspace packages and `ajv` installed in `tools/compat-verify`)
+  - Sibling checkout of `rapt0p7/scenegrid-console` at `../scenegrid-console` checked out to `5792402dde290faf7961af23237f1aff69117c25` (with built workspace packages and `ajv` installed in `tools/compat-verify`)
 
 ## 2. Build, Test, and Launch
 
@@ -30,7 +30,7 @@ On Windows, the compiled debug executable is written to `target\debug\scenegrid-
 ## 3. Create, Save, and Edit a Minimal Project
 
 1. **Save the `.studio.json` project file first:**
-   - Set **Project Name**, **Target Console** version (default `0.3.0`), and optional **Source WAV Dir** (type a folder path such as `raw` and click **Apply Metadata**, or click **Browse...** to choose an existing folder).
+   - Set **Project Name**, **Target Console** version (default `0.4.0`), and optional **Source WAV Dir** (type a folder path such as `raw` and click **Apply Metadata**, or click **Browse...** to choose an existing folder).
    - Click **Save As**, choose a project folder (for example `my-audio/dungeon.studio.json`), and save.
    - Saving `.studio.json` establishes the base directory so relative WAV paths (such as `raw/ping.wav`) remain portable across machines and reopenings.
 2. **Unsaved-changes protection:**

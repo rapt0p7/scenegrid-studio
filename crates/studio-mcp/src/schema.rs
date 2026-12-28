@@ -94,7 +94,7 @@ pub fn list_tools() -> Vec<McpToolDefinition> {
                     ),
                     (
                         "target_console_version",
-                        string_schema("Target @scene-grid/engine version string (e.g. '0.3.0')."),
+                        string_schema("Target @scene-grid/engine version string (e.g. '0.4.0')."),
                     ),
                     (
                         "target_console_commit",
@@ -1511,7 +1511,7 @@ fn nullable_music_transition_options_schema() -> Value {
                     "tailDuration": { "type": ["number", "null"], "description": "Optional tail duration in ms (>= 0)." },
                     "interruptable": { "type": ["boolean", "null"], "description": "Explicitly recommended when options is present (Console defaults missing interruptable to false)." },
                     "offsetMode": { "enum": ["None", "Relative", "Inverted", null] },
-                    "blendMode": { "enum": ["overlap", "crossfade", null], "description": "Dead field in Console 7dfbcb35 (triggers warning)." }
+                    "blendMode": { "enum": ["overlap", "crossfade", null], "description": "Dead field in Console 0.4.0 (5792402d) (triggers warning)." }
                 },
                 "additionalProperties": false,
                 "description": "TransitionOptions for music_transition (runtime-only 'grid' is intentionally excluded and rejected)."
@@ -1654,7 +1654,7 @@ fn event_action_schema(include_action_index: bool) -> Value {
         "quantize".to_string(),
         json!({
             "oneOf": [quantize_type_schema(), { "type": "null" }],
-            "description": "Optional QuantizeType for 'play_stinger' (omitted defaults to 'NextBeat'; 'Immediate' avoids Console 7dfbcb35 double-currentTime quirk)."
+            "description": "Optional QuantizeType for 'play_stinger' (omitted defaults to 'NextBeat'; 'Immediate' avoids Console 0.4.0 (5792402d) double-currentTime quirk)."
         }),
     );
     props.insert(

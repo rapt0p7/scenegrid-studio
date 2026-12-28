@@ -4743,7 +4743,7 @@ impl DesktopController {
         });
         let sample_rate_note = match wav_sample_rate {
             Some(sr) if sr != CONSOLE_DEFAULT_SAMPLE_RATE => format!(
-                "WAV sample rate is {sr} Hz (Console 7dfbcb35 AudioContext defaults to {CONSOLE_DEFAULT_SAMPLE_RATE} Hz; sample indices divide by AudioContext.sampleRate)."
+                "WAV sample rate is {sr} Hz (Console 0.4.0 (5792402d) AudioContext defaults to {CONSOLE_DEFAULT_SAMPLE_RATE} Hz; sample indices divide by AudioContext.sampleRate)."
             ),
             _ => String::new(),
         };
@@ -13387,7 +13387,7 @@ impl DesktopController {
                     Ok(r) => r,
                     Err(err) => return self.fail_audition(err.to_string()),
                 };
-                // In Console 7dfbcb35 Sequencer.ts L374, target region B enters at full unity
+                // In Console 0.4.0 (5792402d) Sequencer.ts L374, target region B enters at full unity
                 // gain (fadeInDuration: 0) after bridge A_TO_B finishes.
                 let offset_mode =
                     self.resolve_smart_loop_offset_mode(&sound, Some(bid), trimmed_target);
@@ -13778,7 +13778,7 @@ mod tests {
 
         let mut ctrl = DesktopController::new();
         ctrl.project_name_input = "UI Smoke Project".to_string();
-        ctrl.target_console_version_input = "0.3.0".to_string();
+        ctrl.target_console_version_input = "0.4.0".to_string();
         ctrl.apply_metadata();
 
         // Save As first so relative WAV path resolves against smoke.studio.json.
@@ -13945,7 +13945,7 @@ mod tests {
         assert!(!ctrl.has_unsaved_changes);
 
         ctrl.project_name_input = "MVP Combined".to_string();
-        ctrl.target_console_version_input = "0.3.0".to_string();
+        ctrl.target_console_version_input = "0.4.0".to_string();
         ctrl.apply_metadata();
         assert!(ctrl.has_unsaved_changes);
 
@@ -15348,8 +15348,8 @@ mod tests {
 
         let mut ctrl = DesktopController::new();
         ctrl.project_name_input = "Combat Audio".to_string();
-        ctrl.target_console_version_input = "0.3.0".to_string();
-        ctrl.target_console_commit_input = "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5".to_string();
+        ctrl.target_console_version_input = "0.4.0".to_string();
+        ctrl.target_console_commit_input = "5792402dde290faf7961af23237f1aff69117c25".to_string();
         ctrl.export_output_dir_input.clear();
         ctrl.source_wav_dir_input = "raw".to_string();
         ctrl.apply_metadata();
@@ -15380,10 +15380,10 @@ mod tests {
         );
         // Unrelated metadata and unset export_output_dir are preserved intact.
         assert_eq!(ctrl.snapshot.summary.project_name, "Combat Audio");
-        assert_eq!(ctrl.snapshot.summary.target_console_version, "0.3.0");
+        assert_eq!(ctrl.snapshot.summary.target_console_version, "0.4.0");
         assert_eq!(
             ctrl.snapshot.summary.target_console_commit,
-            "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5"
+            "5792402dde290faf7961af23237f1aff69117c25"
         );
         assert!(ctrl.snapshot.summary.export_output_dir.is_empty());
 
@@ -16042,8 +16042,8 @@ mod tests {
         let project_json = r#"{
   "metadata": {
     "studio_format_version": "1.0.0",
-    "target_console_version": "0.3.0",
-    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "target_console_version": "0.4.0",
+    "target_console_commit": "5792402dde290faf7961af23237f1aff69117c25",
     "project_name": "Bus Preservation"
   },
   "buses": {
@@ -16176,8 +16176,8 @@ mod tests {
         let project_json = r#"{
   "metadata": {
     "studio_format_version": "1.0.0",
-    "target_console_version": "0.3.0",
-    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "target_console_version": "0.4.0",
+    "target_console_commit": "5792402dde290faf7961af23237f1aff69117c25",
     "project_name": "Select Bus Drafts"
   },
   "buses": {
@@ -17030,8 +17030,8 @@ mod tests {
         let studio_json = r#"{
   "metadata": {
     "studio_format_version": "1.0.0",
-    "target_console_version": "0.3.0",
-    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "target_console_version": "0.4.0",
+    "target_console_commit": "5792402dde290faf7961af23237f1aff69117c25",
     "project_name": "Snapshot Preserve",
     "project_paths": {}
   },
@@ -17220,8 +17220,8 @@ mod tests {
         let studio_json = r#"{
   "metadata": {
     "studio_format_version": "1.0.0",
-    "target_console_version": "0.3.0",
-    "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+    "target_console_version": "0.4.0",
+    "target_console_commit": "5792402dde290faf7961af23237f1aff69117c25",
     "project_name": "Snapshot Selection",
     "project_paths": {}
   },
@@ -18486,7 +18486,7 @@ mod tests {
         let project_json = r#"{
   "metadata": {
     "studio_format_version": "1.0.0",
-    "target_console_version": "0.3.0",
+    "target_console_version": "0.4.0",
     "project_name": "deferred-event-guard"
   },
   "export_settings": {
@@ -24651,7 +24651,7 @@ mod tests {
             r#"{{
   "metadata": {{
     "studio_format_version": "1.0.0",
-    "target_console_version": "0.3.0",
+    "target_console_version": "0.4.0",
     "project_name": "m8-music-guards"
   }},
   "buses": {{ "master": {{ "gain": 1.0 }} }},

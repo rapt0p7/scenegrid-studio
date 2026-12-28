@@ -507,7 +507,7 @@ fn validate_buses(project: &StudioProject, report: &mut ValidationReport) {
                         bus_id,
                         binding_path,
                         format!(
-                            "Bus '{bus_id}' binds rtpc.{}; on buses this target is a no-op in SceneGrid Console 7dfbcb35.",
+                            "Bus '{bus_id}' binds rtpc.{}; on buses this target is a no-op in SceneGrid Console 0.4.0 (5792402d).",
                             target.as_str()
                         ),
                     );
@@ -528,7 +528,7 @@ fn validate_buses(project: &StudioProject, report: &mut ValidationReport) {
                             bus_id,
                             binding_path,
                             format!(
-                                "Bus '{bus_id}' binds rtpc.sendLevel targeting '{target_bus}', which has no non-zero static send on '{bus_id}'; SceneGrid Console 7dfbcb35 only modulates existing non-zero sends."
+                                "Bus '{bus_id}' binds rtpc.sendLevel targeting '{target_bus}', which has no non-zero static send on '{bus_id}'; SceneGrid Console 0.4.0 (5792402d) only modulates existing non-zero sends."
                             ),
                         );
                     }
@@ -1029,7 +1029,7 @@ fn validate_container_sound(
             sound_id,
             format!("sounds.{sound_id}.tail"),
             format!(
-                "Container sound '{sound_id}' sets tail '{tail_id}'; SceneGrid Console 7dfbcb35 AudioRouter.getTailSoundId() resolves the played leaf child ID and ignores Container.tail."
+                "Container sound '{sound_id}' sets tail '{tail_id}'; SceneGrid Console 0.4.0 (5792402d) AudioRouter.getTailSoundId() resolves the played leaf child ID and ignores Container.tail."
             ),
         );
     }
@@ -1109,7 +1109,7 @@ fn validate_container_sound(
                 sound_id,
                 format!("sounds.{sound_id}.container.sources"),
                 format!(
-                    "Container sound '{sound_id}' uses random_no_repeat with exactly 2 sources; SceneGrid Console 7dfbcb35 ContainerPlaybackPolicy loops infinitely on the 3rd play when history holds both indices."
+                    "Container sound '{sound_id}' uses random_no_repeat with exactly 2 sources; SceneGrid Console 0.4.0 (5792402d) ContainerPlaybackPolicy loops infinitely on the 3rd play when history holds both indices."
                 ),
             );
         }
@@ -1134,7 +1134,7 @@ fn validate_container_sound(
                 sound_id,
                 field_path,
                 format!(
-                    "Container sound '{sound_id}' sets volumeRange [{min}, {max}], which is unread at runtime in SceneGrid Console 7dfbcb35."
+                    "Container sound '{sound_id}' sets volumeRange [{min}, {max}], which is unread at runtime in SceneGrid Console 0.4.0 (5792402d)."
                 ),
             );
         }
@@ -1159,7 +1159,7 @@ fn validate_container_sound(
                 sound_id,
                 field_path,
                 format!(
-                    "Container sound '{sound_id}' sets pitchRange [{min}, {max}], which is unread at runtime in SceneGrid Console 7dfbcb35."
+                    "Container sound '{sound_id}' sets pitchRange [{min}, {max}], which is unread at runtime in SceneGrid Console 0.4.0 (5792402d)."
                 ),
             );
         }
@@ -1409,7 +1409,7 @@ fn validate_layered_sound(
                 sound_id,
                 format!("{layer_path}.volume"),
                 format!(
-                    "Layered sound '{sound_id}' layer[{idx}].volume ({}) is not 1.0; SceneGrid Console 7dfbcb35 AudioRouter.handleLayering() does not apply per-layer volume at runtime.",
+                    "Layered sound '{sound_id}' layer[{idx}].volume ({}) is not 1.0; SceneGrid Console 0.4.0 (5792402d) AudioRouter.handleLayering() does not apply per-layer volume at runtime.",
                     layer.volume
                 ),
             );
@@ -1623,7 +1623,7 @@ fn validate_switch_sound(
             sound_id,
             format!("sounds.{sound_id}.tail"),
             format!(
-                "Switch sound '{sound_id}' sets tail '{tail_id}'; SceneGrid Console 7dfbcb35 AudioRouter.getTailSoundId() resolves the played leaf child ID and ignores Switch.tail."
+                "Switch sound '{sound_id}' sets tail '{tail_id}'; SceneGrid Console 0.4.0 (5792402d) AudioRouter.getTailSoundId() resolves the played leaf child ID and ignores Switch.tail."
             ),
         );
     }
@@ -1834,7 +1834,7 @@ fn validate_scatterer_sound(
             sound_id,
             format!("sounds.{sound_id}.variation"),
             format!(
-                "Scatterer sound '{sound_id}' sets variation, which is unused at runtime in SceneGrid Console 7dfbcb35 AudioRouter.handleScatterer()."
+                "Scatterer sound '{sound_id}' sets variation, which is unused at runtime in SceneGrid Console 0.4.0 (5792402d) AudioRouter.handleScatterer()."
             ),
         );
     }
@@ -1847,7 +1847,7 @@ fn validate_scatterer_sound(
             sound_id,
             format!("sounds.{sound_id}.ducking"),
             format!(
-                "Scatterer sound '{sound_id}' sets ducking, which is unused at runtime in SceneGrid Console 7dfbcb35 AudioRouter.handleScatterer()."
+                "Scatterer sound '{sound_id}' sets ducking, which is unused at runtime in SceneGrid Console 0.4.0 (5792402d) AudioRouter.handleScatterer()."
             ),
         );
     }
@@ -1872,7 +1872,7 @@ fn validate_scatterer_sound(
             sound_id,
             format!("sounds.{sound_id}.rtpc"),
             format!(
-                "Scatterer sound '{sound_id}' defines inline rtpc bindings, which are ignored at runtime in SceneGrid Console 7dfbcb35 AudioRouter.handleScatterer()."
+                "Scatterer sound '{sound_id}' defines inline rtpc bindings, which are ignored at runtime in SceneGrid Console 0.4.0 (5792402d) AudioRouter.handleScatterer()."
             ),
         );
     }
@@ -2012,7 +2012,7 @@ pub(crate) fn validate_quantize(
     }
 }
 
-/// Console `7dfbcb35` `AudioContextManager(44_100)` sample-rate constant used by `Sequencer`.
+/// Console `0.4.0` (`5792402d`) `AudioContextManager(44_100)` sample-rate constant used by `Sequencer`.
 pub(crate) const CONSOLE_AUDIO_CONTEXT_SAMPLE_RATE: u32 = 44_100;
 
 /// Checks a `SmartLoop`'s `endSample` bounds and sample rate against authoritative WAV parameters.
@@ -2030,7 +2030,7 @@ pub(crate) fn push_smart_loop_wav_checks(
             sound_id,
             format!("sounds.{sound_id}.asset_stem"),
             format!(
-                "SmartLoop '{sound_id}' WAV sample rate is {sample_rate} Hz; SceneGrid Console 7dfbcb35 AudioContextManager defaults to {CONSOLE_AUDIO_CONTEXT_SAMPLE_RATE} Hz and Sequencer divides sample indices by AudioContext.sampleRate."
+                "SmartLoop '{sound_id}' WAV sample rate is {sample_rate} Hz; SceneGrid Console 0.4.0 (5792402d) AudioContextManager defaults to {CONSOLE_AUDIO_CONTEXT_SAMPLE_RATE} Hz and Sequencer divides sample indices by AudioContext.sampleRate."
             ),
         );
     }
@@ -2238,7 +2238,7 @@ fn validate_smart_loop_sound(
                 sound_id,
                 format!("sounds.{sound_id}.smart_loop.bpm"),
                 format!(
-                    "SmartLoop '{sound_id}' omits bpm; SceneGrid Console 7dfbcb35 Sequencer defaults omitted bpm to 120 in getPlaybackInfo() but 60 in calculateTransitionTargetTime()."
+                    "SmartLoop '{sound_id}' omits bpm; SceneGrid Console 0.4.0 (5792402d) Sequencer defaults omitted bpm to 120 in getPlaybackInfo() but 60 in calculateTransitionTargetTime()."
                 ),
             );
         }
@@ -2862,7 +2862,7 @@ fn validate_sound_ducking(
                 sound_id,
                 intensity_path,
                 format!(
-                    "Sound '{sound_id}' sets ducking.intensity ({intensity}) with multiple target buses; SceneGrid Console 7dfbcb35 DuckingManager applies numeric intensity only to target[0] and defaults subsequent targets to 1.0."
+                    "Sound '{sound_id}' sets ducking.intensity ({intensity}) with multiple target buses; SceneGrid Console 0.4.0 (5792402d) DuckingManager applies numeric intensity only to target[0] and defaults subsequent targets to 1.0."
                 ),
             );
         }
@@ -3271,7 +3271,7 @@ fn validate_snapshots(project: &StudioProject, report: &mut ValidationReport) {
                             snapshot_id,
                             binding_path,
                             format!(
-                                "Snapshot '{snapshot_id}' bus '{bus_id}' binds rtpc.{}; on buses this target is a no-op in SceneGrid Console 7dfbcb35.",
+                                "Snapshot '{snapshot_id}' bus '{bus_id}' binds rtpc.{}; on buses this target is a no-op in SceneGrid Console 0.4.0 (5792402d).",
                                 target.as_str()
                             ),
                         );
@@ -3298,7 +3298,7 @@ fn validate_snapshots(project: &StudioProject, report: &mut ValidationReport) {
                                     snapshot_id,
                                     binding_path,
                                     format!(
-                                        "Snapshot '{snapshot_id}' bus '{bus_id}' binds rtpc.sendLevel targeting '{target_bus}', which has no effective non-zero send; SceneGrid Console 7dfbcb35 only modulates existing non-zero sends."
+                                        "Snapshot '{snapshot_id}' bus '{bus_id}' binds rtpc.sendLevel targeting '{target_bus}', which has no effective non-zero send; SceneGrid Console 0.4.0 (5792402d) only modulates existing non-zero sends."
                                     ),
                                 );
                             }
@@ -3522,7 +3522,7 @@ fn validate_sound_rtpc_quirks(sound_id: &str, sound: &SoundConfig, report: &mut 
                     sound_id,
                     binding_path,
                     format!(
-                        "Sound '{sound_id}' binds rtpc.filterFrequency; config-driven voices have no filter in SceneGrid Console 7dfbcb35."
+                        "Sound '{sound_id}' binds rtpc.filterFrequency; config-driven voices have no filter in SceneGrid Console 0.4.0 (5792402d)."
                     ),
                 );
             }
@@ -3533,7 +3533,7 @@ fn validate_sound_rtpc_quirks(sound_id: &str, sound: &SoundConfig, report: &mut 
                     sound_id,
                     binding_path,
                     format!(
-                        "Sound '{sound_id}' binds rtpc.sendLevel; InstanceRTPCBinder ignores sendLevel on sound instances in SceneGrid Console 7dfbcb35."
+                        "Sound '{sound_id}' binds rtpc.sendLevel; InstanceRTPCBinder ignores sendLevel on sound instances in SceneGrid Console 0.4.0 (5792402d)."
                     ),
                 );
             }
@@ -3549,7 +3549,7 @@ fn validate_sound_rtpc_quirks(sound_id: &str, sound: &SoundConfig, report: &mut 
                         sound_id,
                         binding_path,
                         format!(
-                            "Sound '{sound_id}' binds rtpc.pan, which requires hasPanner=true without truthy 3D spatial in SceneGrid Console 7dfbcb35."
+                            "Sound '{sound_id}' binds rtpc.pan, which requires hasPanner=true without truthy 3D spatial in SceneGrid Console 0.4.0 (5792402d)."
                         ),
                     );
                 }
@@ -4167,7 +4167,7 @@ fn validate_events(project: &StudioProject, report: &mut ValidationReport) {
                             event_id,
                             format!("events.{event_id}.actions[{idx}].stopActiveVoices"),
                             format!(
-                                "Event '{event_id}' action[{idx}] sets stopActiveVoices=false; SceneGrid Console 7dfbcb35 AudioEventOrchestrator.handleCancelPendingAction() ignores stopActiveVoices and always stops matching active tagged playbacks."
+                                "Event '{event_id}' action[{idx}] sets stopActiveVoices=false; SceneGrid Console 0.4.0 (5792402d) AudioEventOrchestrator.handleCancelPendingAction() ignores stopActiveVoices and always stops matching active tagged playbacks."
                             ),
                         );
                     }
@@ -4263,7 +4263,7 @@ fn validate_events(project: &StudioProject, report: &mut ValidationReport) {
                             event_id,
                             format!("events.{event_id}.actions[{idx}].tags"),
                             format!(
-                                "Event '{event_id}' action[{idx}] sets tags on start_loop; in SceneGrid Console 7dfbcb35 AudioEventOrchestrator.isTrackedPlaybackStopped() has an inverted check, so cancel_pending cannot stop already-running tagged loops after 1 tick."
+                                "Event '{event_id}' action[{idx}] sets tags on start_loop; in SceneGrid Console 0.4.0 (5792402d) AudioEventOrchestrator.isTrackedPlaybackStopped() has an inverted check, so cancel_pending cannot stop already-running tagged loops after 1 tick."
                             ),
                         );
                     }
@@ -4427,7 +4427,7 @@ fn validate_events(project: &StudioProject, report: &mut ValidationReport) {
                                 event_id,
                                 format!("{opts_prefix}.blendMode"),
                                 format!(
-                                    "Event '{event_id}' action[{idx}] sets options.blendMode, which is a dead field with zero runtime consumers in SceneGrid Console 7dfbcb35."
+                                    "Event '{event_id}' action[{idx}] sets options.blendMode, which is a dead field with zero runtime consumers in SceneGrid Console 0.4.0 (5792402d)."
                                 ),
                             );
                         }
@@ -4438,7 +4438,7 @@ fn validate_events(project: &StudioProject, report: &mut ValidationReport) {
                                 event_id,
                                 format!("{opts_prefix}.interruptable"),
                                 format!(
-                                    "Event '{event_id}' action[{idx}] provides options without explicit interruptable; SceneGrid Console 7dfbcb35 defaults missing options.interruptable to false (whereas omitting options entirely defaults to true)."
+                                    "Event '{event_id}' action[{idx}] provides options without explicit interruptable; SceneGrid Console 0.4.0 (5792402d) defaults missing options.interruptable to false (whereas omitting options entirely defaults to true)."
                                 ),
                             );
                         }
@@ -4479,7 +4479,7 @@ fn validate_events(project: &StudioProject, report: &mut ValidationReport) {
                             event_id,
                             format!("events.{event_id}.actions[{idx}].quantize"),
                             format!(
-                                "Event '{event_id}' action[{idx}] play_stinger uses quantized timing (omitted quantize defaults to 'NextBeat'); in SceneGrid Console 7dfbcb35 Sequencer.playStinger() passes absolute targetTime to AudioRouter.play({{ when }}), which adds currentTime a second time. Set quantize to 'Immediate' to avoid this quirk."
+                                "Event '{event_id}' action[{idx}] play_stinger uses quantized timing (omitted quantize defaults to 'NextBeat'); in SceneGrid Console 0.4.0 (5792402d) Sequencer.playStinger() passes absolute targetTime to AudioRouter.play({{ when }}), which adds currentTime a second time. Set quantize to 'Immediate' to avoid this quirk."
                             ),
                         );
                     }
@@ -4602,7 +4602,7 @@ fn validate_music_fsm(project: &StudioProject, report: &mut ValidationReport) {
             "musicFSM",
             "music_fsm.states",
             format!(
-                "musicFSM states reference multiple SmartLoop sounds [{}]; in SceneGrid Console 7dfbcb35 MusicConductor.executeTransition() does not stop the previous track or start an idle target track, so cross-SmartLoop transitions silently fail.",
+                "musicFSM states reference multiple SmartLoop sounds [{}]; in SceneGrid Console 0.4.0 (5792402d) MusicConductor.executeTransition() does not stop the previous track or start an idle target track, so cross-SmartLoop transitions silently fail.",
                 names.join(", ")
             ),
         );
@@ -4780,7 +4780,7 @@ fn validate_music_fsm_edge(
                 entity_id,
                 format!("{edge_path}.targetState"),
                 format!(
-                    "{edge_path} targets its own state '{}' and can self-retrigger on every tick in SceneGrid Console 7dfbcb35.",
+                    "{edge_path} targets its own state '{}' and can self-retrigger on every tick in SceneGrid Console 0.4.0 (5792402d).",
                     edge.target_state
                 ),
             );
@@ -4889,7 +4889,7 @@ fn validate_music_fsm_edge(
             entity_id,
             format!("{edge_path}.conditions"),
             format!(
-                "{edge_path}.conditions is empty; MusicFsmEvaluator.evaluateConditions([]) vacuously returns true every tick in SceneGrid Console 7dfbcb35."
+                "{edge_path}.conditions is empty; MusicFsmEvaluator.evaluateConditions([]) vacuously returns true every tick in SceneGrid Console 0.4.0 (5792402d)."
             ),
         );
     }
@@ -4953,7 +4953,7 @@ fn validate_music_fsm_edge(
                     entity_id,
                     format!("{cond_path}.hysteresis"),
                     format!(
-                        "{cond_path}.hysteresis ({hysteresis}) is ignored by MusicConductor.checkCondition() in SceneGrid Console 7dfbcb35."
+                        "{cond_path}.hysteresis ({hysteresis}) is ignored by MusicConductor.checkCondition() in SceneGrid Console 0.4.0 (5792402d)."
                     ),
                 );
             }
@@ -4967,7 +4967,7 @@ fn validate_music_fsm_edge(
             entity_id,
             edge_path,
             format!(
-                "{edge_path} evaluates true at default RTPC values and MusicConductor does not skip targetState === currentStateId, so this globalEdge can self-retrigger every tick in SceneGrid Console 7dfbcb35."
+                "{edge_path} evaluates true at default RTPC values and MusicConductor does not skip targetState === currentStateId, so this globalEdge can self-retrigger every tick in SceneGrid Console 0.4.0 (5792402d)."
             ),
         );
     }

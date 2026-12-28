@@ -89,8 +89,8 @@ fn full_user_workflow_and_save_open_relative_wav_export_round_trip() {
     // 2. Metadata & target console version
     core.update_project_metadata(ProjectMetadataUpdate {
         project_name: "Dungeon Audio".to_string(),
-        target_console_version: "0.3.0".to_string(),
-        target_console_commit: Some("7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5".to_string()),
+        target_console_version: "0.4.0".to_string(),
+        target_console_commit: Some("5792402dde290faf7961af23237f1aff69117c25".to_string()),
         source_wav_dir: Some("raw".to_string()),
         export_output_dir: Some(out_dir.to_string_lossy().into_owned()),
     })
@@ -763,7 +763,7 @@ fn source_wav_dir_update_validation_round_trip_and_relative_path_preservation() 
     // Preserves relative path verbatim after trimming/unquoting (does not convert to absolute).
     core.update_project_metadata(ProjectMetadataUpdate {
         project_name: "Source Dir Project".to_string(),
-        target_console_version: "0.3.0".to_string(),
+        target_console_version: "0.4.0".to_string(),
         target_console_commit: None,
         source_wav_dir: Some("  \"raw/wavs\"  ".to_string()),
         export_output_dir: None,
@@ -788,7 +788,7 @@ fn source_wav_dir_update_validation_round_trip_and_relative_path_preservation() 
         std::assert_matches!(
             core.update_project_metadata(ProjectMetadataUpdate {
                 project_name: "Source Dir Project".to_string(),
-                target_console_version: "0.3.0".to_string(),
+                target_console_version: "0.4.0".to_string(),
                 target_console_commit: None,
                 source_wav_dir: Some(bad.to_string()),
                 export_output_dir: None,
@@ -813,7 +813,7 @@ fn source_wav_dir_update_validation_round_trip_and_relative_path_preservation() 
         let err = core
             .update_project_metadata(ProjectMetadataUpdate {
                 project_name: "Source Dir Project".to_string(),
-                target_console_version: "0.3.0".to_string(),
+                target_console_version: "0.4.0".to_string(),
                 target_console_commit: None,
                 source_wav_dir: Some(file_path),
                 export_output_dir: None,
@@ -888,7 +888,7 @@ fn source_wav_dir_update_validation_round_trip_and_relative_path_preservation() 
     reopened
         .update_project_metadata(ProjectMetadataUpdate {
             project_name: "Source Dir Project".to_string(),
-            target_console_version: "0.3.0".to_string(),
+            target_console_version: "0.4.0".to_string(),
             target_console_commit: None,
             source_wav_dir: Some("   ".to_string()),
             export_output_dir: None,

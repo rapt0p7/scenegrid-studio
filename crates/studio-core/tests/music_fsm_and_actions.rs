@@ -1,5 +1,5 @@
 //! Integration tests for Milestone 8.2a: `SmartLoop` Studio-only transition regions,
-//! `musicFSM`, 4 typed music event actions, Console `7dfbcb35` quirk diagnostics,
+//! `musicFSM`, 4 typed music event actions, Console `0.4.0` (`5792402d`) quirk diagnostics,
 //! conditional cross-format export, Safe Rename, and single-step Undo/Redo.
 
 use std::assert_matches;

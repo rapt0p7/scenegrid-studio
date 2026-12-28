@@ -239,8 +239,8 @@ fn full_m1_to_m3_roundtrip_via_call_tool_and_undo_redo() {
             "update_project_metadata",
             json!({
                 "project_name": "mcp-m1-m3",
-                "target_console_version": "0.3.0",
-                "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+                "target_console_version": "0.4.0",
+                "target_console_commit": "5792402dde290faf7961af23237f1aff69117c25",
                 "source_wav_dir": "audio",
                 "export_output_dir": "dist"
             }),
@@ -647,8 +647,8 @@ fn mcp_dispatcher_matches_direct_studio_core_byte_for_byte() {
         "update_project_metadata",
         json!({
             "project_name": "parity-test",
-            "target_console_version": "0.3.0",
-            "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+            "target_console_version": "0.4.0",
+            "target_console_commit": "5792402dde290faf7961af23237f1aff69117c25",
             "source_wav_dir": "audio",
             "export_output_dir": "out_combined"
         }),
@@ -756,8 +756,8 @@ fn mcp_dispatcher_matches_direct_studio_core_byte_for_byte() {
     core.set_project_dir(&ws_core.path);
     core.update_project_metadata(ProjectMetadataUpdate {
         project_name: "parity-test".to_string(),
-        target_console_version: "0.3.0".to_string(),
-        target_console_commit: Some("7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5".to_string()),
+        target_console_version: "0.4.0".to_string(),
+        target_console_commit: Some("5792402dde290faf7961af23237f1aff69117c25".to_string()),
         source_wav_dir: Some("audio".to_string()),
         export_output_dir: Some("out_combined".to_string()),
     })

@@ -1437,7 +1437,7 @@ export component MainWindow inherits Window {
                                     }
 
                                     Text {
-                                        text: "Volume Range and Pitch Range are optional, exported for schema parity, and unread at runtime in SceneGrid Console 7dfbcb35.";
+                                        text: "Volume Range and Pitch Range are optional, exported for schema parity, and unread at runtime in SceneGrid Console 0.4.0 (5792402d).";
                                         color: Theme.text-muted;
                                         font-size: Theme.font-xs;
                                         wrap: word-wrap;
@@ -1639,7 +1639,7 @@ export component MainWindow inherits Window {
                                                 spacing: Theme.space-sm;
                                                 cross-axis-alignment: center;
                                                 Text {
-                                                    text: "Layers target manifest-backed Leaf sounds (layer.volume is schema-required at 1.0 and unread at runtime in Console 7dfbcb35).";
+                                                    text: "Layers target manifest-backed Leaf sounds (layer.volume is schema-required at 1.0 and unread at runtime in Console 0.4.0 (5792402d)).";
                                                     color: Theme.text-muted;
                                                     font-size: Theme.font-xs;
                                                     horizontal-stretch: 1;
@@ -1839,7 +1839,7 @@ export component MainWindow inherits Window {
                                     }
 
                                     Text {
-                                        text: "Switch.tail is exported for schema parity but ignored at runtime in SceneGrid Console 7dfbcb35 (leaf child tail applies instead).";
+                                        text: "Switch.tail is exported for schema parity but ignored at runtime in SceneGrid Console 0.4.0 (5792402d) (leaf child tail applies instead).";
                                         color: Theme.text-muted;
                                         font-size: Theme.font-xs;
                                         wrap: word-wrap;
@@ -2125,7 +2125,7 @@ export component MainWindow inherits Window {
                                     }
 
                                     Text {
-                                        text: "Scatterer-level Variation and Ducking are exported for schema parity but unused at runtime in SceneGrid Console 7dfbcb35 (configure on child sounds instead).";
+                                        text: "Scatterer-level Variation and Ducking are exported for schema parity but unused at runtime in SceneGrid Console 0.4.0 (5792402d) (configure on child sounds instead).";
                                         color: Theme.text-muted;
                                         font-size: Theme.font-xs;
                                         wrap: word-wrap;
@@ -2286,7 +2286,7 @@ export component MainWindow inherits Window {
                                                 Rectangle { horizontal-stretch: 1; }
                                             }
                                             if AppState.sound-form-kind-index == 4 : Text {
-                                                text: "Note: Scatterer-level ducking is unused at runtime in SceneGrid Console 7dfbcb35; configure ducking on spawned child sounds.";
+                                                text: "Note: Scatterer-level ducking is unused at runtime in SceneGrid Console 0.4.0 (5792402d); configure ducking on spawned child sounds.";
                                                 color: Theme.text-muted;
                                                 font-size: Theme.font-xs;
                                                 wrap: word-wrap;
@@ -3421,7 +3421,7 @@ export component MainWindow inherits Window {
                                         }
                                     }
                                     Text {
-                                        text: "Note: Console 7dfbcb35 ignores cancel_pending on already-running tagged start_loop tracks after 1 tick.";
+                                        text: "Note: Console 0.4.0 (5792402d) ignores cancel_pending on already-running tagged start_loop tracks after 1 tick.";
                                         color: Theme.text-muted;
                                         font-size: Theme.font-xs;
                                         wrap: word-wrap;
@@ -3563,13 +3563,13 @@ export component MainWindow inherits Window {
                                         Rectangle { horizontal-stretch: 1; }
                                     }
                                     if AppState.event-mt-interruptable-quirk : Text {
-                                        text: "Quirk (Console 7dfbcb35): passing options without explicit interruptable defaults it to false (omitting options entirely defaults to true). Set interruptable explicitly.";
+                                        text: "Quirk (Console 0.4.0 (5792402d)): passing options without explicit interruptable defaults it to false (omitting options entirely defaults to true). Set interruptable explicitly.";
                                         color: Theme.warning;
                                         font-size: Theme.font-xs;
                                         wrap: word-wrap;
                                     }
                                     if AppState.event-mt-blend-mode-index != 0 : Text {
-                                        text: "Note: options.blendMode is a dead field with zero runtime consumers in Console 7dfbcb35.";
+                                        text: "Note: options.blendMode is a dead field with zero runtime consumers in Console 0.4.0 (5792402d).";
                                         color: Theme.text-muted;
                                         font-size: Theme.font-xs;
                                         wrap: word-wrap;
@@ -3627,7 +3627,7 @@ export component MainWindow inherits Window {
                                         }
                                     }
                                     if AppState.event-stinger-quantize-index != 1 : Text {
-                                        text: "Quirk (Console 7dfbcb35): quantized play_stinger (including unset -> NextBeat) passes absolute targetTime into AudioRouter.play({ when }), double-adding currentTime. Use Immediate to avoid this.";
+                                        text: "Quirk (Console 0.4.0 (5792402d)): quantized play_stinger (including unset -> NextBeat) passes absolute targetTime into AudioRouter.play({ when }), double-adding currentTime. Use Immediate to avoid this.";
                                         color: Theme.warning;
                                         font-size: Theme.font-xs;
                                         wrap: word-wrap;
@@ -4337,7 +4337,7 @@ export component MainWindow inherits Window {
                                             width: 96px;
                                             horizontal-stretch: 0;
                                             monospace: true;
-                                            placeholder-text: "0.3.0";
+                                            placeholder-text: "0.4.0";
                                             text <=> AppState.target-console-version;
                                         }
                                         FieldLabel { text: "Pinned Commit"; width: 96px; }

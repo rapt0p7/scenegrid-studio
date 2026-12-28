@@ -46,7 +46,7 @@ Cargo enforces dependency direction at compile time across three workspace crate
 
 2. **`crates/studio-core/src/scenegrid/` (`mod.rs`, `model.rs`, `pcm.rs`, `wav.rs`, `validation.rs`, `export.rs`)**
    - Explicit boundary isolating SceneGrid Console configuration concepts and export formats from internal authoring models.
-   - Exposes `CompatibilityStatus::LocalPreflightOnly` targeting pinned `rapt0p7/scenegrid-console` commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (`@scene-grid/engine@0.3.0`).
+   - Exposes `CompatibilityStatus::LocalPreflightOnly` targeting pinned `rapt0p7/scenegrid-console` commit `5792402dde290faf7961af23237f1aff69117c25` (`@scene-grid/engine@0.4.0`).
    - Implements the Milestone 1 preflight validator (41 typed `DiagnosticCode` variants across 8 `EntityType`s), pure-Rust 8/16/24/32-bit integer PCM & `WAVE_FORMAT_EXTENSIBLE` integer PCM WAV parser, decoded 32-bit float PCM MiB calculator, dry-run planner, and atomic package exporter (Combined JSON, Split JSON, and ES/TypeScript Barrel + optional `aliases.json`).
    - External Draft-07 JSON Schema and `ConsistencyChecker` verification remain decoupled in `tools/compat-verify/verify.mjs`.
 

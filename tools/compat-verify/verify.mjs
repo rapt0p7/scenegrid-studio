@@ -5,7 +5,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-export const PINNED_SCENEGRID_COMMIT = '7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5';
+export const PINNED_SCENEGRID_COMMIT = '5792402dde290faf7961af23237f1aff69117c25';
 const POSITIVE_FIXTURES = [
     'minimal-valid',
     'multi-bus-basic',

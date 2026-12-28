@@ -317,8 +317,8 @@ fn stdio_e2e_full_m1_to_m3_authoring_undo_redo_and_byte_parity_with_studio_core(
         "update_project_metadata",
         json!({
             "project_name": "stdio-e2e-m3",
-            "target_console_version": "0.3.0",
-            "target_console_commit": "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5",
+            "target_console_version": "0.4.0",
+            "target_console_commit": "5792402dde290faf7961af23237f1aff69117c25",
             "source_wav_dir": "audio",
             "export_output_dir": "out_combined"
         }),
@@ -587,8 +587,8 @@ fn stdio_e2e_full_m1_to_m3_authoring_undo_redo_and_byte_parity_with_studio_core(
     core.set_project_dir(&ws_core.path);
     core.update_project_metadata(ProjectMetadataUpdate {
         project_name: "stdio-e2e-m3".to_string(),
-        target_console_version: "0.3.0".to_string(),
-        target_console_commit: Some("7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5".to_string()),
+        target_console_version: "0.4.0".to_string(),
+        target_console_commit: Some("5792402dde290faf7961af23237f1aff69117c25".to_string()),
         source_wav_dir: Some("audio".to_string()),
         export_output_dir: Some("out_combined".to_string()),
     })

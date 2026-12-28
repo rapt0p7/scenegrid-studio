@@ -234,10 +234,10 @@ fn studio_metadata_persists_in_project_file_only_never_in_runtime_payloads() {
     let saved = core.save_project_to_string().unwrap();
     let saved_json: Value = serde_json::from_str(&saved).unwrap();
     assert_eq!(saved_json["metadata"]["studio_format_version"], "1.0.0");
-    assert_eq!(saved_json["metadata"]["target_console_version"], "0.3.0");
+    assert_eq!(saved_json["metadata"]["target_console_version"], "0.4.0");
     assert_eq!(
         saved_json["metadata"]["target_console_commit"],
-        "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5"
+        "5792402dde290faf7961af23237f1aff69117c25"
     );
 
     let mut reopened = StudioCore::new();
@@ -452,4 +452,31 @@ fn export_to_dir_writes_deterministic_files_without_copying_audio_bytes() {
     assert_eq!(bundle.files.len(), 1);
 
     fs::remove_dir_all(&out_dir).unwrap();
+}
+
+#[test]
+fn legacy_0_3_0_studio_json_loads_validates_and_exports_losslessly() {
+    let mut core = load_core_from_fixture("minimal-valid/project.studio.json");
+
+    let saved = core.save_project_to_string().unwrap();
+    let saved_json: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved_json["metadata"]["target_console_version"], "0.3.0");
+    assert_eq!(
+        saved_json["metadata"]["target_console_commit"],
+        "7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5"
+    );
+
+    let report = core.preflight_validate().unwrap();
+    assert!(report.is_valid(), "unexpected errors: {report:?}");
+    assert_eq!(report.errors().count(), 0);
+    assert_eq!(report.warnings().count(), 0);
+
+    for (mode, subdir) in [
+        (ExportPackagingMode::CombinedJson, "combined"),
+        (ExportPackagingMode::SplitJson, "split"),
+        (ExportPackagingMode::EsTypeScriptBarrel, "ts-barrel"),
+    ] {
+        core.set_export_packaging_mode(mode).unwrap();
+        assert_bundle_matches_golden(&core, &fixture_dir("minimal-valid/expected").join(subdir));
+    }
 }

@@ -1,9 +1,9 @@
 # SceneGrid Compatibility Contract Audit
 
-> **Status:** Upstream contract audited at `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (`@scene-grid/engine@0.3.0`).
+> **Status:** Upstream contract audited and pinned at `5792402dde290faf7961af23237f1aff69117c25` (`@scene-grid/engine@0.4.0`, `@scene-grid/cli@0.4.0`; see Section 14 for the `0.3.0 → 0.4.0` upgrade audit).
 > - **Implemented locally:** Milestone 1 `studio-core::scenegrid` model (`LocalPreflightOnly`), 41-code preflight validator, PCM WAV parser, transactional WAV package exporter (Combined JSON, Split JSON, ES/TypeScript Barrel + optional `aliases.json`), and Slint `1.19` desktop MVP (including snapshot bus-override removal and multi-action event data-loss protection; full multi-action event authoring remains deferred).
 > - **Tested locally:** Pure-Rust unit, integration, WAV export, controller, and MCP-adapter tests (`cargo test --workspace`) plus workspace compilation (`cargo build --workspace`).
-> - **Pinned Console verification:** Validated separately via [`tools/compat-verify/verify.mjs`](../tools/compat-verify/verify.mjs) (including `--package-dir` for real exported Combined/Split packages) and `tsc --noEmit` against the exact pinned Console commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (never inferred from Rust tests, compilation, or unpinned runs).
+> - **Pinned Console verification:** Validated separately via [`tools/compat-verify/verify.mjs`](../tools/compat-verify/verify.mjs) (including `--package-dir` for real exported Combined/Split packages) and `tsc --noEmit` against the exact pinned Console commit `5792402dde290faf7961af23237f1aff69117c25` (never inferred from Rust tests, compilation, or unpinned runs).
 > - **Not verified / open:** Interactive manual desktop GUI testing and automated CI compatibility verification in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) remain open.
 
 ## 1. Audit Metadata & Scope

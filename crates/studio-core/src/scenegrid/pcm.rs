@@ -9,7 +9,7 @@ pub const BYTES_PER_FLOAT32_SAMPLE: f64 = 4.0;
 pub const BYTES_PER_MIB: f64 = 1_048_576.0;
 
 /// Calculates uncompressed 32-bit float PCM size in MiB matching `@scene-grid/cli`
-/// (`packages/cli/src/pcm.ts` at commit `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5`):
+/// (`packages/cli/src/pcm.ts` at commit `5792402dde290faf7961af23237f1aff69117c25`):
 ///
 /// ```text
 /// size_mib = (duration_sec * channels * sample_rate * 4.0) / (1024.0 * 1024.0)
