@@ -1353,3 +1353,189 @@ All updates below must execute atomically inside a single `StudioCore` Undo/Redo
 5. **`M8.3` — M8 Golden/Negative Fixtures, `verify.mjs` Split Update & Pinned Compatibility Verification:**
    - Update `tools/compat-verify/verify.mjs` `assembleSplitPayload()` (`music-fsm.json` + `combinedRef.sequencer`) and `POSITIVE_FIXTURES`.
    - Add `m8-music-and-smartloop` golden fixture + negative tests; run `verify.mjs --console-dir ../scenegrid-console --fail-on-warnings` (fixtures + real exported Combined & Split `--package-dir`), `tsc --noEmit --strict` on generated TS barrels (including opt-in `SceneGridRegistry`), and sync `docs/COMPATIBILITY-VERIFICATION.md`, `docs/GETTING-STARTED.md`, and `docs/MCP-SERVER.md`.
+
+---
+
+## 14. M11 Audited Contract Delta — `scenegrid-console` `0.3.0` (`7dfbcb35`) → `0.4.0` (`5792402d`)
+
+> **Audit scope:** Strictly read-only git-plumbing inspection (`tag`, `rev-parse`, `show-ref`, `log`, `diff`, `show`, `ls-tree`) of sibling `../scenegrid-console` (`rapt0p7/scenegrid-console`) comparing Studio's current pin `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` (`@scene-grid/engine@0.3.0`) against exact release tag **`0.4.0`** (`5792402dde290faf7961af23237f1aff69117c25`), plus separate reporting of 1 post-`0.4.0` local commit on `HEAD` (`6513d35067b4624ebb23ae20c469f471ad55b861`). Also includes read-only execution of `tools/compat-verify/verify.mjs` against the already-built local checkout.
+
+### 14.1 Release Target Identification, Ancestry & Commit Delta
+
+**Available tags in `../scenegrid-console`:** `0.1.0`, `0.2.0`, `0.2.1`, `0.2.2`, `0.3.0` (`6552cb1d33f664f2677e2463c898464f3767ab2c`), and **`0.4.0`** (annotated tag object `cdad6cd16cb090faad499f86c6edab923d56e7cf`, tagged `2026-12-27T16:06:37+01:00`).
+
+| Reference | Exact 40-Character Commit SHA | Timestamp | Subject & Remote State | Package Versions (`engine` / `cli` / `shared`) |
+|---|---|---|---|---|
+| **Tag `0.3.0`** *(historical)* | `6552cb1d33f664f2677e2463c898464f3767ab2c` | `2026-10-18` | `0.3.0` release | `0.3.0` / `0.3.0` / `0.3.0` |
+| **Current Studio pin (`7dfbcb35`)** | `7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5` | `2026-11-29T14:08:08Z` | `fix(config): resolve music fsm, stream loop, and bus gain contract gaps` *(post-`0.3.0` `main` commit that already contained all functional `0.4.0` contract changes)* | `0.3.0` / `0.3.0` / `0.3.0` |
+| **Exact `0.4.0` release target (`tag: 0.4.0`)** | **`5792402dde290faf7961af23237f1aff69117c25`** | `2026-12-27T16:06:24+01:00` | `chore: release v0.4.0` *(matches `origin/main` and `origin/HEAD` — available to GitHub Actions CI)* | **`0.4.0` / `0.4.0` / `0.4.0`** *(all 7 workspace `package.json` files bumped to `0.4.0`)* |
+| **Post-`0.4.0` local `HEAD` (`main`)** | **`6513d35067b4624ebb23ae20c469f471ad55b861`** | `2026-12-28T17:26:25+01:00` | `fix(api): adjust \`minItems\` in schema for arrays` *(1 commit ahead of `0.4.0` and `origin/main`; **local-only** at audit time — not yet pushed to GitHub)* | `0.4.0` / `0.4.0` / `0.4.0` |
+
+**Key Ancestry Finding:** Because Studio's prior pin `7dfbcb35` (`2026-11-29`) was already on `main` *after* all functional `0.4.0` contract commits listed in `CHANGELOG.md` (`a75b9fd`, `35b7348`, `4643abd`, `55d00dd`, `7dfbcb35`), **every single commit between `7dfbcb35` and tagged release `0.4.0` (`5792402d`) is dependency/tooling/release housekeeping**, with **zero source changes** in `packages/engine/src/`, `packages/shared/src/`, `packages/cli/src/`, `packages/mcp-server/src/`, `packages/mcp-server/generated/`, `examples/audio-config/`, or `scripts/`.
+
+**Full Commit List (`7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5..5792402dde290faf7961af23237f1aff69117c25`, 7 commits):**
+
+| # | Commit SHA | Date | Subject | Files Touched |
+|---|---|---|---|---|
+| 1 | `7b465dd2750e464ee26859a483d4a6b9084e1c65` | `2026-12-05T18:30:11+01:00` | `chore(deps): update vite, release-it, remove repomix` | `package.json`, `package-lock.json`, `repomix.config.json` (deleted) |
+| 2 | `26b8dcc87f55fdcc590c4175af07bc341288e400` | `2026-12-05T17:47:49Z` | `build(deps): bump hono` | `package-lock.json` |
+| 3 | `431e47b209f6c29a3c1725a4df26697f884e31a6` | `2026-12-05T17:53:30Z` | `build(deps): bump the npm_and_yarn group across 1 directory with 2 updates` (`undici`, `cross-spawn`) | `package-lock.json` |
+| 4 | `398a52b3a123a8b44ea0ebf0a6df1d2fd25fbb06` | `2026-12-05T19:31:44+01:00` | `chore(deps): update mcp-use to latest version` (`2.8.2 → 2.13.1`) | `packages/mcp-server/package.json`, `package-lock.json` |
+| 5 | `2f007ffc8ad103c75fa23043609e1d0c9b6a1ffa` | `2026-12-27T15:29:23+01:00` | `chore(deps): update style-dictionary, vite and ts-json-schema-generator` (`ts-json-schema-generator` `2.9.0 → 2.10.0`) | `package.json`, `packages/inspector/package.json`, `package-lock.json` |
+| 6 | `6dd5250bd9b9cb9a503cf2bf1a4807bd1999dc3b` | `2026-12-27T15:41:48+01:00` | `chore(deps): update vite` (`8.3.8 → 8.4.3`) | `package.json`, `package-lock.json` |
+| 7 | `5792402dde290faf7961af23237f1aff69117c25` | `2026-12-27T16:06:24+01:00` | `chore: release v0.4.0` | `CHANGELOG.md`, `package-lock.json`, 7 workspace `package.json` files (`0.3.0 → 0.4.0`) |
+
+**`git diff --stat 7dfbcb3547ca299cbb4ec0fd3f229fb4d6e190a5..5792402dde290faf7961af23237f1aff69117c25`:**
+```text
+ CHANGELOG.md                     | 1198 ++-----
+ examples/package.json            |    2 +-
+ package-lock.json                | 7360 +++++++++++++++++---------------------
+ package.json                     |   12 +-
+ packages/cli/package.json        |    2 +-
+ packages/debugger/package.json   |    2 +-
+ packages/engine/package.json     |    2 +-
+ packages/inspector/package.json  |    4 +-
+ packages/mcp-server/package.json |    4 +-
+ packages/shared/package.json     |    2 +-
+ repomix.config.json              |   37 -
+ 11 files changed, 3481 insertions(+), 5144 deletions(-)
+```
+
+**Post-`0.4.0` Local Commit on `HEAD` (`5792402dde290faf7961af23237f1aff69117c25..6513d35067b4624ebb23ae20c469f471ad55b861`, 1 commit — NOT yet pushed to `origin/main`):**
+- `6513d35067b4624ebb23ae20c469f471ad55b861` (`2026-12-28T17:26:25+01:00`) — `fix(api): adjust \`minItems\` in schema for arrays`
+```text
+ packages/mcp-server/generated/schema.dereferenced.json | 10 +++++-----
+ packages/mcp-server/generated/schema.json              |  2 +-
+ 2 files changed, 6 insertions(+), 6 deletions(-)
+```
+- **Target-Pin Confirmation Note:** `.github/workflows/ci.yml` checks out `rapt0p7/scenegrid-console` from GitHub `origin`. Because `origin/main` is at **`5792402dde290faf7961af23237f1aff69117c25`** (`0.4.0`), CI can immediately check out `5792402d` today, whereas `6513d350` cannot be checked out by CI until pushed upstream (or released as `0.4.1`).
+
+---
+
+### 14.2 Axis 1 — Draft-07 `schema.json` Diff
+
+- **`7dfbcb35` → `5792402d` (`0.4.0`):**
+  - **Breaking changes:** **None (0).**
+  - **Additive / relaxed / tightened changes:** **None (0).** Both `packages/mcp-server/generated/schema.json` and `packages/mcp-server/generated/schema.dereferenced.json` are **byte-identical** to `7dfbcb35` (`ts-json-schema-generator` was updated `2.9.0 → 2.10.0` in `2f007ff`, but `npm run generate-schema` was not committed until post-`0.4.0` commit `6513d350`).
+  - All top-level `IAudioEngineConfig` properties (15), enum values, `SmartLoop.regions` tuple arity (`minItems: 4, maxItems: 4` at `schema.json` L544, L563), `EventAction` variants (16), `RTPCTargetProperty` (5), `MathCurveType` (4), `QuantizeType` (5), and `IMusicFSMConfig` definitions are unchanged.
+- **Post-`0.4.0` (`5792402d` → `6513d350` `HEAD`, local-only):**
+  - **Breaking changes:** **None (0).**
+  - **Purely relaxing schema fix (1):** `ISmartLoopSoundConfig.properties.smartLoop.properties.regions.additionalProperties.minItems` changed from **`4` → `2`** (`packages/mcp-server/generated/schema.json` L544; mirrored at 5 dereferenced locations in `packages/mcp-server/generated/schema.dereferenced.json` L1775, L8550, L11010, L13440, L21255). `maxItems: 4` (`schema.json` L563) and all 4 positional tuple items (`startSample`, `endSample`, `preEntry`, `tail`) remain unchanged.
+  - **Studio Compatibility Impact:** Because Studio's `SmartLoopRegion` (`crates/studio-core/src/scenegrid/model.rs` L996–1039) deserializes 2-, 3-, or 4-element numeric arrays and always serializes exact 4-element `[startSample, endSample, preEntry, tail]` tuples, Studio's exported payloads pass Ajv Draft-07 validation against **both** `5792402d` (`0.4.0`, `minItems: 4`) and `6513d350` (`minItems: 2`) with zero export changes.
+
+---
+
+### 14.3 Axis 2 — TypeScript Ports, `SceneGridRegistry`, Split JSON, TS Barrel & CLI Packager Diff
+
+Verified via `git -C ../scenegrid-console diff --stat 7dfbcb35..6513d350 -- packages/engine/src packages/shared/src packages/cli/src packages/mcp-server/src examples/audio-config scripts` (**empty output — 0 files changed**):
+
+| Surface | Status (`7dfbcb35` → `5792402d` `0.4.0` & `6513d350`) | Verified Contract Proof at `5792402d` |
+|---|---|---|
+| `packages/engine/src/` & `packages/shared/src/` port interfaces | **Unchanged (0 lines)** | `IAudioEngineConfig.ts` (L11–31, 15 top-level fields), `ISoundConfig.ts`, `IBuses.ts`, `IFilter.ts`, `ISnapshots.ts`, `IEventConfig.ts` (16 actions), `IRTPCManifest.ts`, `IRTPCConfig.ts`, `IMusicFSMConfig.ts`, `IBankConfig.ts`, `ISpriteSoundManifest.ts`, `Musical.ts`, `Condition.ts`, `MathCurve.ts`. |
+| `SceneGridRegistry` (`packages/engine/src/Application/Ports/SceneGridRegistry.ts` L1–9) | **Unchanged — still exact 5 keys** | `SoundIds`, `EventIds`, `BankIds`, `SnapshotIds`, `GameParamIds`. Still no `BusIds`, `MusicStateIds`, or `RegionIds`. |
+| Package entrypoints (`packages/{engine,shared}/package.json`) | **Unchanged** *(version bumped `0.3.0 → 0.4.0` only)* | `@scene-grid/engine`: `main: "./dist/engine.es.js"`, `types: "./dist/src/index.d.ts"`; `@scene-grid/shared`: `main: "./dist/shared.es.js"`, `types: "./dist/src/index.d.ts"`. |
+| Split JSON file list & TS Barrel filenames/exports (`examples/audio-config/`) | **Unchanged (0 lines)** | 7 core Split JSON files + conditional `rtpc-manifest.json` & `music-fsm.json` (no `sequencer.json`); TS Barrel `Buses.ts`, `Snapshots.ts`, `SoundMap.ts`, `Events.ts`, `BankManifest.ts`, conditional `RTPCManifest.ts` & `MusicFSM.ts`, `sound-manifest.json`, `audio-sizes.json`, `index.ts` (no `Sequencer.ts`). |
+| `@scene-grid/cli` packager & validator (`packages/cli/src/`) | **Unchanged (0 lines)** *(version bumped `0.3.0 → 0.4.0` only)* | `pipeline.ts`, `stream.ts`, `ladder.ts`, `pcm.ts`, `aliases.json` (`file`, `priority?`, `isLooping?`), single-dot stem `precalculatedSizes` keying, and self-check payload are identical to `7dfbcb35`. |
+| Workspace build/dev dependencies (`package.json`) | **Tooling-only bumps** | `vite` `8.3.8 → 8.4.3`, `ts-json-schema-generator` `2.9.0 → 2.10.0`, `release-it` `21.1.1 → 21.1.3`, `style-dictionary` `5.8.0 → 5.8.1`, `mcp-use` `2.8.2 → 2.13.1`, `repomix` removed; `typescript` remains `6.0.2`, `engines.node` remains `22.23.2`. |
+
+---
+
+### 14.4 Axis 3 — `ConsistencyChecker` Validation Rules & Messages Diff
+
+Verified via `git -C ../scenegrid-console ls-tree` and `git diff` across `packages/engine/src/Domain/Validation/` (**0 files changed** between `7dfbcb35` and `5792402d` / `6513d350`):
+
+- **Top-level rule pipeline (`ConsistencyChecker.ts` L36–49):** Identical **12 top-level rules** in exact execution order: `RoutingCyclesRule`, `BusesRule`, `SoundMapRule`, `SnapshotsRule`, `GhostDuckingRule`, `OrphanManifestRule`, `MultiplicativeVetoesRule`, `RTPCManifestRule`, `BankSystemRule`, `EventsRule`, `MusicFSMRule`, `RamQuotaRule`.
+- **All 22 rule files present and byte-identical:** `BankSystemRule.ts`, `BusesRule.ts`, `ContainerSoundRule.ts`, `ContainerSourcesRule.ts`, `DuckingTargetRule.ts`, `EventsRule.ts`, `GhostDuckingRule.ts`, `LayeredSoundRule.ts`, `MultiplicativeVetoesRule.ts`, `MusicFSMRule.ts`, `OrphanManifestRule.ts`, `QuantizeRule.ts`, `RTPCManifestRule.ts`, `RTPCRule.ts`, `RamQuotaRule.ts`, `RoutingCyclesRule.ts`, `ScattererSoundRule.ts`, `SmartLoopRule.ts`, `SnapshotsRule.ts`, `SoundMapRule.ts`, `SpatialSettingsRule.ts`, `SwitchSoundRule.ts`.
+- **Summary:** **0 new rules, 0 removed rules, 0 modified conditions, 0 `Error ↔ Warning` reclassifications, 0 message text changes.**
+
+---
+
+### 14.5 Axis 4 — Status Matrix of Audited `7dfbcb35` Engine Quirks & Audio Preview Parity
+
+Because `packages/engine/src/` and `packages/shared/src/` have **zero diff** between `7dfbcb35` and `5792402d` (`0.4.0`), **every runtime quirk audited in Sections 10–13 remains `STILL PRESENT in 0.4.0`**. The sole change across the entire history up to local `HEAD` is the **post-`0.4.0`** `schema.json` relaxation on `SmartLoop.regions` (`minItems: 4 → 2`) in `6513d350`.
+
+| Domain / Section | Audited Quirk (Studio `DiagnosticCode` or Workaround) | Status at `0.4.0` (`5792402d`) | Exact `5792402d` Proof & Post-`0.4.0` (`6513d350`) Note |
+|---|---|---|---|
+| **M3 (§10.3)** | Multi-target `ducking.intensity` only applies to target index `0` (`DuckingMultiTargetIntensityQuirk`) | **`STILL PRESENT in 0.4.0`** | `packages/engine/src/Domain/Managers/DuckingManager.ts` L24–30 |
+| **M3 (§10.4)** | `cancel_pending.stopActiveVoices` ignored at runtime (`CancelPendingStopActiveVoicesQuirk`) | **`STILL PRESENT in 0.4.0`** | `packages/engine/src/Domain/Orchestration/AudioEventOrchestrator.ts` (`handleCancelPendingAction`) |
+| **M3 (§10.3)** | `AudioEngine.createSoundPool()` omits `soundConfigResolver` (pooling nuance) | **`STILL PRESENT in 0.4.0`** | `packages/engine/src/Application/AudioEngine.ts` L551–576; `SoundPoolManager.ts` L41–48, L86 |
+| **M6 (§11.1)** | `Container.volumeRange` & `pitchRange` unread at runtime (`ContainerUnusedRangeQuirk`) | **`STILL PRESENT in 0.4.0`** | `AudioRouter.ts` L275–324, `VariationResolver.ts` L11–36, `ContainerPlaybackPolicy.ts` L10–74 |
+| **M6 (§11.1)** | `Container` `random_no_repeat` with 2 sources infinite loop on 3rd play (`ContainerRandomNoRepeatTwoSourcesQuirk`) | **`STILL PRESENT in 0.4.0`** | `packages/engine/src/Domain/Managers/ContainerPlaybackPolicy.ts` L38, L66–73 |
+| **M6 (§11.1 / §11.3)** | `Container.tail` & `Switch.tail` ignored at runtime (`ContainerUnusedTailQuirk`, `SwitchUnusedTailQuirk`) | **`STILL PRESENT in 0.4.0`** | `packages/engine/src/Domain/Router/AudioRouter.ts` L225–233 (`getTailSoundId` resolves leaf child ID) |
+| **M6 (§11.2)** | `Layered` `layer.volume` ignored at runtime (`LayeredUnusedVolumeQuirk`) | **`STILL PRESENT in 0.4.0`** | `AudioRouter.ts` L325–360; `ISoundController.ts` L11–18 (no `volume` option) |
+| **M6 (§11.4)** | `Scatterer.variation` & `Scatterer.ducking` unused at runtime (`ScattererUnusedVariationQuirk`, `ScattererUnusedDuckingQuirk`) | **`STILL PRESENT in 0.4.0`** | `packages/engine/src/Domain/Router/AudioRouter.ts` L257–273 (`handleScatterer`) |
+| **M6 (§11.5)** | `stop`/`pause`/`resume` by `SoundId` no-ops for `Container`/`Layered`/`Switch` | **`STILL PRESENT in 0.4.0`** | `packages/engine/src/Domain/Router/AudioRouter.ts` L170–205, L235–255 |
+| **M7 (§12.2)** | Bus/Snapshot `rtpc.pan` & `rtpc.pitch` no-ops (`BusRtpcNoopTargetQuirk`) | **`STILL PRESENT in 0.4.0`** | `packages/engine/src/Infrastructure/busSystem/AudioBus.ts` L50, L293–295, L340 |
+| **M7 (§12.2)** | Bus/Snapshot `rtpc.sendLevel` without non-zero static send no-ops (`BusRtpcSendLevelWithoutStaticSendQuirk`) | **`STILL PRESENT in 0.4.0`** | `packages/engine/src/Infrastructure/busSystem/AudioBus.ts` L281–291, L387–403 |
+| **M7 (§12.2)** | Bus `rtpc.filterFrequency` additive against unseeded `20_000` Hz `logical` | **`STILL PRESENT in 0.4.0`** | `packages/engine/src/Infrastructure/busSystem/AudioBus.ts` L72, L322–337, L453–479 |
+| **M7 (§12.2)** | Snapshot `forceInstantTransition()` (`duration <= 0` / init) skips `bus.bindRTPC()` | **`STILL PRESENT in 0.4.0`** | `packages/engine/src/Domain/Mixer/MixerTransitionEngine.ts` L150–161 |
+| **M7 (§12.2)** | `Scatterer.rtpc` ignored at runtime (`ScattererUnusedRtpcQuirk`) | **`STILL PRESENT in 0.4.0`** | `packages/engine/src/Domain/Router/AudioRouter.ts` L257–273 |
+| **M7 (§12.2)** | Sound `rtpc.filterFrequency` (dead) & `rtpc.sendLevel` (ignored) (`SoundRtpcUnsupportedTargetQuirk`) | **`STILL PRESENT in 0.4.0`** | `NodeChain.ts` L64–66; `InstanceRTPCBinder.ts` L35–37 |
+| **M7 (§12.2)** | Sound `rtpc.pan` without `hasPanner: true` (or shadowed by `spatial`) no-ops (`SoundRtpcPanWithoutPannerQuirk`) | **`STILL PRESENT in 0.4.0`** | `SoundInstance.ts` L170; `NodeChain.ts` L37–43 |
+| **M8 (§13.1)** | **`SmartLoop.regions` 4-tuple Draft-07 schema trap** (`minItems: 4, maxItems: 4` vs TS/rules 2..4) | **`STILL PRESENT in 0.4.0`** *(see post-`0.4.0` note)* | **`0.4.0` (`5792402d`):** `packages/mcp-server/generated/schema.json` L544 still has `"minItems": 4`. **Post-`0.4.0` (`6513d350`, local `HEAD` only):** **`FIXED` (`"minItems": 2`)** at `schema.json` L544 & `schema.dereferenced.json` L1775/L8550/L11010/L13440/L21255. |
+| **M8 (§13.1)** | `SmartLoop` omitted `bpm` defaults to `120` vs `60` (`SmartLoopMissingBpmQuirk`) | **`STILL PRESENT in 0.4.0`** | `packages/engine/src/Domain/Orchestration/Sequencer.ts` L183 vs L236 |
+| **M8 (§13.1)** | `SmartLoop` sample indices divided by `AudioContext.sampleRate` (`44_100`) (`SmartLoopSampleRateQuirk`) | **`STILL PRESENT in 0.4.0`** | `AudioEngine.ts` L475; `SoundController.ts` L345–347; `Sequencer.ts` L344, L555 |
+| **M8 (§13.3)** | `MusicConductor` ignores `condition.hysteresis` (`MusicFsmHysteresisIgnoredQuirk`) | **`STILL PRESENT in 0.4.0`** | `packages/engine/src/Domain/Orchestration/MusicConductor.ts` L105–108 |
+| **M8 (§13.3)** | `MusicFSM` empty `conditions: []` vacuous `true` (`MusicFsmEmptyConditionsQuirk`) | **`STILL PRESENT in 0.4.0`** | `packages/engine/src/Domain/Orchestration/MusicFsmEvaluator.ts` L31–42 |
+| **M8 (§13.3)** | `MusicFSM` `globalEdges` self-retriggering (`MusicFsmGlobalEdgeSelfRetriggerQuirk`) | **`STILL PRESENT in 0.4.0`** | `MusicFsmEvaluator.ts` L8–28; `MusicConductor.ts` L95–102 |
+| **M8 (§13.3)** | Multi-`SmartLoop` `musicFSM` silent failure (`MusicFsmMultiSmartLoopQuirk`) | **`STILL PRESENT in 0.4.0`** | `MusicConductor.ts` L110–163; `Sequencer.ts` L107–108 |
+| **M8 (§13.3)** | `MusicConductor` quantized stinger & `activeSnapshot` timing race | **`STILL PRESENT in 0.4.0`** | `MusicConductor.ts` L116–160; `Sequencer.ts` L115, L174 |
+| **M8 (§13.5)** | `music_transition.options.grid` runtime crash if serialized (excluded by Studio) | **`STILL PRESENT in 0.4.0`** | `schema.json` L1346–1348, L1361–1372; `Sequencer.ts` L234, L314 |
+| **M8 (§13.5)** | `music_transition.options.blendMode` dead field (`MusicTransitionDeadBlendModeQuirk`) | **`STILL PRESENT in 0.4.0`** | `ISequencer.ts` L19, L35; zero runtime consumers in `Sequencer.ts` |
+| **M8 (§13.5)** | `music_transition.options` without explicit `interruptable` flips default `true → false` (`MusicTransitionOptionsDefaultInterruptableQuirk`) | **`STILL PRESENT in 0.4.0`** | `packages/engine/src/Domain/Orchestration/Sequencer.ts` L105, L109 |
+| **M8 (§13.5)** | Tagged `start_loop` `cancel_pending` inverted stop check (`StartLoopTaggedCancelPendingQuirk`) | **`STILL PRESENT in 0.4.0`** | `packages/engine/src/Domain/Orchestration/AudioEventOrchestrator.ts` L160–165 |
+| **M8 (§13.5)** | Quantized `play_stinger` double-adds `currentTime` (`PlayStingerQuantizedTimingQuirk`) | **`STILL PRESENT in 0.4.0`** | `Sequencer.ts` L168; `AudioRouter.ts` L147–151 |
+
+**Audio Engine & M10 Preview Parity (`Sequencer.ts`, `SoundController.ts`, `AutomationEngine.ts`):**
+- Verified via `git diff 7dfbcb35..6513d350` — **0 lines changed** in `Sequencer.ts`, `SoundController.ts`, or `AutomationEngine.ts`.
+- Therefore, Studio's M10 `crates/studio-desktop/src/audio.rs` SmartLoop crossfade / bridged-transition / `preEntry` / `tail` / `offsetMode` preview engine remains in **100% behavioral parity with `0.4.0`** and requires **zero logic changes**.
+- **Newly introduced `0.4.0` quirks or schema-vs-runtime mismatches:** **None (0).**
+
+---
+
+### 14.6 Axis 5 — Compatibility Harness, CI & Existing 6 Golden Fixtures Impact
+
+- **`tools/compat-verify/verify.mjs`:** Import path (`packages/engine/dist/engine.es.js`), schema path (`packages/mcp-server/generated/schema.json`), `assembleSplitPayload()` (7 core files + conditional `rtpc-manifest.json` & `music-fsm.json` + scalar forwarding), and `POSITIVE_FIXTURES` (6 fixtures) all work **without structural changes**. Only `PINNED_SCENEGRID_COMMIT` (L8) needs updating once the target pin is confirmed.
+- **`tools/compat-verify/export-helper/src/main.rs`:** **Zero changes required.**
+- **`.github/workflows/ci.yml`:** Build commands (`npm ci`, `--workspace=@scene-grid/shared`, `--workspace=@scene-grid/engine`), `tsconfig.registry.*.json` declaration paths (`packages/engine/dist/src/index.d.ts`, `packages/shared/dist/src/index.d.ts`), and MCP export verification require **zero structural changes** — only bumping `ref`, `expected_sha`, and job name (L129, L141, L149). **Important CI constraint:** `5792402dde290faf7961af23237f1aff69117c25` (`0.4.0`) is pushed on `origin/main` and immediately fetchable by CI, whereas `6513d350` is local-only at audit time.
+
+**Observed Read-Only `verify.mjs` Run Against Local Built `../scenegrid-console`:**
+- **Command:** `node tools/compat-verify/verify.mjs --console-dir ../scenegrid-console --allow-unpinned --fail-on-warnings`
+- **Tested checkout SHA:** `6513d35067b4624ebb23ae20c469f471ad55b861` (`HEAD`, built engine identical to `5792402d` `0.4.0`, `schema.json` relaxed to `minItems: 2` on `SmartLoop.regions`)
+- **Result:** **12 / 12 PASS** (exit code `0`):
+  - `minimal-valid` (`combined` + `split-reassembled`): `schema=PASS consistent=true errors=0 warnings=0`
+  - `multi-bus-basic` (`combined` + `split-reassembled`): `schema=PASS consistent=true errors=0 warnings=0`
+  - `m3-mixing-and-events` (`combined` + `split-reassembled`): `schema=PASS consistent=true errors=0 warnings=0`
+  - `m6-composite-sounds` (`combined` + `split-reassembled`): `schema=PASS consistent=true errors=0 warnings=0`
+  - `m7-rtpc-and-curves` (`combined` + `split-reassembled`): `schema=PASS consistent=true errors=0 warnings=0`
+  - `m8-music-and-smartloop` (`combined` + `split-reassembled`): `schema=PASS consistent=true errors=0 warnings=0`
+
+---
+
+### 14.7 Axis 6 — Studio Impact Matrix (`.studio.json`, `studio-core`, `studio-mcp`, `studio-desktop`)
+
+| Layer | Required Changes for `0.4.0` (`5792402d`) | Backward Compatibility & Notes |
+|---|---|---|
+| **`.studio.json` format** | **Zero format changes.** | 100% lossless for all M1–M10 `.studio.json` files (`target_console_version: "0.3.0"` / `7dfbcb35` loads unchanged). New projects created via `ProjectMetadata::new()` will default to `"0.4.0"` + new pinned SHA. Exported SceneGrid runtime payloads remain byte-identical because Studio metadata never leaks into runtime outputs. |
+| **`studio-core`** | Bump `PINNED_SCENEGRID_ENGINE_VERSION` (`"0.3.0" → "0.4.0"`) and `PINNED_SCENEGRID_COMMIT_SHA` (`"7dfbcb35..." → "5792402d..."`) in `crates/studio-core/src/scenegrid/model.rs` (L14–16); refresh doc/summary comments in `mod.rs` (L4, L51), `pcm.rs` (L12), and optionally quirk message labels in `validation.rs` (24 `DiagnosticCode::*Quirk` warnings — **all 24 stay active**). | **Zero** model, validator rule, Safe Rename, or exporter behavior changes. **Keep 4-element `[startSample, endSample, preEntry, tail]` serialization** in `SmartLoopRegion::serialize()` (`model.rs` L996–1020) — required for `0.4.0` (`minItems: 4`), valid for post-`0.4.0` `6513d350` (`minItems: 2`), and preserves byte-identical `m8-music-and-smartloop` golden fixtures. Update tests asserting `ProjectMetadata::new()` defaults while keeping M1–M8 `0.3.0` fixture `.studio.json` files as backward-compat load tests. |
+| **`studio-mcp`** | **Zero new or modified MCP tools** (remains at **60 tools** — lockstep satisfied with zero protocol churn). Refresh example/quirk descriptions in `crates/studio-mcp/src/schema.rs` (L97, L1514, L1657) and default-metadata test expectations in `crates/studio-mcp/tests/{mcp_dispatcher,mcp_stdio_e2e,proptest_dispatcher_fuzz}.rs`. | Existing MCP tool schemas, dispatch behavior, and workspace boundary enforcement are completely unaffected. |
+| **`studio-desktop`** | **Zero behavioral changes** to `crates/studio-desktop/src/audio.rs` or `controller.rs` authoring logic. Update default UI version property/placeholder (`ui/types.slint` L289, `ui/main.slint` L4340: `"0.3.0" → "0.4.0"`), refresh Console version labels in `.slint` quirk hints (`ui/main.slint`, `ui/music_fsm_editor.slint`, `ui/smart_loop_editor.slint`) and `controller.rs`/`audio.rs` comments, and update `controller.rs` tests asserting default metadata. | Audio preview parity with `Sequencer.ts` / `SoundController.ts` / `AutomationEngine.ts` is already 100% preserved. |
+
+---
+
+### 14.8 Axis 7 — Recommended M11 Micro-Step Plan (`M11.1`–`M11.2`)
+
+Because `7dfbcb35` → `0.4.0` (`5792402d`) contains **zero breaking changes, zero additive schema/port/CLI/rule changes, zero fixed runtime quirks, and zero new domains**, M11 should remain ultra-lean rather than artificially fragmented:
+
+- **Pre-`M11.1` User Confirmation Gate (Exact Target Pin):**
+  - **Option A (Recommended for immediate green CI):** Pin to exact tagged release **`0.4.0`** (`5792402dde290faf7961af23237f1aff69117c25`, already on `origin/main` in `rapt0p7/scenegrid-console`).
+  - **Option B (If `6513d350` is pushed/tagged upstream first):** Push `6513d35067b4624ebb23ae20c469f471ad55b861` (or tag `0.4.1`) in `rapt0p7/scenegrid-console`, then pin to that pushed SHA. *(Either pin requires identical Studio code because 4-element `SmartLoopRegion` export satisfies both `minItems: 4` and `minItems: 2`.)*
+- **`M11.1` — Core Pin Upgrade, Harness, CI, MCP Metadata & Docs (`studio-core` + `studio-mcp` + `tools/compat-verify` + `.github/workflows/ci.yml` + `docs/`):**
+  - Bump `PINNED_SCENEGRID_ENGINE_VERSION` (`"0.4.0"`) and `PINNED_SCENEGRID_COMMIT_SHA` (`<confirmed_sha>`) in `crates/studio-core/src/scenegrid/model.rs` (+ `mod.rs`, `pcm.rs`, and optional `7dfbcb35 → 0.4.0` label cleanup in `validation.rs` and `crates/studio-mcp/src/schema.rs`).
+  - Update `tools/compat-verify/verify.mjs`, `tools/compat-verify/README.md`, `.github/workflows/ci.yml`, `README.md`, `docs/ARCHITECTURE.md`, `docs/COMPATIBILITY-VERIFICATION.md`, `docs/GETTING-STARTED.md`, and the top status banner of `docs/SCENEGRID-COMPATIBILITY.md`.
+  - Update Rust tests asserting `ProjectMetadata::new()` defaults while keeping explicit `0.3.0` `.studio.json` backward-compatibility test coverage.
+  - Verify with `cargo fmt`, `cargo clippy`, `cargo test --workspace`, `cargo modernize --diff`, `verify.mjs --fail-on-warnings` (golden fixtures + fresh `export-helper` Combined & Split `--package-dir`), and `tsc --noEmit --strict` (standalone + per-fixture `SceneGridRegistry` barrels).
+- **`M11.2` — Desktop UI Version Defaults & Quirk Label Sync (`studio-desktop`):**
+  - Update `crates/studio-desktop/ui/types.slint` (`target-console-version: "0.4.0"`), `ui/main.slint` placeholder (`"0.4.0"`), Console version strings in `.slint` quirk notes (`ui/main.slint`, `ui/music_fsm_editor.slint`, `ui/smart_loop_editor.slint`), and `controller.rs` / `audio.rs` comments & tests.
+  - Verify with `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --workspace`, and `cargo modernize --diff --format compact`.
+- *(Optional collapse note: Because `M11.2` is strictly UI label/placeholder sync with zero controller or audio-engine behavior changes, `M11.1` and `M11.2` may cleanly be executed as a single atomic `M11.1` pin-upgrade step if preferred.)*
