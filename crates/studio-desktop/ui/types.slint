@@ -8,6 +8,7 @@ export struct ExplorerEntityRow {
     has-spatial: bool,
     has-override: bool,
     has-rtpc: bool,
+    owns-wav: bool,
 }
 
 export struct BusRow {
@@ -50,6 +51,7 @@ export struct SoundRow {
     source-path: string,
     m3-summary: string,
     has-rtpc: bool,
+    owns-wav: bool,
 }
 
 export struct ContainerSourceRow {
@@ -110,6 +112,13 @@ export struct SmartLoopTimelineSegment {
     color-index: int,
     is-transition: bool,
     selected: bool,
+}
+
+export struct BeatGridMarkerRow {
+    position: float,
+    is-bar: bool,
+    bar-number: int,
+    beat-number: int,
 }
 
 export struct MusicFsmStateCard {
@@ -293,6 +302,28 @@ export global AppState {
     in property <string> redo-label: "";
     in property <int> error-count: 0;
     in property <int> warning-count: 0;
+
+    // Live audio audition telemetry (updated only by sync_audition_only_to_ui)
+    in property <bool> audition-is-playing: false;
+    in property <string> audition-sound-id: "";
+    in property <string> audition-active-region-id: "";
+    in property <string> audition-queued-region-id: "";
+    in property <bool> audition-has-pending-transition: false;
+    in property <float> audition-pending-transition-progress: 0.0;
+    in property <float> audition-progress: 0.0;
+    in property <string> audition-musical-position-text: "--";
+    in property <float> audition-volume: 1.0;
+    in property <string> audition-last-error: "";
+
+    // Audition transport & SmartLoop beat-grid controls
+    in property <bool> audition-can-play-current: false;
+    in-out property <bool> audition-loop-enabled: true;
+    in-out property <int> audition-quantize-index: 2;
+    in property <[string]> audition-bridge-options: [];
+    in-out property <int> audition-bridge-index: 0;
+    in property <bool> audition-bridge-missing: false;
+    in-out property <bool> smart-loop-grid-visible: true;
+    in property <[BeatGridMarkerRow]> smart-loop-beat-grid-markers: [];
 
     in-out property <string> explorer-filter: "";
     in property <bool> explorer-buses-expanded: true;
@@ -1005,4 +1036,18 @@ export global AppActions {
     callback confirm-unsaved-save();
     callback confirm-unsaved-discard();
     callback confirm-unsaved-cancel();
+
+    // Audio audition & SmartLoop beat-grid controls (zero Undo/Redo or dirty-state mutation)
+    callback audition-toggle-transport();
+    callback audition-toggle-shortcut();
+    callback audition-toggle-sound(string);
+    callback audition-smart-loop-region(string);
+    callback audition-stop();
+    callback set-audition-volume(float);
+    callback set-audition-loop-enabled(bool);
+    callback set-audition-quantize-mode(int);
+    callback pick-audition-bridge-region(string);
+    callback set-smart-loop-grid-visible(bool);
+    callback smart-loop-grid-params-edited();
+    callback clear-audition-error();
 }

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, Stream, StreamConfig};
-use studio_core::operations::GridDivision;
+use studio_core::operations::{GridDivision, SmartLoopOffsetMode};
 
 /// Standard `WAVE_FORMAT_PCM` tag (8/16/24/32-bit LE integer PCM).
 const WAVE_FORMAT_PCM: u16 = 0x0001;
@@ -36,8 +36,12 @@ const NO_PENDING_TRANSITION: u64 = u64::MAX;
 const EDGE_RAMP_MS: f64 = 2.0;
 /// Seamless de-click crossfade duration at `SmartLoop` region wrap boundaries.
 const LOOP_CROSSFADE_MS: f64 = 4.0;
-/// De-click crossfade duration when executing a live quantized region transition or bridge exit.
-const TRANSITION_CROSSFADE_MS: f64 = 5.0;
+/// Short anti-click crossfade used only when a `SmartLoop` transition specifies 0 ms crossfade.
+const DECLICK_CROSSFADE_MS: f64 = 4.0;
+/// Exponential one-pole smoothing time constant (~18 ms) for zipper-free live volume control.
+const VOLUME_SMOOTHING_TIME_CONST_SEC: f64 = 0.018;
+/// Fixed-capacity polyphony for overlapping SmartLoop voices (no heap allocation in audio callback).
+const MAX_ACTIVE_VOICES: usize = 16;
 
 /// Typed errors emitted by WAV decoding, musical grid math, and local audio output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -475,13 +479,6 @@ impl fmt::Display for MusicalPosition {
 
 /// Quantization policy for live audition region switching.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
-    )
-)]
 pub enum AuditionQuantizeMode {
     Immediate,
     NextBeat,
@@ -745,12 +742,16 @@ impl PlaybackRegion {
 }
 
 /// Request to switch an actively playing `SmartLoop` stream to a target region.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PendingRegionTransition {
     pub target_region: PlaybackRegion,
     pub bridge_region: Option<PlaybackRegion>,
     pub quantize: AuditionQuantizeMode,
     pub looped: bool,
+    /// Dual-voice equal-power crossfade duration in milliseconds (`0.0` uses a 4 ms anti-click ramp).
+    pub crossfade_ms: f64,
+    /// Optional phase-matched destination offset mode (matching Console `7dfbcb35` `offsetMode`).
+    pub offset_mode: Option<SmartLoopOffsetMode>,
 }
 
 #[derive(Debug, Clone)]
@@ -857,10 +858,95 @@ impl PlaybackSharedState {
     }
 }
 
-struct CrossfadeState {
-    from_pos: f64,
-    elapsed_frames: usize,
-    total_frames: usize,
+#[derive(Debug, Clone, Copy)]
+enum VoiceGainEnv {
+    Unity,
+    FadeIn {
+        elapsed_frames: usize,
+        total_frames: usize,
+    },
+    FadeOut {
+        start_gain: f32,
+        elapsed_frames: usize,
+        total_frames: usize,
+    },
+}
+
+impl VoiceGainEnv {
+    fn current_gain(self) -> f32 {
+        match self {
+            Self::Unity => 1.0,
+            Self::FadeIn {
+                elapsed_frames,
+                total_frames,
+            } => {
+                if total_frames == 0 || elapsed_frames >= total_frames {
+                    1.0
+                } else {
+                    let t = (elapsed_frames as f32) / (total_frames as f32);
+                    (t * std::f32::consts::FRAC_PI_2).sin()
+                }
+            }
+            Self::FadeOut {
+                start_gain,
+                elapsed_frames,
+                total_frames,
+            } => {
+                if total_frames == 0 || elapsed_frames >= total_frames {
+                    0.0
+                } else {
+                    let t = (elapsed_frames as f32) / (total_frames as f32);
+                    start_gain * (t * std::f32::consts::FRAC_PI_2).cos()
+                }
+            }
+        }
+    }
+
+    /// Advances the envelope by 1 output frame; returns `false` when a `FadeOut` completes.
+    fn advance(&mut self) -> bool {
+        match *self {
+            Self::Unity => true,
+            Self::FadeIn {
+                ref mut elapsed_frames,
+                total_frames,
+            } => {
+                *elapsed_frames = elapsed_frames.saturating_add(1);
+                if *elapsed_frames >= total_frames {
+                    *self = Self::Unity;
+                }
+                true
+            }
+            Self::FadeOut {
+                ref mut elapsed_frames,
+                total_frames,
+                ..
+            } => {
+                *elapsed_frames = elapsed_frames.saturating_add(1);
+                *elapsed_frames < total_frames
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ActiveVoice {
+    source_pos: f64,
+    region_start: f64,
+    region_end: f64,
+    physical_end: f64,
+    loop_while_fading: bool,
+    gain_env: VoiceGainEnv,
+    start_ramp_elapsed: usize,
+    start_ramp_total: usize,
+    is_primary: bool,
+}
+
+#[derive(Debug, Clone)]
+struct BridgeFollowup {
+    target_region: PlaybackRegion,
+    looped: bool,
+    start_offset_frames: u64,
+    pre_entry_voice_slot: Option<usize>,
 }
 
 /// Complete playback request passed to an `AudioOutputBackend`.
@@ -874,27 +960,29 @@ pub struct PlaybackRequest {
     pub initial_transition: Option<PendingRegionTransition>,
 }
 
-/// Sample-accurate PCM playback engine with linear resampling, channel mapping,
-/// de-click crossfades, and live quantized `SmartLoop` region switching.
+/// Sample-accurate multi-voice PCM playback engine with linear resampling, channel mapping,
+/// zipper-free smoothed volume, and faithful Console `7dfbcb35` `SmartLoop` transitions.
 pub struct PlaybackCursor {
     audio: Arc<DecodedPcmAudio>,
     shared: Arc<PlaybackSharedState>,
+    device_sample_rate: u32,
     device_channels: usize,
     step_per_device_frame: f64,
     base_gain: f32,
-    source_pos: f64,
+    smoothed_volume: f32,
+    volume_smooth_alpha: f32,
+    voices: [Option<ActiveVoice>; MAX_ACTIVE_VOICES],
+    primary_slot: usize,
     active_region: PlaybackRegion,
     looped: bool,
     #[cfg(test)]
     grid: Option<MusicalGridConfig>,
     scheduled_transition: Option<QueuedTransitionCommand>,
-    queued_after_bridge: Option<(PlaybackRegion, bool)>,
-    crossfade: Option<CrossfadeState>,
-    start_ramp_elapsed: usize,
-    start_ramp_total: usize,
+    queued_after_bridge: Option<BridgeFollowup>,
+    pre_entry_scheduled_slot: Option<usize>,
+    loop_wrap_pre_entry_slot: Option<usize>,
     end_ramp_total: usize,
     loop_xfade_frames: usize,
-    transition_xfade_frames: usize,
     finished: bool,
 }
 
@@ -933,6 +1021,8 @@ impl PlaybackCursor {
             )));
         }
 
+        let initial_volume =
+            f32::from_bits(master_volume_bits.load(Ordering::Acquire)).clamp(0.0, 1.0);
         let shared = Arc::new(PlaybackSharedState::new(master_volume_bits, &region));
         if let Some(transition) = initial_transition {
             shared.queue_transition(transition, grid.as_ref())?;
@@ -945,26 +1035,47 @@ impl PlaybackCursor {
         } else {
             1.0
         };
+        let volume_smooth_alpha = (1.0 - (-1.0 / (VOLUME_SMOOTHING_TIME_CONST_SEC * dev_sr)).exp())
+            .clamp(0.0, 1.0) as f32;
+        let start_ramp_total = ms_to_frames(EDGE_RAMP_MS, device_sample_rate);
+        let end_ramp_total = ms_to_frames(EDGE_RAMP_MS, device_sample_rate);
+        let physical_end = region.one_shot_end_frame().min(audio.frame_count) as f64;
+
+        let mut voices: [Option<ActiveVoice>; MAX_ACTIVE_VOICES] =
+            [const { None }; MAX_ACTIVE_VOICES];
+        voices[0] = Some(ActiveVoice {
+            source_pos: entry,
+            region_start: region.start_frame as f64,
+            region_end: region.end_frame as f64,
+            physical_end,
+            loop_while_fading: false,
+            gain_env: VoiceGainEnv::Unity,
+            start_ramp_elapsed: 0,
+            start_ramp_total,
+            is_primary: true,
+        });
 
         Ok(Self {
             audio,
             shared,
+            device_sample_rate,
             device_channels: usize::from(device_channels),
             step_per_device_frame: src_sr / dev_sr,
             base_gain: sanitized_gain,
-            source_pos: entry,
+            smoothed_volume: initial_volume,
+            volume_smooth_alpha,
+            voices,
+            primary_slot: 0,
             active_region: region,
             looped,
             #[cfg(test)]
             grid,
             scheduled_transition: None,
             queued_after_bridge: None,
-            crossfade: None,
-            start_ramp_elapsed: 0,
-            start_ramp_total: ms_to_frames(EDGE_RAMP_MS, device_sample_rate),
-            end_ramp_total: ms_to_frames(EDGE_RAMP_MS, device_sample_rate),
+            pre_entry_scheduled_slot: None,
+            loop_wrap_pre_entry_slot: None,
+            end_ramp_total,
             loop_xfade_frames: ms_to_frames(LOOP_CROSSFADE_MS, device_sample_rate),
-            transition_xfade_frames: ms_to_frames(TRANSITION_CROSSFADE_MS, device_sample_rate),
             finished: false,
         })
     }
@@ -983,6 +1094,80 @@ impl PlaybackCursor {
         self.shared.queue_transition(transition, self.grid.as_ref())
     }
 
+    fn spawn_voice(&mut self, voice: ActiveVoice) -> usize {
+        if let Some((idx, slot)) = self
+            .voices
+            .iter_mut()
+            .enumerate()
+            .find(|(_, v)| v.is_none())
+        {
+            *slot = Some(voice);
+            return idx;
+        }
+        // Pool saturated: evict the quietest non-primary voice without allocating or panicking.
+        let evict_idx = self
+            .voices
+            .iter()
+            .enumerate()
+            .filter(|(idx, v)| {
+                *idx != self.primary_slot
+                    && *idx != self.pre_entry_scheduled_slot.unwrap_or(usize::MAX)
+                    && *idx != self.loop_wrap_pre_entry_slot.unwrap_or(usize::MAX)
+                    && v.as_ref().is_some_and(|vc| !vc.is_primary)
+            })
+            .min_by(|(_, a), (_, b)| {
+                let ga = a.as_ref().map_or(0.0, |v| v.gain_env.current_gain());
+                let gb = b.as_ref().map_or(0.0, |v| v.gain_env.current_gain());
+                ga.partial_cmp(&gb).unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map_or_else(|| usize::from(self.primary_slot == 0), |(idx, _)| idx);
+        self.voices[evict_idx] = Some(voice);
+        evict_idx
+    }
+
+    fn retire_voice_slot(&mut self, slot: usize) {
+        if let Some(entry) = self.voices.get_mut(slot) {
+            *entry = None;
+        }
+    }
+
+    fn compute_offset_frames(
+        &self,
+        target_region: &PlaybackRegion,
+        offset_mode: Option<SmartLoopOffsetMode>,
+        trigger_frame: u64,
+    ) -> u64 {
+        let mode = match offset_mode {
+            Some(SmartLoopOffsetMode::Relative) => SmartLoopOffsetMode::Relative,
+            Some(SmartLoopOffsetMode::Inverted) => SmartLoopOffsetMode::Inverted,
+            _ => return 0,
+        };
+        let src_len = self
+            .active_region
+            .end_frame
+            .saturating_sub(self.active_region.start_frame);
+        let dst_len = target_region
+            .end_frame
+            .saturating_sub(target_region.start_frame);
+        if src_len == 0 || dst_len == 0 {
+            return 0;
+        }
+        let elapsed = trigger_frame.saturating_sub(self.active_region.start_frame);
+        let raw_phase = (elapsed as f64 % src_len as f64) / (src_len as f64);
+        let phase = if mode == SmartLoopOffsetMode::Inverted {
+            1.0 - raw_phase
+        } else {
+            raw_phase
+        };
+        ((phase * dst_len as f64).round() as u64).min(dst_len.saturating_sub(1))
+    }
+
+    fn primary_source_pos(&self) -> f64 {
+        self.voices[self.primary_slot]
+            .as_ref()
+            .map_or(0.0, |v| v.source_pos)
+    }
+
     /// Renders interleaved `f32` audio into `output` without blocking or allocating.
     pub fn render_f32(&mut self, output: &mut [f32]) {
         if self.finished {
@@ -991,9 +1176,16 @@ impl PlaybackCursor {
         }
 
         // Poll any newly submitted transition from the UI thread without blocking.
-        if let Ok(mut inbox) = self.shared.transition_inbox.try_lock()
-            && let Some(cmd) = inbox.take()
-        {
+        let new_cmd = self
+            .shared
+            .transition_inbox
+            .try_lock()
+            .ok()
+            .and_then(|mut inbox| inbox.take());
+        if let Some(cmd) = new_cmd {
+            if let Some(old_pre) = self.pre_entry_scheduled_slot.take() {
+                self.retire_voice_slot(old_pre);
+            }
             self.scheduled_transition = Some(cmd);
         }
 
@@ -1003,46 +1195,276 @@ impl PlaybackCursor {
             return;
         }
 
-        let master_volume =
+        let target_volume =
             f32::from_bits(self.shared.master_volume_bits.load(Ordering::Acquire)).clamp(0.0, 1.0);
-        let gain = self.base_gain * master_volume;
         let max_frame_pos = self.audio.frame_count.saturating_sub(1) as f64;
+        let audio_frame_count_f = self.audio.frame_count as f64;
         let end_ramp_source_span = (self.end_ramp_total as f64) * self.step_per_device_frame;
 
         let mut offset = 0usize;
         while offset + dev_ch <= output.len() {
+            // Smooth master volume once per output frame across all channels to prevent zipper noise.
+            self.smoothed_volume +=
+                (target_volume - self.smoothed_volume) * self.volume_smooth_alpha;
+            if (target_volume - self.smoothed_volume).abs() < 1e-6 {
+                self.smoothed_volume = target_volume;
+            }
+            let gain = self.base_gain * self.smoothed_volume;
+
+            let prim_pos = self.primary_source_pos();
+
+            // Early preEntry spawn for a pending quantized transition when fade-in is 0 ms.
+            if let Some(ref cmd) = self.scheduled_transition
+                && self.pre_entry_scheduled_slot.is_none()
+                && cmd.transition.crossfade_ms <= 0.0
+            {
+                let incoming = cmd
+                    .transition
+                    .bridge_region
+                    .as_ref()
+                    .unwrap_or(&cmd.transition.target_region);
+                let offset_frames = if cmd.transition.bridge_region.is_none() {
+                    self.compute_offset_frames(
+                        incoming,
+                        cmd.transition.offset_mode,
+                        cmd.trigger_frame,
+                    )
+                } else {
+                    0
+                };
+                if offset_frames == 0 && incoming.pre_entry_frames > 0 {
+                    let trigger_f = cmd.trigger_frame as f64;
+                    let pre_start_f = trigger_f - incoming.pre_entry_frames as f64;
+                    if prim_pos >= pre_start_f && prim_pos < trigger_f {
+                        let remaining_to_trigger = (trigger_f - prim_pos).max(0.0);
+                        let early_pos =
+                            (incoming.start_frame as f64 - remaining_to_trigger).max(0.0);
+                        let phys_end =
+                            incoming.one_shot_end_frame().min(self.audio.frame_count) as f64;
+                        let slot = self.spawn_voice(ActiveVoice {
+                            source_pos: early_pos,
+                            region_start: incoming.start_frame as f64,
+                            region_end: incoming.end_frame as f64,
+                            physical_end: phys_end,
+                            loop_while_fading: false,
+                            gain_env: VoiceGainEnv::Unity,
+                            start_ramp_elapsed: 0,
+                            start_ramp_total: 0,
+                            is_primary: false,
+                        });
+                        self.pre_entry_scheduled_slot = Some(slot);
+                    }
+                }
+            }
+
             // Check quantized transition trigger before emitting this frame.
             if let Some(ref cmd) = self.scheduled_transition
-                && self.source_pos >= cmd.trigger_frame as f64
+                && prim_pos >= cmd.trigger_frame as f64
             {
                 let cmd = self
                     .scheduled_transition
                     .take()
                     .expect("checked Some above");
-                self.activate_transition(cmd.transition);
+                self.activate_transition(cmd.transition, cmd.trigger_frame);
             }
 
-            // Check active region boundary (bridge exit, seamless loop wrap, or one-shot end).
-            let region_end_f = self.active_region.end_frame as f64;
-            if self.source_pos >= region_end_f {
-                if let Some((target, target_looped)) = self.queued_after_bridge.take() {
-                    let from_pos = self.source_pos.clamp(0.0, max_frame_pos);
-                    self.start_crossfade(from_pos, self.transition_xfade_frames);
+            // Early preEntry spawn for bridge -> target handoff (matches Sequencer.ts L374 / L554–572).
+            let active_end_f = self.active_region.end_frame as f64;
+            let prim_pos = self.primary_source_pos();
+            let bridge_pre_spawn = self.queued_after_bridge.as_ref().and_then(|followup| {
+                if followup.pre_entry_voice_slot.is_none()
+                    && followup.start_offset_frames == 0
+                    && followup.target_region.pre_entry_frames > 0
+                {
+                    let pre_start_f = active_end_f - followup.target_region.pre_entry_frames as f64;
+                    if prim_pos >= pre_start_f && prim_pos < active_end_f {
+                        let rem_to_end = (active_end_f - prim_pos).max(0.0);
+                        let early_pos =
+                            (followup.target_region.start_frame as f64 - rem_to_end).max(0.0);
+                        let phys_end = followup
+                            .target_region
+                            .one_shot_end_frame()
+                            .min(self.audio.frame_count)
+                            as f64;
+                        return Some((
+                            early_pos,
+                            followup.target_region.start_frame as f64,
+                            followup.target_region.end_frame as f64,
+                            phys_end,
+                        ));
+                    }
+                }
+                None
+            });
+            if let Some((early_pos, r_start, r_end, phys_end)) = bridge_pre_spawn {
+                let slot = self.spawn_voice(ActiveVoice {
+                    source_pos: early_pos,
+                    region_start: r_start,
+                    region_end: r_end,
+                    physical_end: phys_end,
+                    loop_while_fading: false,
+                    gain_env: VoiceGainEnv::Unity,
+                    start_ramp_elapsed: 0,
+                    start_ramp_total: 0,
+                    is_primary: false,
+                });
+                if let Some(ref mut followup) = self.queued_after_bridge {
+                    followup.pre_entry_voice_slot = Some(slot);
+                }
+            }
+
+            // Early preEntry spawn for seamless loop wrap when no transition is queued.
+            if self.scheduled_transition.is_none()
+                && self.queued_after_bridge.is_none()
+                && self.looped
+                && self.active_region.pre_entry_frames > 0
+                && self.loop_wrap_pre_entry_slot.is_none()
+            {
+                let pre_start_f = active_end_f - self.active_region.pre_entry_frames as f64;
+                if prim_pos >= pre_start_f && prim_pos < active_end_f {
+                    let rem_to_end = (active_end_f - prim_pos).max(0.0);
+                    let early_pos = (self.active_region.start_frame as f64 - rem_to_end).max(0.0);
+                    let phys_end = self
+                        .active_region
+                        .one_shot_end_frame()
+                        .min(self.audio.frame_count) as f64;
+                    let slot = self.spawn_voice(ActiveVoice {
+                        source_pos: early_pos,
+                        region_start: self.active_region.start_frame as f64,
+                        region_end: active_end_f,
+                        physical_end: phys_end,
+                        loop_while_fading: false,
+                        gain_env: VoiceGainEnv::Unity,
+                        start_ramp_elapsed: 0,
+                        start_ramp_total: 0,
+                        is_primary: false,
+                    });
+                    self.loop_wrap_pre_entry_slot = Some(slot);
+                }
+            }
+
+            // Check active region boundary (bridge -> target, seamless loop wrap, or one-shot end).
+            let prim_pos = self.primary_source_pos();
+            if prim_pos >= active_end_f {
+                if let Some(followup) = self.queued_after_bridge.take() {
+                    // Demote A_TO_B: keep alive to ring out any tail, otherwise retire cleanly.
+                    let old_slot = self.primary_slot;
+                    if let Some(ref mut old_v) = self.voices[old_slot] {
+                        old_v.is_primary = false;
+                        if old_v.source_pos >= old_v.physical_end {
+                            self.voices[old_slot] = None;
+                        }
+                    }
+
+                    // Promote B at FULL UNITY GAIN (matches Console 7dfbcb35 Sequencer.ts L374 / L479–480).
+                    // Never disturb still-fading secondary voices (e.g. A when crossfade > bridge duration).
+                    let target = followup.target_region;
+                    let new_primary_slot = if let Some(early_slot) = followup.pre_entry_voice_slot {
+                        if let Some(ref mut v) = self.voices[early_slot] {
+                            v.is_primary = true;
+                            v.gain_env = VoiceGainEnv::Unity;
+                        }
+                        early_slot
+                    } else {
+                        let start_frame = target
+                            .start_frame
+                            .saturating_add(followup.start_offset_frames)
+                            .min(target.end_frame.saturating_sub(1));
+                        let phys_end =
+                            target.one_shot_end_frame().min(self.audio.frame_count) as f64;
+                        self.spawn_voice(ActiveVoice {
+                            source_pos: start_frame as f64,
+                            region_start: target.start_frame as f64,
+                            region_end: target.end_frame as f64,
+                            physical_end: phys_end,
+                            loop_while_fading: false,
+                            gain_env: VoiceGainEnv::Unity,
+                            start_ramp_elapsed: 0,
+                            start_ramp_total: 0,
+                            is_primary: true,
+                        })
+                    };
+                    self.primary_slot = new_primary_slot;
                     self.active_region = target;
-                    self.looped = target_looped;
-                    self.source_pos = self.active_region.entry_frame() as f64;
+                    self.looped = followup.looped;
                     self.shared.set_active_region_telemetry(&self.active_region);
                 } else if self.looped {
-                    let from_pos = self.source_pos.clamp(0.0, max_frame_pos);
+                    let old_slot = self.primary_slot;
                     let start_f = self.active_region.start_frame as f64;
-                    let len = (region_end_f - start_f).max(1.0);
-                    let overshoot = (self.source_pos - region_end_f).rem_euclid(len);
-                    self.start_crossfade(from_pos, self.loop_xfade_frames);
-                    self.source_pos = start_f + overshoot;
+                    let len = (active_end_f - start_f).max(1.0);
+                    let overshoot = (prim_pos - active_end_f).rem_euclid(len);
+                    let phys_end = self
+                        .active_region
+                        .one_shot_end_frame()
+                        .min(self.audio.frame_count) as f64;
+
+                    let new_primary_slot =
+                        if let Some(early_slot) = self.loop_wrap_pre_entry_slot.take() {
+                            if let Some(ref mut old_v) = self.voices[old_slot] {
+                                old_v.is_primary = false;
+                                if old_v.source_pos >= old_v.physical_end {
+                                    self.voices[old_slot] = None;
+                                }
+                            }
+                            if let Some(ref mut v) = self.voices[early_slot] {
+                                v.is_primary = true;
+                                v.gain_env = VoiceGainEnv::Unity;
+                            }
+                            early_slot
+                        } else if self.active_region.tail_frames > 0 {
+                            if let Some(ref mut old_v) = self.voices[old_slot] {
+                                old_v.is_primary = false;
+                            }
+                            self.spawn_voice(ActiveVoice {
+                                source_pos: start_f + overshoot,
+                                region_start: start_f,
+                                region_end: active_end_f,
+                                physical_end: phys_end,
+                                loop_while_fading: false,
+                                gain_env: VoiceGainEnv::Unity,
+                                start_ramp_elapsed: 0,
+                                start_ramp_total: 0,
+                                is_primary: true,
+                            })
+                        } else {
+                            let cur_gain = self.voices[old_slot]
+                                .as_ref()
+                                .map_or(1.0, |v| v.gain_env.current_gain());
+                            if let Some(ref mut old_v) = self.voices[old_slot] {
+                                old_v.is_primary = false;
+                                old_v.loop_while_fading = true;
+                                old_v.gain_env = VoiceGainEnv::FadeOut {
+                                    start_gain: cur_gain,
+                                    elapsed_frames: 0,
+                                    total_frames: self.loop_xfade_frames,
+                                };
+                            }
+                            self.spawn_voice(ActiveVoice {
+                                source_pos: start_f + overshoot,
+                                region_start: start_f,
+                                region_end: active_end_f,
+                                physical_end: phys_end,
+                                loop_while_fading: false,
+                                gain_env: VoiceGainEnv::FadeIn {
+                                    elapsed_frames: 0,
+                                    total_frames: self.loop_xfade_frames,
+                                },
+                                start_ramp_elapsed: 0,
+                                start_ramp_total: 0,
+                                is_primary: true,
+                            })
+                        };
+                    self.primary_slot = new_primary_slot;
                 } else {
                     let stop_f = self.active_region.one_shot_end_frame() as f64;
-                    if self.source_pos >= stop_f {
+                    let any_secondary = self
+                        .voices
+                        .iter()
+                        .enumerate()
+                        .any(|(i, v)| i != self.primary_slot && v.is_some());
+                    if prim_pos >= stop_f && !any_secondary {
                         output[offset..].fill(0.0);
+                        self.voices[self.primary_slot] = None;
                         self.finished = true;
                         self.shared
                             .current_frame
@@ -1054,61 +1476,83 @@ impl PlaybackCursor {
                 }
             }
 
-            // Compute start and one-shot end de-click envelopes.
-            let start_env = if self.start_ramp_elapsed < self.start_ramp_total {
-                let env = (self.start_ramp_elapsed as f32) / (self.start_ramp_total as f32);
-                self.start_ramp_elapsed += 1;
-                env
-            } else {
-                1.0
-            };
+            // Sum all active voices for this frame.
+            let frame_slice = &mut output[offset..offset + dev_ch];
+            frame_slice.fill(0.0);
+            let is_primary_looped = self.looped;
+            let has_bridge_followup = self.queued_after_bridge.is_some();
+            let has_scheduled_handoff = self.scheduled_transition.as_ref().is_some_and(|cmd| {
+                self.voices[self.primary_slot]
+                    .as_ref()
+                    .is_some_and(|v| (cmd.trigger_frame as f64) <= v.physical_end)
+            });
 
-            let end_env =
-                if !self.looped && self.queued_after_bridge.is_none() && end_ramp_source_span > 0.0
-                {
-                    let stop_f = self.active_region.one_shot_end_frame() as f64;
-                    let remaining = (stop_f - self.source_pos).max(0.0);
-                    if remaining < end_ramp_source_span {
-                        (remaining / end_ramp_source_span) as f32
+            for slot in 0..MAX_ACTIVE_VOICES {
+                let sample_job = if let Some(ref mut voice) = self.voices[slot] {
+                    let start_env = if voice.start_ramp_elapsed < voice.start_ramp_total {
+                        let env =
+                            (voice.start_ramp_elapsed as f32) / (voice.start_ramp_total as f32);
+                        voice.start_ramp_elapsed += 1;
+                        env
                     } else {
                         1.0
+                    };
+
+                    let is_natural_end_voice = !voice.loop_while_fading
+                        && !matches!(voice.gain_env, VoiceGainEnv::FadeOut { .. })
+                        && (!voice.is_primary
+                            || (!is_primary_looped
+                                && !has_bridge_followup
+                                && !has_scheduled_handoff));
+                    let end_env = if is_natural_end_voice && end_ramp_source_span > 0.0 {
+                        let remaining = (voice.physical_end - voice.source_pos).max(0.0);
+                        if remaining < end_ramp_source_span {
+                            (remaining / end_ramp_source_span) as f32
+                        } else {
+                            1.0
+                        }
+                    } else {
+                        1.0
+                    };
+
+                    let voice_gain = voice.gain_env.current_gain() * start_env * end_env;
+                    let readable = voice.loop_while_fading
+                        || (voice.source_pos < voice.physical_end
+                            && voice.source_pos < audio_frame_count_f);
+                    let job = (readable && voice_gain > 0.0)
+                        .then(|| (voice.source_pos.clamp(0.0, max_frame_pos), voice_gain));
+
+                    let env_alive = voice.gain_env.advance();
+                    voice.source_pos += self.step_per_device_frame;
+                    if voice.loop_while_fading && voice.source_pos >= voice.region_end {
+                        let len = (voice.region_end - voice.region_start).max(1.0);
+                        voice.source_pos = voice.region_start
+                            + (voice.source_pos - voice.region_end).rem_euclid(len);
                     }
+
+                    let retire = !voice.is_primary
+                        && (!env_alive
+                            || (!voice.loop_while_fading
+                                && voice.source_pos >= voice.physical_end));
+                    (job, retire)
                 } else {
-                    1.0
+                    (None, false)
                 };
 
-            let env_gain = gain * start_env * end_env;
-
-            // Compute crossfade blend factor if active.
-            let xfade_params = self.crossfade.as_mut().and_then(|xf| {
-                if xf.total_frames == 0 || xf.elapsed_frames >= xf.total_frames {
-                    None
-                } else {
-                    let t = (xf.elapsed_frames as f32) / (xf.total_frames as f32);
-                    let old_pos = xf.from_pos.clamp(0.0, max_frame_pos);
-                    xf.from_pos += self.step_per_device_frame;
-                    xf.elapsed_frames += 1;
-                    Some((old_pos, t))
+                if let Some((cur_pos, voice_gain)) = sample_job.0 {
+                    for (ch, out_slot) in frame_slice.iter_mut().enumerate() {
+                        *out_slot += self.sample_mapped(cur_pos, ch) * voice_gain;
+                    }
                 }
-            });
-            if xfade_params.is_none() {
-                self.crossfade = None;
+                if sample_job.1 {
+                    self.voices[slot] = None;
+                }
             }
 
-            let cur_pos = self.source_pos.clamp(0.0, max_frame_pos);
-            let frame_slice = &mut output[offset..offset + dev_ch];
-            for (ch, slot) in frame_slice.iter_mut().enumerate() {
-                let new_sample = self.sample_mapped(cur_pos, ch);
-                let blended = if let Some((old_pos, t)) = xfade_params {
-                    let old_sample = self.sample_mapped(old_pos, ch);
-                    old_sample * (1.0 - t) + new_sample * t
-                } else {
-                    new_sample
-                };
-                *slot = (blended * env_gain).clamp(-1.0, 1.0);
+            for out_slot in frame_slice.iter_mut() {
+                *out_slot = (*out_slot * gain).clamp(-1.0, 1.0);
             }
 
-            self.source_pos += self.step_per_device_frame;
             offset += dev_ch;
         }
 
@@ -1117,39 +1561,142 @@ impl PlaybackCursor {
             output[offset..].fill(0.0);
         }
 
-        let clamped_frame = (self.source_pos.max(0.0).floor() as u64).min(self.audio.frame_count);
+        let clamped_frame =
+            (self.primary_source_pos().max(0.0).floor() as u64).min(self.audio.frame_count);
         self.shared
             .current_frame
             .store(clamped_frame, Ordering::Release);
     }
 
-    fn activate_transition(&mut self, transition: PendingRegionTransition) {
-        let max_frame_pos = self.audio.frame_count.saturating_sub(1) as f64;
-        let from_pos = self.source_pos.clamp(0.0, max_frame_pos);
-        self.start_crossfade(from_pos, self.transition_xfade_frames);
-        self.shared.clear_pending_lock_free();
-
-        if let Some(bridge) = transition.bridge_region {
-            self.queued_after_bridge = Some((transition.target_region, transition.looped));
-            self.active_region = bridge;
-            self.looped = false;
-        } else {
-            self.queued_after_bridge = None;
-            self.active_region = transition.target_region;
-            self.looped = transition.looped;
+    fn activate_transition(&mut self, transition: PendingRegionTransition, trigger_frame: u64) {
+        if let Some(wrap_pre) = self.loop_wrap_pre_entry_slot.take() {
+            self.retire_voice_slot(wrap_pre);
         }
-        self.source_pos = self.active_region.entry_frame() as f64;
-        self.shared.set_active_region_telemetry(&self.active_region);
-    }
 
-    fn start_crossfade(&mut self, from_pos: f64, total_frames: usize) {
-        if total_frames > 0 {
-            self.crossfade = Some(CrossfadeState {
-                from_pos,
-                elapsed_frames: 0,
-                total_frames,
+        let target_offset_frames = self.compute_offset_frames(
+            &transition.target_region,
+            transition.offset_mode,
+            trigger_frame,
+        );
+
+        let old_slot = self.primary_slot;
+        let (old_gain, old_remaining_src) =
+            self.voices[old_slot].as_ref().map_or((0.0, 0.0), |v| {
+                (
+                    v.gain_env.current_gain(),
+                    (v.physical_end - v.source_pos).max(0.0),
+                )
             });
+        let requested_xfade =
+            if transition.crossfade_ms.is_finite() && transition.crossfade_ms > 0.0 {
+                ms_to_frames(transition.crossfade_ms, self.device_sample_rate)
+            } else {
+                0
+            };
+        let xfade_frames = if self.looped {
+            if requested_xfade > 0 {
+                requested_xfade
+            } else {
+                ms_to_frames(DECLICK_CROSSFADE_MS, self.device_sample_rate)
+            }
+        } else {
+            let rem_dev = (old_remaining_src / self.step_per_device_frame)
+                .floor()
+                .max(0.0) as usize;
+            if rem_dev == 0 {
+                0
+            } else if requested_xfade > 0 {
+                requested_xfade.min(rem_dev)
+            } else {
+                ms_to_frames(DECLICK_CROSSFADE_MS, self.device_sample_rate).min(rem_dev)
+            }
+        };
+
+        // Demote outgoing primary voice; leave all other secondary voices untouched.
+        if let Some(ref mut old_v) = self.voices[old_slot] {
+            old_v.is_primary = false;
+            if xfade_frames > 0 {
+                old_v.loop_while_fading = self.looped;
+                old_v.gain_env = VoiceGainEnv::FadeOut {
+                    start_gain: old_gain,
+                    elapsed_frames: 0,
+                    total_frames: xfade_frames,
+                };
+            } else {
+                self.voices[old_slot] = None;
+            }
         }
+
+        self.shared.clear_pending_lock_free();
+        let early_pre = self.pre_entry_scheduled_slot.take();
+
+        let (incoming_region, incoming_looped, incoming_offset_frames) =
+            if let Some(bridge) = transition.bridge_region {
+                self.queued_after_bridge = Some(BridgeFollowup {
+                    target_region: transition.target_region,
+                    looped: transition.looped,
+                    start_offset_frames: target_offset_frames,
+                    pre_entry_voice_slot: None,
+                });
+                (bridge, false, 0)
+            } else {
+                self.queued_after_bridge = None;
+                (
+                    transition.target_region,
+                    transition.looped,
+                    target_offset_frames,
+                )
+            };
+
+        let new_primary_slot = if let Some(pre_slot) = early_pre
+            && xfade_frames == 0
+        {
+            if let Some(ref mut v) = self.voices[pre_slot] {
+                v.is_primary = true;
+                v.gain_env = VoiceGainEnv::Unity;
+            }
+            pre_slot
+        } else {
+            if let Some(unused_pre) = early_pre {
+                self.retire_voice_slot(unused_pre);
+            }
+            let start_frame = incoming_region
+                .start_frame
+                .saturating_add(incoming_offset_frames)
+                .min(incoming_region.end_frame.saturating_sub(1));
+            let phys_end = incoming_region
+                .one_shot_end_frame()
+                .min(self.audio.frame_count) as f64;
+            let (gain_env, start_ramp_total) = if xfade_frames > 0 {
+                (
+                    VoiceGainEnv::FadeIn {
+                        elapsed_frames: 0,
+                        total_frames: xfade_frames,
+                    },
+                    0,
+                )
+            } else {
+                // Seamless handoff with no overlap enters at immediate unity (matching Console
+                // 7dfbcb35 Sequencer.ts L479–480 setVolume(playbackId, 1)), avoiding a 0.0 dip.
+                (VoiceGainEnv::Unity, 0)
+            };
+            self.spawn_voice(ActiveVoice {
+                source_pos: start_frame as f64,
+                region_start: incoming_region.start_frame as f64,
+                region_end: incoming_region.end_frame as f64,
+                physical_end: phys_end,
+                loop_while_fading: false,
+                gain_env,
+                start_ramp_elapsed: 0,
+                start_ramp_total,
+                is_primary: true,
+            })
+        };
+
+        self.primary_slot = new_primary_slot;
+        self.active_region = incoming_region;
+        self.looped = incoming_looped;
+        self.shared.set_active_region_telemetry(&self.active_region);
     }
 
     fn sample_mapped(&self, pos: f64, out_ch: usize) -> f32 {
@@ -1223,19 +1770,14 @@ pub trait AudioOutputBackend {
     ) -> Result<u64, AuditionError>;
     fn stop(&mut self);
     fn set_volume(&mut self, volume: f32);
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
-        )
-    )]
     fn volume(&self) -> f32;
     fn playback_state(&self) -> BackendPlaybackState;
+    #[cfg(test)]
+    fn has_active_stream(&self) -> bool;
 }
 
 struct ActiveCpalStream {
-    _stream: Stream,
+    stream: Stream,
     shared: Arc<PlaybackSharedState>,
     grid: Option<MusicalGridConfig>,
 }
@@ -1266,7 +1808,9 @@ impl CpalAudioBackend {
 
 impl Drop for CpalAudioBackend {
     fn drop(&mut self) {
-        self.stop();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.stop();
+        }));
     }
 }
 
@@ -1312,7 +1856,7 @@ impl AudioOutputBackend for CpalAudioBackend {
         })?;
 
         self.active = Some(ActiveCpalStream {
-            _stream: stream,
+            stream,
             shared,
             grid,
         });
@@ -1337,7 +1881,9 @@ impl AudioOutputBackend for CpalAudioBackend {
         if let Some(active) = self.active.take() {
             active.shared.is_playing.store(false, Ordering::Release);
             active.shared.clear_pending_lock_free();
-            // Dropping `active._stream` stops and releases the OS audio stream cleanly.
+            // Pause and drop explicitly so the OS audio thread is joined before TLS teardown.
+            let _ = active.stream.pause();
+            drop(active.stream);
         }
     }
 
@@ -1354,6 +1900,11 @@ impl AudioOutputBackend for CpalAudioBackend {
         self.active
             .as_ref()
             .map_or_default(|active| active.shared.snapshot())
+    }
+
+    #[cfg(test)]
+    fn has_active_stream(&self) -> bool {
+        self.active.is_some()
     }
 }
 
@@ -1546,6 +2097,14 @@ impl AudioOutputBackend for NoopAudioBackend {
         self.active_cursor
             .as_ref()
             .map_or_default(|c| c.shared_state().snapshot())
+    }
+
+    #[cfg(test)]
+    fn has_active_stream(&self) -> bool {
+        if let Some(ref handle) = self.shared_handle {
+            return handle.lock().expect("test cursor lock poisoned").is_some();
+        }
+        self.active_cursor.is_some()
     }
 }
 
@@ -2066,6 +2625,8 @@ mod tests {
                 bridge_region: None,
                 quantize: AuditionQuantizeMode::NextBeat,
                 looped: true,
+                crossfade_ms: 0.0,
+                offset_mode: None,
             })
             .unwrap();
         assert_eq!(trigger, 250);
@@ -2115,6 +2676,8 @@ mod tests {
                 bridge_region: Some(bridge),
                 quantize: AuditionQuantizeMode::RegionEnd,
                 looped: true,
+                crossfade_ms: 0.0,
+                offset_mode: None,
             })
             .unwrap();
         assert_eq!(t2, 400);
@@ -2133,9 +2696,9 @@ mod tests {
     #[test]
     fn playback_cursor_resamples_maps_channels_and_applies_live_volume() {
         // Mono 44.1 kHz constant 1.0 -> Stereo 48 kHz
-        let mono_audio = constant_audio(1.0, 1, 44_100, 4_410);
+        let mono_audio = constant_audio(1.0, 1, 44_100, 16_000);
         let vol = Arc::new(AtomicU32::new(0.5_f32.to_bits()));
-        let region = PlaybackRegion::full_track(4_410).unwrap();
+        let region = PlaybackRegion::full_track(16_000).unwrap();
         let mut cursor = PlaybackCursor::new(
             PlaybackRequest {
                 audio: mono_audio,
@@ -2159,11 +2722,12 @@ mod tests {
         // Start ramp begins near 0.0
         assert!(stereo[0].abs() < 1e-4);
 
-        // Live atomic volume change takes effect immediately on next render block
+        // Live atomic volume change ramps smoothly via ~18 ms one-pole filter and converges to 0.25
         vol.store(0.25_f32.to_bits(), Ordering::Release);
-        let mut stereo2 = vec![0.0_f32; 200 * 2];
+        let mut stereo2 = vec![0.0_f32; 6_000 * 2];
         cursor.render_f32(&mut stereo2);
-        assert!((stereo2[100 * 2] - 0.25).abs() < 1e-4);
+        assert!(stereo2[0] > 0.49 && stereo2[0] < 0.5);
+        assert!((stereo2[5_999 * 2] - 0.25).abs() < 2e-3);
 
         // Stereo 48 kHz [1.0, -0.5] -> Mono 44.1 kHz averages to 0.25
         let mut st_samples = Vec::with_capacity(4_800 * 2);
@@ -2195,5 +2759,497 @@ mod tests {
         let mut mono_out = vec![0.0_f32; 500];
         mono_cursor.render_f32(&mut mono_out);
         assert!((mono_out[250] - 0.25).abs() < 1e-4);
+    }
+
+    #[test]
+    fn volume_smoothing_eliminates_zipper_noise_on_abrupt_jump() {
+        let audio = constant_audio(1.0, 1, 48_000, 12_000);
+        let vol = Arc::new(AtomicU32::new(0.0_f32.to_bits()));
+        let mut cursor = PlaybackCursor::new(
+            PlaybackRequest {
+                audio,
+                region: PlaybackRegion::full_track(12_000).unwrap(),
+                looped: false,
+                gain: 1.0,
+                grid: None,
+                initial_transition: None,
+            },
+            48_000,
+            1,
+            Arc::clone(&vol),
+        )
+        .unwrap();
+
+        // Advance past the 2 ms start ramp while muted.
+        let mut warmup = vec![0.0_f32; 512];
+        cursor.render_f32(&mut warmup);
+        assert!(warmup.iter().all(|&s| s.abs() < 1e-6));
+
+        // Jump volume abruptly from 0.0 -> 1.0 mid-stream.
+        vol.store(1.0_f32.to_bits(), Ordering::Release);
+        let mut out = vec![0.0_f32; 4_800];
+        cursor.render_f32(&mut out);
+
+        let max_delta = out
+            .array_windows::<2>()
+            .map(|&[a, b]| (b - a).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_delta <= 0.002,
+            "expected bounded sample delta <= 0.002, got {max_delta}"
+        );
+        assert!(
+            out[out.len() - 1] > 0.99,
+            "expected volume to converge > 0.99 within 100 ms, got {}",
+            out[out.len() - 1]
+        );
+    }
+
+    #[test]
+    fn smart_loop_transition_performs_full_duration_equal_power_dual_voice_crossfade() {
+        // Region A [0..48_000) = 0.4, Region B [48_000..96_000) = 0.8 at 48 kHz.
+        let mut samples = Vec::with_capacity(96_000);
+        samples.resize(48_000, 0.4_f32);
+        samples.resize(96_000, 0.8_f32);
+        let audio = Arc::new(DecodedPcmAudio {
+            samples,
+            channels: 1,
+            sample_rate: 48_000,
+            frame_count: 96_000,
+        });
+        let region_a =
+            PlaybackRegion::from_smart_loop("a", 0.0, 48_000.0, 0.0, 0.0, 48_000, 96_000).unwrap();
+        let region_b =
+            PlaybackRegion::from_smart_loop("b", 48_000.0, 96_000.0, 0.0, 0.0, 48_000, 96_000)
+                .unwrap();
+        let vol = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
+        let mut cursor = PlaybackCursor::new(
+            PlaybackRequest {
+                audio,
+                region: region_a,
+                looped: true,
+                gain: 1.0,
+                grid: None,
+                initial_transition: None,
+            },
+            48_000,
+            1,
+            vol,
+        )
+        .unwrap();
+
+        // Warm up past start ramp.
+        let mut warmup = vec![0.0_f32; 512];
+        cursor.render_f32(&mut warmup);
+
+        // Queue immediate 250 ms crossfade (12,000 frames at 48 kHz).
+        cursor
+            .queue_region_transition(PendingRegionTransition {
+                target_region: region_b,
+                bridge_region: None,
+                quantize: AuditionQuantizeMode::Immediate,
+                looped: true,
+                crossfade_ms: 250.0,
+                offset_mode: None,
+            })
+            .unwrap();
+
+        let mut xfade_buf = vec![0.0_f32; 13_000];
+        cursor.render_f32(&mut xfade_buf);
+
+        // Quarter fade (t = 0.25, frame 3_000): 0.4 * cos(pi/8) + 0.8 * sin(pi/8)
+        let q_angle = 0.25_f32 * std::f32::consts::FRAC_PI_2;
+        let expected_q = 0.4_f32 * q_angle.cos() + 0.8_f32 * q_angle.sin();
+        assert!(
+            (xfade_buf[3_000] - expected_q).abs() < 1e-2,
+            "expected quarter-fade {expected_q}, got {}",
+            xfade_buf[3_000]
+        );
+
+        // Midpoint (t = 0.5, frame 6_000): (0.4 + 0.8) * FRAC_1_SQRT_2
+        let expected_mid = (0.4_f32 + 0.8_f32) * std::f32::consts::FRAC_1_SQRT_2;
+        assert!(
+            (xfade_buf[6_000] - expected_mid).abs() < 1e-2,
+            "expected equal-power midpoint {expected_mid}, got {}",
+            xfade_buf[6_000]
+        );
+
+        // Near end (frame 11_500 / 240 ms) still blending smoothly between A and B.
+        let late_angle = (11_500.0_f32 / 12_000.0_f32) * std::f32::consts::FRAC_PI_2;
+        let expected_late = 0.4_f32 * late_angle.cos() + 0.8_f32 * late_angle.sin();
+        assert!(
+            (xfade_buf[11_500] - expected_late).abs() < 1e-2,
+            "expected late-fade {expected_late}, got {}",
+            xfade_buf[11_500]
+        );
+
+        // Past 250 ms (frame 12_500) settled at region B (0.8).
+        assert!((xfade_buf[12_500] - 0.8).abs() < 1e-4);
+    }
+
+    #[test]
+    fn bridged_transition_a_to_b_no_silence_and_7dfbcb35_parity() {
+        // 48 kHz mono: A [0..48_000)=0.3, bridge [48_000..72_000)=0.5, B [72_000..120_000)=0.8
+        let sr = 48_000u32;
+        let total = 120_000usize;
+        let mut samples = Vec::with_capacity(total);
+        samples.resize(48_000, 0.3_f32);
+        samples.resize(72_000, 0.5_f32);
+        samples.resize(120_000, 0.8_f32);
+        let audio = Arc::new(DecodedPcmAudio {
+            samples,
+            channels: 1,
+            sample_rate: sr,
+            frame_count: total as u64,
+        });
+
+        let a = PlaybackRegion::from_smart_loop("a", 0.0, 48_000.0, 0.0, 0.0, sr, total as u64)
+            .unwrap();
+        let bridge = PlaybackRegion::from_smart_loop(
+            "bridge",
+            48_000.0,
+            72_000.0,
+            0.0,
+            0.0,
+            sr,
+            total as u64,
+        )
+        .unwrap();
+        let b =
+            PlaybackRegion::from_smart_loop("b", 72_000.0, 120_000.0, 0.0, 0.0, sr, total as u64)
+                .unwrap();
+        let grid = MusicalGridConfig::new(120.0, 4, 960, sr).unwrap();
+
+        // Case 1: crossfade_ms = 500 ms == bridge duration (24,000 frames)
+        let vol = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
+        let mut cursor = PlaybackCursor::new(
+            PlaybackRequest {
+                audio: Arc::clone(&audio),
+                region: a.clone(),
+                looped: true,
+                gain: 1.0,
+                grid: Some(grid),
+                initial_transition: None,
+            },
+            sr,
+            1,
+            vol,
+        )
+        .unwrap();
+        let mut warmup = vec![0.0_f32; 512];
+        cursor.render_f32(&mut warmup);
+
+        cursor
+            .queue_region_transition(PendingRegionTransition {
+                target_region: b.clone(),
+                bridge_region: Some(bridge.clone()),
+                quantize: AuditionQuantizeMode::Immediate,
+                looped: true,
+                crossfade_ms: 500.0,
+                offset_mode: None,
+            })
+            .unwrap();
+
+        let mut out = vec![0.0_f32; 26_000];
+        cursor.render_f32(&mut out);
+        assert_eq!(cursor.active_region_id(), Some("b"));
+        // Zero silence gap anywhere during A -> bridge -> B!
+        assert!(
+            out.iter().all(|&s| s > 0.25),
+            "unexpected silence dip in bridged transition; min={}",
+            out.iter().copied().fold(f32::INFINITY, f32::min)
+        );
+        // Midpoint of bridge (12,000 frames): equal-power A(0.3) + bridge(0.5)
+        let expected_mid = (0.3_f32 + 0.5_f32) * std::f32::consts::FRAC_1_SQRT_2;
+        assert!((out[12_000] - expected_mid).abs() < 1e-2);
+        // Very first frame of B (frame 24,000) enters at FULL UNITY GAIN (0.8), NOT 0.0!
+        assert!(
+            (out[24_000] - 0.8).abs() < 1e-2,
+            "expected B to enter at unity 0.8, got {}",
+            out[24_000]
+        );
+
+        // Case 2: 3-voice overlap where crossfade (500 ms = 24,000) > bridge (200 ms = 9,600)
+        let short_bridge = PlaybackRegion::from_smart_loop(
+            "bridge_short",
+            48_000.0,
+            57_600.0,
+            0.0,
+            0.0,
+            sr,
+            total as u64,
+        )
+        .unwrap();
+        let vol2 = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
+        let mut cursor3 = PlaybackCursor::new(
+            PlaybackRequest {
+                audio: Arc::clone(&audio),
+                region: a.clone(),
+                looped: true,
+                gain: 1.0,
+                grid: Some(grid),
+                initial_transition: None,
+            },
+            sr,
+            1,
+            vol2,
+        )
+        .unwrap();
+        cursor3.render_f32(&mut warmup);
+        cursor3
+            .queue_region_transition(PendingRegionTransition {
+                target_region: b.clone(),
+                bridge_region: Some(short_bridge),
+                quantize: AuditionQuantizeMode::Immediate,
+                looped: true,
+                crossfade_ms: 500.0,
+                offset_mode: None,
+            })
+            .unwrap();
+        let mut out3 = vec![0.0_f32; 26_000];
+        cursor3.render_f32(&mut out3);
+        assert!(
+            out3.iter().all(|&s| s > 0.25),
+            "unexpected silence dip in 3-voice overlap; min={}",
+            out3.iter().copied().fold(f32::INFINITY, f32::min)
+        );
+        // At frame 12,000 (past bridge end 9,600, still inside A's 24,000-frame fade-out!):
+        // A is still fading out (cos(pi/4) * 0.3) while B plays at unity (0.8)!
+        let expected_3v = (0.3_f32 * std::f32::consts::FRAC_1_SQRT_2 + 0.8_f32).clamp(-1.0, 1.0);
+        assert!(
+            (out3[12_000] - expected_3v).abs() < 2e-2,
+            "expected 3-voice overlap {expected_3v} at frame 12,000, got {}",
+            out3[12_000]
+        );
+        assert!((out3[25_000] - 0.8).abs() < 1e-2);
+
+        // Case 3: preEntry > 0 and tail > 0 on bridge and B (zero silence gaps)
+        let mut pre_samples = Vec::with_capacity(total);
+        pre_samples.resize(48_000, 0.3_f32);
+        pre_samples.resize(72_000, 0.5_f32);
+        pre_samples.resize(120_000, 0.8_f32);
+        let pre_audio = Arc::new(DecodedPcmAudio {
+            samples: pre_samples,
+            channels: 1,
+            sample_rate: sr,
+            frame_count: total as u64,
+        });
+        let bridge_tail = PlaybackRegion::from_smart_loop(
+            "bridge_tail",
+            48_000.0,
+            60_000.0,
+            50.0,
+            100.0,
+            sr,
+            total as u64,
+        )
+        .unwrap();
+        let b_pre = PlaybackRegion::from_smart_loop(
+            "b_pre",
+            72_000.0,
+            108_000.0,
+            50.0,
+            100.0,
+            sr,
+            total as u64,
+        )
+        .unwrap();
+        let vol3 = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
+        let mut cursor_pt = PlaybackCursor::new(
+            PlaybackRequest {
+                audio: pre_audio,
+                region: a.clone(),
+                looped: true,
+                gain: 1.0,
+                grid: Some(grid),
+                initial_transition: None,
+            },
+            sr,
+            1,
+            vol3,
+        )
+        .unwrap();
+        cursor_pt.render_f32(&mut warmup);
+        cursor_pt
+            .queue_region_transition(PendingRegionTransition {
+                target_region: b_pre,
+                bridge_region: Some(bridge_tail),
+                quantize: AuditionQuantizeMode::NextBeat,
+                looped: true,
+                crossfade_ms: 0.0,
+                offset_mode: None,
+            })
+            .unwrap();
+        let mut out_pt = vec![0.0_f32; 42_000];
+        cursor_pt.render_f32(&mut out_pt);
+        assert_eq!(cursor_pt.active_region_id(), Some("b_pre"));
+        assert!(
+            out_pt.iter().all(|&s| s > 0.2),
+            "unexpected silence dip with preEntry/tail; min={}",
+            out_pt.iter().copied().fold(f32::INFINITY, f32::min)
+        );
+
+        // Case 4: Non-looped A transitioning at RegionEnd with crossfade_ms = 500 ms -> zero silence!
+        let vol4 = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
+        let mut cursor_end = PlaybackCursor::new(
+            PlaybackRequest {
+                audio,
+                region: a,
+                looped: false,
+                gain: 1.0,
+                grid: Some(grid),
+                initial_transition: None,
+            },
+            sr,
+            1,
+            vol4,
+        )
+        .unwrap();
+        cursor_end.render_f32(&mut warmup);
+        cursor_end
+            .queue_region_transition(PendingRegionTransition {
+                target_region: b,
+                bridge_region: Some(bridge),
+                quantize: AuditionQuantizeMode::RegionEnd,
+                looped: true,
+                crossfade_ms: 500.0,
+                offset_mode: None,
+            })
+            .unwrap();
+        let mut out_end = vec![0.0_f32; 75_000];
+        cursor_end.render_f32(&mut out_end);
+        assert_eq!(cursor_end.active_region_id(), Some("b"));
+        // Very first frame past RegionEnd (48_000 - 512 = 47_488) MUST be audible (no fade from 0)!
+        assert!(
+            out_end[47_488] > 0.4,
+            "expected bridge to start audibly at non-looped RegionEnd, got {}",
+            out_end[47_488]
+        );
+    }
+
+    #[test]
+    fn direct_transition_a_to_b_parity_and_offset_modes() {
+        // 48 kHz mono: A [0..48_000)=0.4, B [48_000..96_000)=ramp 0.2..1.0 so offset is measurable.
+        let sr = 48_000u32;
+        let total = 96_000usize;
+        let mut samples = Vec::with_capacity(total);
+        samples.resize(48_000, 0.4_f32);
+        for i in 0..48_000 {
+            samples.push(0.2_f32 + 0.8_f32 * (i as f32 / 48_000.0));
+        }
+        let audio = Arc::new(DecodedPcmAudio {
+            samples,
+            channels: 1,
+            sample_rate: sr,
+            frame_count: total as u64,
+        });
+        let a = PlaybackRegion::from_smart_loop("a", 0.0, 48_000.0, 0.0, 0.0, sr, total as u64)
+            .unwrap();
+        let b =
+            PlaybackRegion::from_smart_loop("b", 48_000.0, 96_000.0, 50.0, 0.0, sr, total as u64)
+                .unwrap();
+        let grid = MusicalGridConfig::new(120.0, 4, 960, sr).unwrap();
+
+        // Relative offset at quarter way through A (12,000 / 48,000 = 0.25) -> B starts at 0.4.
+        let vol = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
+        let mut rel = PlaybackCursor::new(
+            PlaybackRequest {
+                audio: Arc::clone(&audio),
+                region: a.clone(),
+                looped: true,
+                gain: 1.0,
+                grid: Some(grid),
+                initial_transition: None,
+            },
+            sr,
+            1,
+            vol,
+        )
+        .unwrap();
+        let mut skip = vec![0.0_f32; 12_000];
+        rel.render_f32(&mut skip);
+        rel.queue_region_transition(PendingRegionTransition {
+            target_region: b.clone(),
+            bridge_region: None,
+            quantize: AuditionQuantizeMode::Immediate,
+            looped: true,
+            crossfade_ms: 0.0,
+            offset_mode: Some(SmartLoopOffsetMode::Relative),
+        })
+        .unwrap();
+        let mut rel_out = vec![0.0_f32; 2_000];
+        rel.render_f32(&mut rel_out);
+        assert_eq!(rel.active_region_id(), Some("b"));
+        // Expected B value at 0.25 phase: 0.2 + 0.8 * 0.25 = 0.4
+        assert!(
+            (rel_out[500] - 0.4).abs() < 0.05,
+            "expected Relative offset sample ~0.4, got {}",
+            rel_out[500]
+        );
+
+        // Inverted offset at quarter way through A (1 - 0.25 = 0.75) -> B starts at 0.8.
+        let vol_inv = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
+        let mut inv = PlaybackCursor::new(
+            PlaybackRequest {
+                audio,
+                region: a,
+                looped: true,
+                gain: 1.0,
+                grid: Some(grid),
+                initial_transition: None,
+            },
+            sr,
+            1,
+            vol_inv,
+        )
+        .unwrap();
+        inv.render_f32(&mut skip);
+        inv.queue_region_transition(PendingRegionTransition {
+            target_region: b,
+            bridge_region: None,
+            quantize: AuditionQuantizeMode::Immediate,
+            looped: true,
+            crossfade_ms: 0.0,
+            offset_mode: Some(SmartLoopOffsetMode::Inverted),
+        })
+        .unwrap();
+        let mut inv_out = vec![0.0_f32; 2_000];
+        inv.render_f32(&mut inv_out);
+        assert_eq!(inv.active_region_id(), Some("b"));
+        // Expected B value at 0.75 phase: 0.2 + 0.8 * 0.75 = 0.8
+        assert!(
+            (inv_out[500] - 0.8).abs() < 0.05,
+            "expected Inverted offset sample ~0.8, got {}",
+            inv_out[500]
+        );
+    }
+
+    #[test]
+    fn explicit_stop_and_drop_release_all_stream_handles() {
+        let mut cpal_backend = CpalAudioBackend::new();
+        assert!(!cpal_backend.has_active_stream());
+        cpal_backend.stop();
+        assert!(!cpal_backend.has_active_stream());
+        drop(cpal_backend);
+
+        let mut noop_backend = NoopAudioBackend::new();
+        assert!(!noop_backend.has_active_stream());
+        let audio = constant_audio(0.5, 1, 48_000, 4_800);
+        let region = PlaybackRegion::full_track(4_800).unwrap();
+        noop_backend
+            .play(PlaybackRequest {
+                audio,
+                region,
+                looped: false,
+                gain: 1.0,
+                grid: None,
+                initial_transition: None,
+            })
+            .unwrap();
+        assert!(noop_backend.has_active_stream());
+        assert!(noop_backend.playback_state().is_playing);
+        noop_backend.stop();
+        assert!(!noop_backend.has_active_stream());
+        assert!(!noop_backend.playback_state().is_playing);
     }
 }

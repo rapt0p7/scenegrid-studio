@@ -160,6 +160,77 @@ pub const QUANTIZE_NEXT_BAR_INDEX: i32 = 2;
 pub const QUANTIZE_NEXT_GRID_INDEX: i32 = 3;
 pub const QUANTIZE_EXACT_PULSE_INDEX: i32 = 4;
 
+pub const AUDITION_QUANTIZE_IMMEDIATE_INDEX: i32 = 0;
+pub const AUDITION_QUANTIZE_NEXT_BEAT_INDEX: i32 = 1;
+pub const AUDITION_QUANTIZE_NEXT_BAR_INDEX: i32 = 2;
+pub const AUDITION_QUANTIZE_GRID_1_4_INDEX: i32 = 3;
+pub const AUDITION_QUANTIZE_GRID_1_8_INDEX: i32 = 4;
+pub const AUDITION_QUANTIZE_GRID_1_16_INDEX: i32 = 5;
+pub const AUDITION_QUANTIZE_GRID_1_32_INDEX: i32 = 6;
+pub const AUDITION_QUANTIZE_REGION_END_INDEX: i32 = 7;
+
+/// Maps an audition quantize dropdown index (`0..=7`) to `AuditionQuantizeMode`.
+pub const fn audition_quantize_mode_from_index(index: i32) -> AuditionQuantizeMode {
+    match index {
+        AUDITION_QUANTIZE_IMMEDIATE_INDEX => AuditionQuantizeMode::Immediate,
+        AUDITION_QUANTIZE_NEXT_BEAT_INDEX => AuditionQuantizeMode::NextBeat,
+        AUDITION_QUANTIZE_NEXT_BAR_INDEX => AuditionQuantizeMode::NextBar,
+        AUDITION_QUANTIZE_GRID_1_4_INDEX => {
+            AuditionQuantizeMode::NextGridDivision(GridDivision::Quarter)
+        }
+        AUDITION_QUANTIZE_GRID_1_8_INDEX => {
+            AuditionQuantizeMode::NextGridDivision(GridDivision::Eighth)
+        }
+        AUDITION_QUANTIZE_GRID_1_16_INDEX => {
+            AuditionQuantizeMode::NextGridDivision(GridDivision::Sixteenth)
+        }
+        AUDITION_QUANTIZE_GRID_1_32_INDEX => {
+            AuditionQuantizeMode::NextGridDivision(GridDivision::ThirtySecond)
+        }
+        AUDITION_QUANTIZE_REGION_END_INDEX => AuditionQuantizeMode::RegionEnd,
+        _ => AuditionQuantizeMode::NextBar,
+    }
+}
+
+/// Maps an `AuditionQuantizeMode` to its audition quantize dropdown index (`0..=7`).
+pub const fn index_from_audition_quantize_mode(mode: AuditionQuantizeMode) -> i32 {
+    match mode {
+        AuditionQuantizeMode::Immediate => AUDITION_QUANTIZE_IMMEDIATE_INDEX,
+        AuditionQuantizeMode::NextBeat => AUDITION_QUANTIZE_NEXT_BEAT_INDEX,
+        AuditionQuantizeMode::NextBar => AUDITION_QUANTIZE_NEXT_BAR_INDEX,
+        AuditionQuantizeMode::NextGridDivision(GridDivision::Quarter) => {
+            AUDITION_QUANTIZE_GRID_1_4_INDEX
+        }
+        AuditionQuantizeMode::NextGridDivision(GridDivision::Eighth) => {
+            AUDITION_QUANTIZE_GRID_1_8_INDEX
+        }
+        AuditionQuantizeMode::NextGridDivision(GridDivision::Sixteenth) => {
+            AUDITION_QUANTIZE_GRID_1_16_INDEX
+        }
+        AuditionQuantizeMode::NextGridDivision(GridDivision::ThirtySecond) => {
+            AUDITION_QUANTIZE_GRID_1_32_INDEX
+        }
+        AuditionQuantizeMode::RegionEnd => AUDITION_QUANTIZE_REGION_END_INDEX,
+    }
+}
+
+/// Formats the live audition position readout for the transport bar with fixed-width padding.
+pub fn format_audition_position_text(status: &AuditionStatusView) -> String {
+    if !status.is_playing {
+        return "--".to_string();
+    }
+    if let Some(pos) = status.musical_position {
+        format!("Bar {:02}.{:01}.{:03}", pos.bar, pos.beat, pos.tick)
+    } else {
+        let pct = (status.progress.clamp(0.0, 1.0) * 100.0).round() as u32;
+        if status.is_smart_loop {
+            format!("No BPM · {pct:3}%")
+        } else {
+            format!("{pct:3}%")
+        }
+    }
+}
+
 pub const GRID_DIVISION_QUARTER_INDEX: i32 = 0;
 pub const GRID_DIVISION_EIGHTH_INDEX: i32 = 1;
 pub const GRID_DIVISION_SIXTEENTH_INDEX: i32 = 2;
@@ -1969,15 +2040,9 @@ impl Default for BatchWavImportState {
 
 /// Snapshot of local audio audition playback and queued transition state for the UI.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
-    )
-)]
 pub struct AuditionStatusView {
     pub is_playing: bool,
+    pub is_smart_loop: bool,
     pub sound_id: Option<String>,
     pub active_region_id: Option<String>,
     pub queued_region_id: Option<String>,
@@ -2000,7 +2065,8 @@ pub struct DesktopController {
     audio_backend: Box<dyn AudioOutputBackend>,
     audition_sound_id: Option<String>,
     audition_active_region_id: Option<String>,
-    audition_loop_enabled: bool,
+    audition_is_smart_loop: bool,
+    smart_loop_audition_loop_enabled: bool,
     audition_is_looping_active: bool,
     audition_quantize_mode: AuditionQuantizeMode,
     audition_bridge_region_id: Option<String>,
@@ -2103,7 +2169,8 @@ impl DesktopController {
             audio_backend,
             audition_sound_id: None,
             audition_active_region_id: None,
-            audition_loop_enabled: false,
+            audition_is_smart_loop: false,
+            smart_loop_audition_loop_enabled: true,
             audition_is_looping_active: false,
             audition_quantize_mode: AuditionQuantizeMode::default(),
             audition_bridge_region_id: None,
@@ -3104,6 +3171,7 @@ impl DesktopController {
         self.sound_form = default_sound_form();
         self.sound_rename_input.clear();
         self.sound_rtpc_draft = RtpcBindingEditorState::default();
+        self.audition_bridge_region_id = None;
     }
 
     pub fn active_sound_kind(&self) -> Option<SoundKind> {
@@ -5097,6 +5165,9 @@ impl DesktopController {
 
     pub fn select_sound(&mut self, id: &str) {
         if let Some(s) = self.snapshot.sounds.iter().find(|s| s.id == id).cloned() {
+            if self.sound_form.id.trim() != id.trim() {
+                self.audition_bridge_region_id = None;
+            }
             self.sound_rename_input.clear();
             self.sound_form.kind_index = index_from_sound_kind(s.kind);
             self.sound_form.id = s.id;
@@ -12847,6 +12918,7 @@ impl DesktopController {
         self.audio_backend.stop();
         self.audition_sound_id = None;
         self.audition_active_region_id = None;
+        self.audition_is_smart_loop = false;
         self.audition_is_looping_active = false;
         self.audition_total_frames = 0;
         self.audition_sample_rate = 0;
@@ -12854,50 +12926,47 @@ impl DesktopController {
         self.audition_last_error = None;
     }
 
+    #[cfg(test)]
+    pub fn has_active_audio_stream(&self) -> bool {
+        self.audio_backend.has_active_stream()
+    }
+
     /// Sets master audition output volume (`[0.0, 1.0]`; non-finite values clamp to `0.0`).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
-        )
-    )]
     pub fn set_audition_volume(&mut self, volume: f32) {
         self.audio_backend.set_volume(volume);
     }
 
     /// Sets the quantization mode used for live `SmartLoop` region switching.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
-        )
-    )]
     pub fn set_audition_quantize_mode(&mut self, mode: AuditionQuantizeMode) {
         self.audition_quantize_mode = mode;
     }
 
-    /// Sets the default loop toggle for sound auditioning.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
-        )
-    )]
+    /// Returns the active audition quantization mode dropdown index (`0..=7`).
+    pub fn audition_quantize_mode_index(&self) -> i32 {
+        index_from_audition_quantize_mode(self.audition_quantize_mode)
+    }
+
+    /// Sets the active audition quantization mode from dropdown index (`0..=7`).
+    pub fn set_audition_quantize_mode_index(&mut self, index: i32) {
+        self.set_audition_quantize_mode(audition_quantize_mode_from_index(index));
+    }
+
+    /// Sets the loop toggle scoped exclusively to `SmartLoop` auditioning.
     pub fn set_audition_loop_enabled(&mut self, looped: bool) {
-        self.audition_loop_enabled = looped;
+        self.smart_loop_audition_loop_enabled = looped;
+    }
+
+    /// Returns the loop toggle scoped exclusively to `SmartLoop` auditioning.
+    pub fn audition_loop_enabled(&self) -> bool {
+        self.smart_loop_audition_loop_enabled
+    }
+
+    /// Clears the inline audition error banner message without touching project state.
+    pub fn clear_audition_error(&mut self) {
+        self.audition_last_error = None;
     }
 
     /// Sets an optional `SmartLoop` bridge region used during quantized switches.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
-        )
-    )]
     pub fn set_audition_bridge_region(&mut self, region_id: Option<&str>) {
         self.audition_bridge_region_id = region_id
             .map(str::trim)
@@ -12905,38 +12974,135 @@ impl DesktopController {
             .map(ToString::to_string);
     }
 
-    /// Toggles visibility of beat/bar grid markers in the `SmartLoop` timeline view.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
+    /// Role-filtered options for the `SmartLoop` audition `Bridge (opt)` picker.
+    pub fn smart_loop_audition_bridge_picker(&self) -> ReferencePickerOptions {
+        build_role_filtered_region_picker_options(
+            &self.smart_loop_loop_region_ids(),
+            &self.smart_loop_transition_region_ids(),
+            self.audition_bridge_region_id.as_deref().unwrap_or(""),
+            RegionPickerRole::Transition,
+            true,
         )
-    )]
+    }
+
+    /// Updates the audition bridge region from a role-filtered picker label.
+    pub fn pick_audition_bridge_region(&mut self, selection: &str) {
+        let transition_ids = self.smart_loop_transition_region_ids();
+        let decoded = decode_role_filtered_region_selection(selection, &transition_ids);
+        self.set_audition_bridge_region(Some(&decoded));
+    }
+
+    /// Toggles visibility of beat/bar grid markers in the `SmartLoop` timeline view.
     pub fn set_smart_loop_grid_visible(&mut self, visible: bool) {
         self.smart_loop_grid_visible = visible;
     }
 
     /// Returns whether beat/bar grid markers are enabled for the `SmartLoop` timeline view.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
-        )
-    )]
     pub fn smart_loop_grid_visible(&self) -> bool {
         self.smart_loop_grid_visible
     }
 
+    /// Returns `true` when the currently selected sound is a saved `Leaf` or `SmartLoop`.
+    pub fn audition_can_play_current(&self) -> bool {
+        self.active_sound_id().is_some_and(|id| {
+            self.snapshot
+                .sounds
+                .iter()
+                .any(|s| s.id == id && s.kind.owns_wav_asset())
+        })
+    }
+
+    /// Toggles audition playback for the specified WAV-owning sound ID.
+    pub fn toggle_audition_sound(&mut self, sound_id: &str) {
+        let trimmed = sound_id.trim();
+        if self.audio_backend.playback_state().is_playing
+            && self.audition_sound_id.as_deref() == Some(trimmed)
+        {
+            self.stop_audition();
+        } else {
+            let _ = self.audition_sound(trimmed, None);
+        }
+    }
+
+    /// Auditions (or queues a quantized transition to) a region of the active `SmartLoop`.
+    pub fn audition_active_smart_loop_region(&mut self, region_id: &str) {
+        let Some(sound_id) = self.active_sound_id().map(ToString::to_string) else {
+            let _ = self
+                .fail_audition("Save the SmartLoop sound before auditioning regions.".to_string());
+            return;
+        };
+        let _ = self.audition_smart_loop_region(
+            &sound_id,
+            region_id,
+            self.smart_loop_audition_loop_enabled,
+        );
+    }
+
+    /// Toggles audition playback from the top transport bar Play/Stop button.
+    pub fn toggle_audition_transport(&mut self) {
+        if self.audio_backend.playback_state().is_playing {
+            self.stop_audition();
+            return;
+        }
+        self.play_active_sound_or_selected_region();
+    }
+
+    /// Handles the DAW `Space` shortcut safely (never errors on composite sounds or other tabs).
+    pub fn toggle_audition_shortcut(&mut self) {
+        if self.audio_backend.playback_state().is_playing {
+            self.stop_audition();
+            return;
+        }
+        if self.active_tab != TAB_SOUNDS {
+            return;
+        }
+        self.play_active_sound_or_selected_region();
+    }
+
+    fn play_active_sound_or_selected_region(&mut self) {
+        let Some(active_id) = self.active_sound_id().map(ToString::to_string) else {
+            return;
+        };
+        let Some(sound) = self
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == active_id)
+            .cloned()
+        else {
+            return;
+        };
+        match sound.kind {
+            SoundKind::Leaf => {
+                let _ = self.audition_sound(&active_id, None);
+            }
+            SoundKind::SmartLoop => {
+                let selected_saved_region = self
+                    .sound_form
+                    .smart_loop_selected_region_id
+                    .as_deref()
+                    .filter(|rid| {
+                        sound
+                            .smart_loop
+                            .as_ref()
+                            .is_some_and(|sl| sl.regions.contains_key(*rid))
+                    })
+                    .map(ToString::to_string);
+                if let Some(region_id) = selected_saved_region {
+                    let _ = self.audition_smart_loop_region(
+                        &active_id,
+                        &region_id,
+                        self.smart_loop_audition_loop_enabled,
+                    );
+                } else {
+                    let _ = self.audition_sound(&active_id, None);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Auditions a `Leaf` or full `SmartLoop` WAV sound without mutating project state or history.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
-        )
-    )]
     pub fn audition_sound(
         &mut self,
         sound_id: &str,
@@ -12972,7 +13138,11 @@ impl DesktopController {
         };
         let grid = self.build_grid_for_sound(&sound, sample_rate);
         let gain = self.audition_bus_gain(&sound);
-        let looped = looped_override.unwrap_or(sound.is_loop || self.audition_loop_enabled);
+        let is_smart_loop = sound.kind == SoundKind::SmartLoop;
+        let looped = looped_override.unwrap_or(match sound.kind {
+            SoundKind::SmartLoop => self.smart_loop_audition_loop_enabled,
+            _ => sound.is_loop,
+        });
 
         let request = PlaybackRequest {
             audio: std::sync::Arc::new(decoded),
@@ -12988,6 +13158,7 @@ impl DesktopController {
 
         self.audition_sound_id = Some(sound.id);
         self.audition_active_region_id = None;
+        self.audition_is_smart_loop = is_smart_loop;
         self.audition_is_looping_active = looped;
         self.audition_total_frames = frame_count;
         self.audition_sample_rate = sample_rate;
@@ -12998,13 +13169,6 @@ impl DesktopController {
 
     /// Auditions a `SmartLoop` region, queuing a live quantized switch when the same
     /// `SmartLoop` is already playing and quantization is active.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
-        )
-    )]
     pub fn audition_smart_loop_region(
         &mut self,
         sound_id: &str,
@@ -13017,10 +13181,7 @@ impl DesktopController {
         let same_sound_playing =
             state.is_playing && self.audition_sound_id.as_deref() == Some(trimmed_sound);
 
-        if same_sound_playing
-            && (self.audition_quantize_mode != AuditionQuantizeMode::Immediate
-                || state.pending_transition_frame.is_some())
-        {
+        if same_sound_playing {
             let bridge = self
                 .audition_bridge_region_id
                 .clone()
@@ -13083,6 +13244,7 @@ impl DesktopController {
 
         self.audition_sound_id = Some(sound.id);
         self.audition_active_region_id = Some(trimmed_region.to_string());
+        self.audition_is_smart_loop = true;
         self.audition_is_looping_active = looped;
         self.audition_total_frames = frame_count;
         self.audition_sample_rate = sample_rate;
@@ -13093,13 +13255,6 @@ impl DesktopController {
 
     /// Queues a live quantized transition (with optional `bridge_region_id`) on an active
     /// `SmartLoop`, or starts playback via the bridge/target directly when stopped.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
-        )
-    )]
     pub fn audition_smart_loop_transition(
         &mut self,
         sound_id: &str,
@@ -13170,16 +13325,29 @@ impl DesktopController {
                 },
                 None => None,
             };
+            let crossfade_ms = self.resolve_smart_loop_crossfade_ms(
+                &sound,
+                state.active_region_id.as_deref(),
+                trimmed_target,
+            );
+            let offset_mode = self.resolve_smart_loop_offset_mode(
+                &sound,
+                state.active_region_id.as_deref(),
+                trimmed_target,
+            );
 
             let transition = PendingRegionTransition {
                 target_region,
                 bridge_region,
                 quantize: self.audition_quantize_mode,
                 looped,
+                crossfade_ms,
+                offset_mode,
             };
             if let Err(err) = self.audio_backend.queue_region_transition(transition) {
                 return self.fail_audition(err.to_string());
             }
+            self.audition_is_smart_loop = true;
             self.audition_is_looping_active = looped;
             self.audition_last_error = None;
             return Ok(());
@@ -13219,11 +13387,17 @@ impl DesktopController {
                     Ok(r) => r,
                     Err(err) => return self.fail_audition(err.to_string()),
                 };
+                // In Console 7dfbcb35 Sequencer.ts L374, target region B enters at full unity
+                // gain (fadeInDuration: 0) after bridge A_TO_B finishes.
+                let offset_mode =
+                    self.resolve_smart_loop_offset_mode(&sound, Some(bid), trimmed_target);
                 let pending = PendingRegionTransition {
                     target_region,
                     bridge_region: None,
                     quantize: AuditionQuantizeMode::RegionEnd,
                     looped,
+                    crossfade_ms: 0.0,
+                    offset_mode,
                 };
                 (bridge_region, false, Some(pending), bid.to_string())
             } else {
@@ -13246,6 +13420,7 @@ impl DesktopController {
 
         self.audition_sound_id = Some(sound.id);
         self.audition_active_region_id = Some(initial_active_id);
+        self.audition_is_smart_loop = true;
         self.audition_is_looping_active = looped;
         self.audition_total_frames = frame_count;
         self.audition_sample_rate = sample_rate;
@@ -13255,19 +13430,13 @@ impl DesktopController {
     }
 
     /// Returns a live telemetry snapshot of audition playback, quantized triggers, and meter position.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
-        )
-    )]
     pub fn audition_status(&mut self) -> AuditionStatusView {
         let state = self.audio_backend.playback_state();
         if !state.is_playing && self.audition_sound_id.is_some() {
             // Stream finished naturally; keep last_error if any.
             self.audition_sound_id = None;
             self.audition_active_region_id = None;
+            self.audition_is_smart_loop = false;
             self.audition_is_looping_active = false;
         } else if let Some(ref active_id) = state.active_region_id {
             self.audition_active_region_id = Some(active_id.clone());
@@ -13293,6 +13462,7 @@ impl DesktopController {
 
         AuditionStatusView {
             is_playing: state.is_playing,
+            is_smart_loop: state.is_playing && self.audition_is_smart_loop,
             sound_id: self.audition_sound_id.clone(),
             active_region_id: state
                 .active_region_id
@@ -13312,29 +13482,128 @@ impl DesktopController {
         }
     }
 
-    /// Computes normalized beat/bar grid markers for the currently selected `SmartLoop` sound.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
-        )
-    )]
-    pub fn smart_loop_beat_grid(&self) -> Vec<BeatGridMarker> {
-        if !self.smart_loop_grid_visible
-            || self.sound_form.kind_index != SOUND_KIND_SMART_LOOP_INDEX
-        {
-            return Vec::new();
+    /// Refreshes the active audition `MusicalGridConfig` from live `SmartLoop` draft inputs.
+    pub fn refresh_active_audition_grid_from_form(&mut self) {
+        if !self.audition_is_smart_loop || self.audition_sample_rate == 0 {
+            return;
         }
+        let form_id = self.sound_form.id.trim().to_string();
+        if self.audition_sound_id.as_deref() != Some(form_id.as_str()) {
+            return;
+        }
+        let Some(sound) = self
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == form_id && s.kind == SoundKind::SmartLoop)
+            .cloned()
+        else {
+            return;
+        };
+        self.audition_grid = self.build_grid_for_sound(&sound, self.audition_sample_rate);
+    }
+
+    fn parse_smart_loop_form_grid_params(&self) -> Option<(f64, u32)> {
         let bpm = match parse_optional_f64(&self.sound_form.smart_loop_bpm, "BPM") {
             Ok(Some(v)) if v.is_finite() && v > 0.0 => v,
-            _ => return Vec::new(),
+            _ => return None,
         };
         let beats_per_bar =
             match parse_optional_f64(&self.sound_form.smart_loop_beats_per_bar, "Beats per bar") {
                 Ok(Some(v)) if v.is_finite() && v >= 1.0 => v.round() as u32,
                 _ => 4,
             };
+        Some((bpm, beats_per_bar))
+    }
+
+    fn resolve_smart_loop_grid_params(&self, sound: &SoundView) -> Option<(f64, u32)> {
+        if self.sound_form.kind_index == SOUND_KIND_SMART_LOOP_INDEX
+            && self.sound_form.id.trim() == sound.id
+        {
+            return self.parse_smart_loop_form_grid_params();
+        }
+        let sl = sound.smart_loop.as_ref()?;
+        let bpm = sl.bpm.filter(|v| v.is_finite() && *v > 0.0)?;
+        let beats_per_bar = sl
+            .beats_per_bar
+            .filter(|v| v.is_finite() && *v >= 1.0)
+            .map_or(4, |v| v.round() as u32);
+        Some((bpm, beats_per_bar))
+    }
+
+    fn resolve_smart_loop_crossfade_ms(
+        &self,
+        sound: &SoundView,
+        from_region: Option<&str>,
+        target_region: &str,
+    ) -> f64 {
+        let is_active_form = self.sound_form.kind_index == SOUND_KIND_SMART_LOOP_INDEX
+            && self.sound_form.id.trim() == sound.id;
+        let magnets = if is_active_form {
+            self.sound_form.smart_loop_magnets.as_slice()
+        } else {
+            sound
+                .smart_loop
+                .as_ref()
+                .map_or_default(|sl| sl.magnets.as_slice())
+        };
+        if let Some(src) = from_region
+            && let Some(ms) = magnets
+                .iter()
+                .find(|m| m.region == src && m.target_region == target_region)
+                .and_then(|m| m.crossfade_duration)
+                .filter(|ms| ms.is_finite() && *ms >= 0.0)
+        {
+            return ms;
+        }
+        if is_active_form {
+            match parse_optional_f64(&self.sound_form.smart_loop_crossfade, "Crossfade") {
+                Ok(Some(ms)) if ms.is_finite() && ms >= 0.0 => ms,
+                _ => 0.0,
+            }
+        } else {
+            sound
+                .smart_loop
+                .as_ref()
+                .and_then(|sl| sl.crossfade)
+                .filter(|ms| ms.is_finite() && *ms >= 0.0)
+                .unwrap_or(0.0)
+        }
+    }
+
+    fn resolve_smart_loop_offset_mode(
+        &self,
+        sound: &SoundView,
+        from_region: Option<&str>,
+        target_region: &str,
+    ) -> Option<SmartLoopOffsetMode> {
+        let src = from_region?;
+        let is_active_form = self.sound_form.kind_index == SOUND_KIND_SMART_LOOP_INDEX
+            && self.sound_form.id.trim() == sound.id;
+        let magnets = if is_active_form {
+            self.sound_form.smart_loop_magnets.as_slice()
+        } else {
+            sound
+                .smart_loop
+                .as_ref()
+                .map_or_default(|sl| sl.magnets.as_slice())
+        };
+        magnets
+            .iter()
+            .find(|m| m.region == src && m.target_region == target_region)
+            .and_then(|m| m.offset_mode)
+    }
+
+    /// Computes normalized beat/bar grid markers for the currently selected `SmartLoop` sound.
+    pub fn smart_loop_beat_grid(&self) -> Vec<BeatGridMarker> {
+        if !self.smart_loop_grid_visible
+            || self.sound_form.kind_index != SOUND_KIND_SMART_LOOP_INDEX
+        {
+            return Vec::new();
+        }
+        let Some((bpm, beats_per_bar)) = self.parse_smart_loop_form_grid_params() else {
+            return Vec::new();
+        };
         let timeline = self.smart_loop_timeline_view();
         let Some(sample_rate) = timeline.wav_sample_rate.filter(|&sr| sr > 0) else {
             return Vec::new();
@@ -13396,12 +13665,7 @@ impl DesktopController {
         sound: &SoundView,
         sample_rate: u32,
     ) -> Option<MusicalGridConfig> {
-        let sl = sound.smart_loop.as_ref()?;
-        let bpm = sl.bpm.filter(|v| v.is_finite() && *v > 0.0)?;
-        let beats_per_bar = sl
-            .beats_per_bar
-            .filter(|v| v.is_finite() && *v >= 1.0)
-            .map_or(4, |v| v.round() as u32);
+        let (bpm, beats_per_bar) = self.resolve_smart_loop_grid_params(sound)?;
         let ppqn = self
             .snapshot
             .sequencer
@@ -27523,10 +27787,10 @@ mod tests {
         ctrl.set_audition_volume(0.75);
         assert!((control.volume() - 0.75).abs() < 1e-6);
 
-        // Audition leaf sound respecting set_audition_loop_enabled when override is None
+        // SmartLoop audition Loop toggle MUST NOT force-loop non-looping Leaf sounds.
         ctrl.set_audition_loop_enabled(true);
         ctrl.audition_sound("click", None).unwrap();
-        assert!(ctrl.audition_status().looped);
+        assert!(!ctrl.audition_status().looped);
         ctrl.set_audition_loop_enabled(false);
         ctrl.audition_sound("click", Some(false)).unwrap();
         let st = ctrl.audition_status();
@@ -27626,6 +27890,581 @@ mod tests {
         assert!(ctrl.audition_status().is_playing);
         ctrl.new_project();
         assert!(!ctrl.audition_status().is_playing);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn m10_2_beat_grid_quantize_bridge_picker_and_space_shortcut() {
+        let temp_dir = temp_dir("m10_2_audition_ui");
+        let wav_path = temp_dir.join("score.wav");
+        // 4 seconds at 48 kHz mono 16-bit PCM = 192,000 frames (8 beats / 2 bars at 120 BPM 4/4).
+        fs::write(&wav_path, make_test_wav(1, 48_000, 16, 192_000)).unwrap();
+
+        let (backend, control) = NoopAudioBackend::new_test_controlled();
+        let mut ctrl = DesktopController::with_audio_backend(Box::new(backend));
+
+        // 1. All 8 AuditionQuantizeMode dropdown mappings round-trip cleanly.
+        let expected_modes = [
+            (
+                AUDITION_QUANTIZE_IMMEDIATE_INDEX,
+                AuditionQuantizeMode::Immediate,
+            ),
+            (
+                AUDITION_QUANTIZE_NEXT_BEAT_INDEX,
+                AuditionQuantizeMode::NextBeat,
+            ),
+            (
+                AUDITION_QUANTIZE_NEXT_BAR_INDEX,
+                AuditionQuantizeMode::NextBar,
+            ),
+            (
+                AUDITION_QUANTIZE_GRID_1_4_INDEX,
+                AuditionQuantizeMode::NextGridDivision(GridDivision::Quarter),
+            ),
+            (
+                AUDITION_QUANTIZE_GRID_1_8_INDEX,
+                AuditionQuantizeMode::NextGridDivision(GridDivision::Eighth),
+            ),
+            (
+                AUDITION_QUANTIZE_GRID_1_16_INDEX,
+                AuditionQuantizeMode::NextGridDivision(GridDivision::Sixteenth),
+            ),
+            (
+                AUDITION_QUANTIZE_GRID_1_32_INDEX,
+                AuditionQuantizeMode::NextGridDivision(GridDivision::ThirtySecond),
+            ),
+            (
+                AUDITION_QUANTIZE_REGION_END_INDEX,
+                AuditionQuantizeMode::RegionEnd,
+            ),
+        ];
+        for (idx, mode) in expected_modes {
+            assert_eq!(audition_quantize_mode_from_index(idx), mode);
+            assert_eq!(index_from_audition_quantize_mode(mode), idx);
+            ctrl.set_audition_quantize_mode_index(idx);
+            assert_eq!(ctrl.audition_quantize_mode_index(), idx);
+        }
+        // Out-of-range index falls back to NextBar.
+        assert_eq!(
+            audition_quantize_mode_from_index(99),
+            AuditionQuantizeMode::NextBar
+        );
+
+        // Seed bus, leaf, composite container, and SmartLoop (initially without BPM).
+        ctrl.bus_form.id = "music".to_string();
+        ctrl.bus_form.gain = "0.9".to_string();
+        ctrl.save_bus();
+
+        ctrl.sound_form.kind_index = SOUND_KIND_LEAF_INDEX;
+        ctrl.sound_form.id = "click".to_string();
+        ctrl.sound_form.bus_id = "music".to_string();
+        ctrl.sound_form.stem = "click".to_string();
+        ctrl.sound_form.source_path = wav_path.to_string_lossy().into_owned();
+        ctrl.save_sound();
+
+        ctrl.reset_sound_form();
+        ctrl.sound_form.kind_index = SOUND_KIND_CONTAINER_INDEX;
+        ctrl.sound_form.id = "comp_sfx".to_string();
+        ctrl.sound_form.bus_id = "music".to_string();
+        ctrl.sound_form.container_sources = vec![ContainerSourceItem::SoundId("click".to_string())];
+        ctrl.save_sound();
+
+        ctrl.reset_sound_form();
+        ctrl.sound_form.kind_index = SOUND_KIND_SMART_LOOP_INDEX;
+        ctrl.sound_form.id = "score".to_string();
+        ctrl.sound_form.bus_id = "music".to_string();
+        ctrl.sound_form.stem = "score".to_string();
+        ctrl.sound_form.source_path = wav_path.to_string_lossy().into_owned();
+        ctrl.sound_form.smart_loop_bpm.clear();
+        ctrl.sound_form.smart_loop_beats_per_bar = "4".to_string();
+        ctrl.sound_form.smart_loop_regions.insert(
+            "intro".to_string(),
+            SmartLoopRegion::from_samples(0, 96_000),
+        );
+        ctrl.sound_form.smart_loop_regions.insert(
+            "bridge".to_string(),
+            SmartLoopRegion::from_samples(96_000, 120_000),
+        );
+        ctrl.sound_form
+            .smart_loop_transition_regions
+            .insert("bridge".to_string());
+        ctrl.sound_form.smart_loop_regions.insert(
+            "main".to_string(),
+            SmartLoopRegion::from_samples(120_000, 192_000),
+        );
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        let proj_path = temp_dir.join("project.studio.json");
+        assert!(ctrl.save_project_as_to_path(&proj_path.to_string_lossy()));
+        assert!(!ctrl.has_unsaved_changes);
+
+        // 2. Beat grid projection without BPM vs with BPM & grid toggle.
+        assert!(ctrl.smart_loop_beat_grid().is_empty());
+        ctrl.sound_form.smart_loop_bpm = "120".to_string();
+        let markers = ctrl.smart_loop_beat_grid();
+        assert_eq!(markers.len(), 9);
+        assert!(markers[0].is_bar && markers[0].bar_number == 1);
+        assert!(markers[4].is_bar && markers[4].bar_number == 2);
+        assert!(markers[8].is_bar && markers[8].bar_number == 3);
+        assert!((markers[4].position - 0.5).abs() < 1e-4);
+        ctrl.set_smart_loop_grid_visible(false);
+        assert!(!ctrl.smart_loop_grid_visible());
+        assert!(ctrl.smart_loop_beat_grid().is_empty());
+        ctrl.set_smart_loop_grid_visible(true);
+        assert_eq!(ctrl.smart_loop_beat_grid().len(), 9);
+
+        // 3. Bridge (opt) picker lists only "(none)" + transition regions.
+        let bridge_picker = ctrl.smart_loop_audition_bridge_picker();
+        assert_eq!(bridge_picker.options, vec!["(none)", "bridge"]);
+        assert_eq!(bridge_picker.selected_index, 0);
+        assert!(!bridge_picker.is_missing);
+        ctrl.pick_audition_bridge_region("bridge");
+        let bridge_picker_after = ctrl.smart_loop_audition_bridge_picker();
+        assert_eq!(bridge_picker_after.selected_index, 1);
+
+        // Save BPM on score so live playback has a musical grid.
+        ctrl.save_sound();
+        ctrl.save_project_directly(&proj_path.to_string_lossy());
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+        let saved_undo_label = ctrl.history_state().undo_label;
+        let saved_redo_label = ctrl.history_state().redo_label;
+        assert!(!ctrl.has_unsaved_changes);
+
+        // 4. Queue live quantized transition through bridge via UI helper.
+        ctrl.set_audition_quantize_mode_index(AUDITION_QUANTIZE_NEXT_BEAT_INDEX);
+        ctrl.set_audition_loop_enabled(true);
+        ctrl.audition_active_smart_loop_region("intro");
+        assert_eq!(
+            ctrl.audition_status().active_region_id.as_deref(),
+            Some("intro")
+        );
+        let _ = control.advance_frames(12_000);
+        assert_eq!(
+            format_audition_position_text(&ctrl.audition_status()),
+            "Bar 01.1.480"
+        );
+        ctrl.audition_active_smart_loop_region("main");
+        let queued = ctrl.audition_status();
+        assert_eq!(queued.active_region_id.as_deref(), Some("intro"));
+        assert_eq!(queued.queued_region_id.as_deref(), Some("main"));
+        assert!(queued.pending_transition_progress.is_some());
+        let _ = control.advance_frames(15_000);
+        assert_eq!(
+            ctrl.audition_status().active_region_id.as_deref(),
+            Some("bridge")
+        );
+        let _ = control.advance_frames(25_000);
+        assert_eq!(
+            ctrl.audition_status().active_region_id.as_deref(),
+            Some("main")
+        );
+        ctrl.stop_audition();
+        assert_eq!(format_audition_position_text(&ctrl.audition_status()), "--");
+
+        // 5. Space shortcut (toggle_audition_shortcut):
+        // Safe no-op on non-Sounds tab.
+        ctrl.active_tab = TAB_BUSES;
+        ctrl.select_sound("click");
+        ctrl.toggle_audition_shortcut();
+        assert!(!ctrl.audition_status().is_playing);
+        assert!(ctrl.audition_status().last_error.is_none());
+
+        // Safe no-op on composite sound without setting last_error.
+        ctrl.active_tab = TAB_SOUNDS;
+        ctrl.select_sound("comp_sfx");
+        assert!(!ctrl.audition_can_play_current());
+        ctrl.toggle_audition_shortcut();
+        assert!(!ctrl.audition_status().is_playing);
+        assert!(ctrl.audition_status().last_error.is_none());
+
+        // Play Leaf -> percentage readout -> Stop.
+        ctrl.select_sound("click");
+        assert!(ctrl.audition_can_play_current());
+        ctrl.toggle_audition_shortcut();
+        let leaf_st = ctrl.audition_status();
+        assert!(leaf_st.is_playing);
+        assert_eq!(leaf_st.sound_id.as_deref(), Some("click"));
+        assert_eq!(format_audition_position_text(&leaf_st), "  0%");
+        let _ = control.advance_frames(96_000);
+        assert_eq!(
+            format_audition_position_text(&ctrl.audition_status()),
+            " 50%"
+        );
+        ctrl.toggle_audition_shortcut();
+        assert!(!ctrl.audition_status().is_playing);
+
+        // SmartLoop with no region selected -> full track; second press stops.
+        ctrl.select_sound("score");
+        assert!(ctrl.audition_can_play_current());
+        ctrl.toggle_audition_shortcut();
+        let sl_full = ctrl.audition_status();
+        assert!(sl_full.is_playing);
+        assert_eq!(sl_full.sound_id.as_deref(), Some("score"));
+        assert_eq!(sl_full.active_region_id, None);
+        ctrl.toggle_audition_shortcut();
+        assert!(!ctrl.audition_status().is_playing);
+
+        // SmartLoop with unsaved draft region -> falls back cleanly to full track.
+        ctrl.sound_form.smart_loop_selected_region_id = Some("unsaved_draft".to_string());
+        ctrl.toggle_audition_shortcut();
+        assert!(ctrl.audition_status().is_playing);
+        assert_eq!(ctrl.audition_status().active_region_id, None);
+        ctrl.stop_audition();
+
+        // SmartLoop with saved region selected -> plays that region; second press stops.
+        ctrl.select_smart_loop_region("intro");
+        ctrl.toggle_audition_shortcut();
+        let sl_reg = ctrl.audition_status();
+        assert!(sl_reg.is_playing);
+        assert_eq!(sl_reg.active_region_id.as_deref(), Some("intro"));
+        ctrl.toggle_audition_shortcut();
+        assert!(!ctrl.audition_status().is_playing);
+
+        // Switching to another sound clears audition bridge region cleanly.
+        ctrl.pick_audition_bridge_region("bridge");
+        assert_eq!(ctrl.audition_bridge_region_id.as_deref(), Some("bridge"));
+        ctrl.select_sound("click");
+        assert_eq!(ctrl.audition_bridge_region_id, None);
+
+        // Clear audition error without mutating history.
+        let _ = ctrl.audition_sound("comp_sfx", None);
+        assert!(ctrl.audition_status().last_error.is_some());
+        ctrl.clear_audition_error();
+        assert!(ctrl.audition_status().last_error.is_none());
+
+        // 6. Zero Undo/Redo entries and zero dirty-state mutation across all audition ops.
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.history_state().undo_label, saved_undo_label);
+        assert_eq!(ctrl.history_state().redo_label, saved_redo_label);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn m10_2b_loop_scope_live_bpm_grid_and_crossfade_wiring() {
+        let temp_dir = temp_dir("m10_2b_fixes");
+        let wav_path = temp_dir.join("two_regions.wav");
+        // 4 seconds at 48 kHz mono 16-bit PCM: first 2 s = 0.4, last 2 s = 0.8.
+        let mut pcm = Vec::with_capacity(192_000 * 2);
+        let s_a = (0.4_f32 * 32_768.0).round() as i16;
+        let s_b = (0.8_f32 * 32_768.0).round() as i16;
+        for _ in 0..96_000 {
+            pcm.extend_from_slice(&s_a.to_le_bytes());
+        }
+        for _ in 0..96_000 {
+            pcm.extend_from_slice(&s_b.to_le_bytes());
+        }
+        let data_size = pcm.len();
+        let riff_size = 4 + 24 + 8 + data_size;
+        let mut wav = Vec::with_capacity(8 + riff_size);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(riff_size as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&(48_000u32 * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(data_size as u32).to_le_bytes());
+        wav.extend_from_slice(&pcm);
+        fs::write(&wav_path, wav).unwrap();
+
+        let (backend, control) = NoopAudioBackend::new_test_controlled();
+        let mut ctrl = DesktopController::with_audio_backend(Box::new(backend));
+
+        ctrl.bus_form.id = "music".to_string();
+        ctrl.bus_form.gain = "1.0".to_string();
+        ctrl.save_bus();
+
+        // Non-looping Leaf + Looping Leaf
+        ctrl.sound_form.kind_index = SOUND_KIND_LEAF_INDEX;
+        ctrl.sound_form.id = "oneshot".to_string();
+        ctrl.sound_form.bus_id = "music".to_string();
+        ctrl.sound_form.stem = "oneshot".to_string();
+        ctrl.sound_form.is_loop = false;
+        ctrl.sound_form.source_path = wav_path.to_string_lossy().into_owned();
+        ctrl.save_sound();
+
+        ctrl.reset_sound_form();
+        ctrl.sound_form.kind_index = SOUND_KIND_LEAF_INDEX;
+        ctrl.sound_form.id = "amb_loop".to_string();
+        ctrl.sound_form.bus_id = "music".to_string();
+        ctrl.sound_form.stem = "amb_loop".to_string();
+        ctrl.sound_form.is_loop = true;
+        ctrl.sound_form.source_path = wav_path.to_string_lossy().into_owned();
+        ctrl.save_sound();
+
+        // SmartLoop saved WITHOUT BPM
+        ctrl.reset_sound_form();
+        ctrl.sound_form.kind_index = SOUND_KIND_SMART_LOOP_INDEX;
+        ctrl.sound_form.id = "score".to_string();
+        ctrl.sound_form.bus_id = "music".to_string();
+        ctrl.sound_form.stem = "score".to_string();
+        ctrl.sound_form.source_path = wav_path.to_string_lossy().into_owned();
+        ctrl.sound_form.smart_loop_bpm.clear();
+        ctrl.sound_form.smart_loop_beats_per_bar = "4".to_string();
+        ctrl.sound_form
+            .smart_loop_regions
+            .insert("a".to_string(), SmartLoopRegion::from_samples(0, 96_000));
+        ctrl.sound_form.smart_loop_regions.insert(
+            "b".to_string(),
+            SmartLoopRegion::from_samples(96_000, 192_000),
+        );
+        ctrl.save_sound();
+
+        // 1. Bug #4: SmartLoop Loop checkbox does NOT affect Leaf sounds.
+        ctrl.set_audition_loop_enabled(true);
+        ctrl.audition_sound("oneshot", None).unwrap();
+        assert!(!ctrl.audition_status().looped);
+        assert_eq!(
+            format_audition_position_text(&ctrl.audition_status()),
+            "  0%"
+        );
+        let _ = control.advance_frames(96_000);
+        assert_eq!(
+            format_audition_position_text(&ctrl.audition_status()),
+            " 50%"
+        );
+
+        ctrl.set_audition_loop_enabled(false);
+        ctrl.audition_sound("amb_loop", None).unwrap();
+        assert!(ctrl.audition_status().looped);
+
+        // 2. Bug #3 & #6: Unset BPM on SmartLoop -> "No BPM · ...%".
+        ctrl.select_sound("score");
+        ctrl.audition_sound("score", None).unwrap();
+        assert_eq!(
+            format_audition_position_text(&ctrl.audition_status()),
+            "No BPM ·   0%"
+        );
+        let _ = control.advance_frames(96_000);
+        assert_eq!(
+            format_audition_position_text(&ctrl.audition_status()),
+            "No BPM ·  50%"
+        );
+        ctrl.stop_audition();
+
+        // Edit BPM live WITHOUT clicking Save -> both Play Track & Play Region show zero-padded Bar.Beat.Tick!
+        ctrl.sound_form.smart_loop_bpm = "120".to_string();
+        ctrl.audition_sound("score", None).unwrap();
+        assert_eq!(
+            format_audition_position_text(&ctrl.audition_status()),
+            "Bar 01.1.000"
+        );
+        let _ = control.advance_frames(12_000);
+        assert_eq!(
+            format_audition_position_text(&ctrl.audition_status()),
+            "Bar 01.1.480"
+        );
+        ctrl.stop_audition();
+
+        ctrl.audition_active_smart_loop_region("a");
+        assert_eq!(
+            format_audition_position_text(&ctrl.audition_status()),
+            "Bar 01.1.000"
+        );
+
+        // 3. Bug #5: Live Crossfade (ms) executes full 250 ms equal-power overlap on Queue Region (even Immediate).
+        ctrl.sound_form.smart_loop_crossfade = "250".to_string();
+        ctrl.set_audition_quantize_mode_index(AUDITION_QUANTIZE_IMMEDIATE_INDEX);
+        let _ = control.advance_frames(512);
+        ctrl.audition_active_smart_loop_region("b");
+        let rendered = control.advance_frames(13_000);
+
+        let expected_mid = (0.4_f32 + 0.8_f32) * std::f32::consts::FRAC_1_SQRT_2;
+        assert!(
+            (rendered[6_000] - expected_mid).abs() < 1e-2,
+            "expected equal-power midpoint ~{expected_mid} at 125 ms, got {}",
+            rendered[6_000]
+        );
+        assert!((rendered[12_500] - 0.8).abs() < 1e-2);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn m10_2c_bridged_transition_unit_parity_and_zero_silence() {
+        let temp_dir = temp_dir("m10_2c_bridge_parity");
+        let wav_path = temp_dir.join("bridge_score.wav");
+        // 3 s @ 48 kHz mono 16-bit PCM: A [0..48_000)=0.3, A_TO_B [48_000..72_000)=0.5, B [72_000..144_000)=0.8
+        let mut pcm = Vec::with_capacity(144_000 * 2);
+        let s_a = (0.3_f32 * 32_768.0).round() as i16;
+        let s_tr = (0.5_f32 * 32_768.0).round() as i16;
+        let s_b = (0.8_f32 * 32_768.0).round() as i16;
+        for _ in 0..48_000 {
+            pcm.extend_from_slice(&s_a.to_le_bytes());
+        }
+        for _ in 0..24_000 {
+            pcm.extend_from_slice(&s_tr.to_le_bytes());
+        }
+        for _ in 0..72_000 {
+            pcm.extend_from_slice(&s_b.to_le_bytes());
+        }
+        let data_size = pcm.len();
+        let riff_size = 4 + 24 + 8 + data_size;
+        let mut wav = Vec::with_capacity(8 + riff_size);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(riff_size as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&(48_000u32 * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(data_size as u32).to_le_bytes());
+        wav.extend_from_slice(&pcm);
+        fs::write(&wav_path, wav).unwrap();
+
+        let (backend, control) = NoopAudioBackend::new_test_controlled();
+        let mut ctrl = DesktopController::with_audio_backend(Box::new(backend));
+
+        // Verify SmartLoop audition Loop defaults to true (matching Sequencer.playLoop()).
+        assert!(ctrl.audition_loop_enabled());
+
+        ctrl.bus_form.id = "music".to_string();
+        ctrl.bus_form.gain = "1.0".to_string();
+        ctrl.save_bus();
+
+        ctrl.sound_form.kind_index = SOUND_KIND_SMART_LOOP_INDEX;
+        ctrl.sound_form.id = "score".to_string();
+        ctrl.sound_form.bus_id = "music".to_string();
+        ctrl.sound_form.stem = "score".to_string();
+        ctrl.sound_form.source_path = wav_path.to_string_lossy().into_owned();
+        ctrl.sound_form.smart_loop_bpm = "120".to_string();
+        ctrl.sound_form.smart_loop_beats_per_bar = "4".to_string();
+        // 500 ms crossfade matches bridge duration (24,000 frames @ 48 kHz).
+        ctrl.sound_form.smart_loop_crossfade = "500".to_string();
+        ctrl.sound_form
+            .smart_loop_regions
+            .insert("A".to_string(), SmartLoopRegion::from_samples(0, 48_000));
+        ctrl.sound_form.smart_loop_regions.insert(
+            "A_TO_B".to_string(),
+            SmartLoopRegion::from_samples(48_000, 72_000),
+        );
+        ctrl.sound_form
+            .smart_loop_transition_regions
+            .insert("A_TO_B".to_string());
+        ctrl.sound_form.smart_loop_regions.insert(
+            "B".to_string(),
+            SmartLoopRegion::from_samples(72_000, 144_000),
+        );
+        ctrl.save_sound();
+
+        // 1. Live A -> A_TO_B -> B with 500 ms crossfade: zero silence drop at A_TO_B -> B!
+        ctrl.pick_audition_bridge_region("A_TO_B");
+        ctrl.set_audition_quantize_mode_index(AUDITION_QUANTIZE_IMMEDIATE_INDEX);
+        ctrl.audition_active_smart_loop_region("A");
+        let _ = control.advance_frames(512);
+        ctrl.audition_active_smart_loop_region("B");
+        let rendered = control.advance_frames(26_000);
+        assert_eq!(
+            ctrl.audition_status().active_region_id.as_deref(),
+            Some("B")
+        );
+        assert!(
+            rendered.iter().all(|&s| s > 0.25),
+            "silence dip in live A -> A_TO_B -> B; min={}",
+            rendered.iter().copied().fold(f32::INFINITY, f32::min)
+        );
+        assert!(
+            (rendered[24_000] - 0.8).abs() < 0.02,
+            "expected B to enter at full unity 0.8, got {}",
+            rendered[24_000]
+        );
+
+        // 2. Starting stopped via bridge A_TO_B -> B with crossfade configured: ZERO silence drop at B!
+        ctrl.stop_audition();
+        ctrl.audition_smart_loop_transition("score", "B", Some("A_TO_B"), true)
+            .unwrap();
+        let _ = control.advance_frames(512);
+        let from_stopped = control.advance_frames(26_000);
+        assert_eq!(
+            ctrl.audition_status().active_region_id.as_deref(),
+            Some("B")
+        );
+        assert!(
+            from_stopped.iter().all(|&s| s > 0.4),
+            "silence dip in stopped A_TO_B -> B; min={}",
+            from_stopped.iter().copied().fold(f32::INFINITY, f32::min)
+        );
+        assert!(
+            (from_stopped[24_000] - 0.8).abs() < 0.02,
+            "expected B after bridge from stopped to enter at unity 0.8, got {}",
+            from_stopped[24_000]
+        );
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn m10_2d_shutdown_stop_audition_releases_active_and_finished_stream_handles() {
+        let temp_dir = temp_dir("m10_2d_shutdown_teardown");
+        let wav_path = temp_dir.join("ping.wav");
+        let frames = 2_400usize; // 50 ms @ 48 kHz mono 16-bit PCM
+        let mut pcm = Vec::with_capacity(frames * 2);
+        let sample = (0.4_f32 * 32_768.0).round() as i16;
+        for _ in 0..frames {
+            pcm.extend_from_slice(&sample.to_le_bytes());
+        }
+        let data_size = pcm.len();
+        let riff_size = 4 + 24 + 8 + data_size;
+        let mut wav = Vec::with_capacity(8 + riff_size);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(riff_size as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&(48_000u32 * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(data_size as u32).to_le_bytes());
+        wav.extend_from_slice(&pcm);
+        fs::write(&wav_path, wav).unwrap();
+
+        let (backend, control) = NoopAudioBackend::new_test_controlled();
+        let mut ctrl = DesktopController::with_audio_backend(Box::new(backend));
+
+        ctrl.bus_form.id = "sfx".to_string();
+        ctrl.bus_form.gain = "1.0".to_string();
+        ctrl.save_bus();
+
+        ctrl.sound_form.kind_index = 0; // Leaf
+        ctrl.sound_form.id = "ping".to_string();
+        ctrl.sound_form.bus_id = "sfx".to_string();
+        ctrl.sound_form.stem = "ping".to_string();
+        ctrl.sound_form.source_path = wav_path.to_string_lossy().into_owned();
+        ctrl.sound_form.is_loop = false;
+        ctrl.save_sound();
+        ctrl.has_unsaved_changes = false;
+
+        // Case 1: close while audio is actively playing.
+        ctrl.audition_sound("ping", None).unwrap();
+        let _ = control.advance_frames(256);
+        assert!(ctrl.has_active_audio_stream());
+        assert!(ctrl.audition_status().is_playing);
+        assert!(ctrl.request_close_window());
+        ctrl.stop_audition();
+        assert!(!ctrl.has_active_audio_stream());
+        assert!(!ctrl.audition_status().is_playing);
+
+        // Case 2: close after natural EOF without pressing Stop (stream handle still retained).
+        ctrl.audition_sound("ping", None).unwrap();
+        let _ = control.advance_frames(frames + 512);
+        assert!(!ctrl.audition_status().is_playing);
+        assert!(ctrl.has_active_audio_stream());
+        ctrl.stop_audition();
+        assert!(!ctrl.has_active_audio_stream());
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

@@ -18,6 +18,15 @@ export component SmartLoopEditor inherits VerticalLayout {
     spacing: Theme.space-sm;
     alignment: start;
 
+    private property <bool> is-auditioning-this-sound:
+        AppState.audition-is-playing
+        && AppState.active-sound-id != ""
+        && AppState.audition-sound-id == AppState.active-sound-id;
+    private property <bool> show-beat-grid:
+        AppState.smart-loop-grid-visible
+        && AppState.smart-loop-beat-grid-markers.length > 0;
+    private property <length> timeline-ruler-height: root.show-beat-grid ? 16px : 0px;
+
     // WAV ASSET & PLAYBACK
     HorizontalLayout {
         spacing: Theme.space-sm;
@@ -141,6 +150,7 @@ export component SmartLoopEditor inherits VerticalLayout {
                     monospace: true;
                     placeholder-text: "e.g. 120";
                     text <=> AppState.smart-loop-bpm;
+                    edited(_) => { AppActions.smart-loop-grid-params-edited(); }
                 }
                 FieldLabel { text: "Beats / Bar"; width: 76px; }
                 StudioLineEdit {
@@ -149,6 +159,7 @@ export component SmartLoopEditor inherits VerticalLayout {
                     monospace: true;
                     placeholder-text: "e.g. 4";
                     text <=> AppState.smart-loop-beats-per-bar;
+                    edited(_) => { AppActions.smart-loop-grid-params-edited(); }
                 }
                 FieldLabel { text: "Crossfade (ms)"; width: 96px; }
                 StudioLineEdit {
@@ -157,6 +168,7 @@ export component SmartLoopEditor inherits VerticalLayout {
                     monospace: true;
                     placeholder-text: "opt >= 0";
                     text <=> AppState.smart-loop-crossfade;
+                    edited(_) => { AppActions.smart-loop-grid-params-edited(); }
                 }
             }
 
@@ -203,30 +215,131 @@ export component SmartLoopEditor inherits VerticalLayout {
                 }
             }
 
+            // Audition & Quantize Control Strip
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+
+                StudioButton {
+                    label: root.is-auditioning-this-sound ? "Stop" : "Play Track";
+                    icon: root.is-auditioning-this-sound ? IconSet.Square : IconSet.Play;
+                    variant: root.is-auditioning-this-sound ? "danger" : "default";
+                    compact: true;
+                    enabled: AppState.active-sound-id != "";
+                    clicked => { AppActions.audition-toggle-sound(AppState.active-sound-id); }
+                }
+
+                StudioButton {
+                    label: root.is-auditioning-this-sound ? "Queue Region" : "Play Region";
+                    icon: IconSet.Play;
+                    variant: root.is-auditioning-this-sound ? "primary" : "default";
+                    compact: true;
+                    enabled: AppState.active-sound-id != "" && AppState.smart-loop-selected-region-id != "";
+                    clicked => { AppActions.audition-smart-loop-region(AppState.smart-loop-selected-region-id); }
+                }
+
+                StudioCheckBox {
+                    text: "Loop";
+                    checked <=> AppState.audition-loop-enabled;
+                    toggled => { AppActions.set-audition-loop-enabled(self.checked); }
+                }
+
+                StudioCheckBox {
+                    text: "Grid";
+                    checked <=> AppState.smart-loop-grid-visible;
+                    toggled => { AppActions.set-smart-loop-grid-visible(self.checked); }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                if AppState.smart-loop-bpm == "" : Text {
+                    text: "Set BPM for beat grid";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-xs;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+
+                FieldLabel { text: "Quantize"; }
+                StudioComboBox {
+                    width: 132px;
+                    model: ["Immediate", "Next Beat", "Next Bar", "Grid 1/4", "Grid 1/8", "Grid 1/16", "Grid 1/32", "Region End"];
+                    current-index <=> AppState.audition-quantize-index;
+                    selected(_) => { AppActions.set-audition-quantize-mode(self.current-index); }
+                }
+                FieldLabel { text: "Bridge (opt)"; width: 82px; }
+                ReferencePicker {
+                    min-width: 112px;
+                    options: AppState.audition-bridge-options;
+                    current-index <=> AppState.audition-bridge-index;
+                    is-missing: AppState.audition-bridge-missing;
+                    selected(value) => { AppActions.pick-audition-bridge-region(value); }
+                }
+            }
+
             timeline-track := Rectangle {
-                height: max(1, AppState.smart-loop-timeline-lane-count) * 32px + 12px;
+                height: root.timeline-ruler-height + max(1, AppState.smart-loop-timeline-lane-count) * 32px + 12px;
                 background: Theme.bg-board;
                 border-color: Theme.border-default;
                 border-width: 1px;
                 border-radius: Theme.radius-sm;
                 clip: true;
 
-                // Subtle proportional grid lines (25% / 50% / 75%)
-                Rectangle {
+                // LAYER 1: Beat / Bar Grid & Top Ruler Strip
+                if root.show-beat-grid : Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: 100%;
+                    height: root.timeline-ruler-height;
+                    background: Theme.bg-panel;
+                }
+                if root.show-beat-grid : Rectangle {
+                    x: 0px;
+                    y: root.timeline-ruler-height - 1px;
+                    width: 100%;
+                    height: 1px;
+                    background: Theme.border-subtle;
+                }
+                for mk in AppState.smart-loop-beat-grid-markers : Rectangle {
+                    visible: root.show-beat-grid;
+                    x: timeline-track.width * mk.position;
+                    y: mk.is-bar ? 0px : root.timeline-ruler-height;
+                    width: 1px;
+                    height: mk.is-bar ? timeline-track.height : timeline-track.height - root.timeline-ruler-height;
+                    background: mk.is-bar ? Theme.border-strong : Theme.border-subtle;
+                }
+                for mk in AppState.smart-loop-beat-grid-markers : Text {
+                    visible: root.show-beat-grid && mk.is-bar && mk.position < 0.96;
+                    x: timeline-track.width * mk.position + 3px;
+                    y: 1px;
+                    text: "\{mk.bar-number}";
+                    color: Theme.text-muted;
+                    font-family: Theme.font-mono;
+                    font-size: Theme.font-xs;
+                    font-weight: 600;
+                }
+
+                // Subtle proportional fallback grid lines (25% / 50% / 75%) when beat grid is unavailable/hidden
+                if !root.show-beat-grid : Rectangle {
                     x: timeline-track.width * 0.25;
                     y: 0px;
                     width: 1px;
                     height: 100%;
                     background: Theme.border-subtle;
                 }
-                Rectangle {
+                if !root.show-beat-grid : Rectangle {
                     x: timeline-track.width * 0.5;
                     y: 0px;
                     width: 1px;
                     height: 100%;
                     background: Theme.border-subtle;
                 }
-                Rectangle {
+                if !root.show-beat-grid : Rectangle {
                     x: timeline-track.width * 0.75;
                     y: 0px;
                     width: 1px;
@@ -235,8 +348,8 @@ export component SmartLoopEditor inherits VerticalLayout {
                 }
 
                 if AppState.smart-loop-timeline-segments.length == 0 : HorizontalLayout {
-                    width: 100%;
-                    height: 100%;
+                    y: root.timeline-ruler-height;
+                    height: timeline-track.height - root.timeline-ruler-height;
                     alignment: center;
                     cross-axis-alignment: center;
 
@@ -247,11 +360,11 @@ export component SmartLoopEditor inherits VerticalLayout {
                     }
                 }
 
-                // Pre-entry brackets (rendered behind region blocks)
+                // LAYER 2: Region Blocks (pre-entry + tail + clickable blocks)
                 for seg in AppState.smart-loop-timeline-segments : Rectangle {
                     visible: seg.has-pre-entry;
                     x: timeline-track.width * seg.pre-start-pct;
-                    y: 12px + seg.lane-index * 32px;
+                    y: root.timeline-ruler-height + 12px + seg.lane-index * 32px;
                     width: max(2px, timeline-track.width * seg.pre-width-pct);
                     height: 14px;
                     background: seg.selected ? Theme.accent-subtle : Theme.bg-surface-elevated;
@@ -260,11 +373,10 @@ export component SmartLoopEditor inherits VerticalLayout {
                     border-radius: Theme.radius-badge;
                 }
 
-                // Tail brackets (rendered behind region blocks)
                 for seg in AppState.smart-loop-timeline-segments : Rectangle {
                     visible: seg.has-tail;
                     x: timeline-track.width * (seg.start-pct + seg.width-pct);
-                    y: 12px + seg.lane-index * 32px;
+                    y: root.timeline-ruler-height + 12px + seg.lane-index * 32px;
                     width: max(2px, timeline-track.width * seg.tail-width-pct);
                     height: 14px;
                     background: seg.selected ? Theme.warning-subtle : Theme.bg-surface-elevated;
@@ -273,56 +385,127 @@ export component SmartLoopEditor inherits VerticalLayout {
                     border-radius: Theme.radius-badge;
                 }
 
-                // Clickable region blocks
                 for seg in AppState.smart-loop-timeline-segments : Rectangle {
+                    property <bool> is-playing: root.is-auditioning-this-sound && AppState.audition-active-region-id == seg.region-id;
+                    property <bool> is-queued: root.is-auditioning-this-sound && AppState.audition-queued-region-id == seg.region-id;
+
                     x: timeline-track.width * seg.start-pct;
-                    y: 6px + seg.lane-index * 32px;
+                    y: root.timeline-ruler-height + 6px + seg.lane-index * 32px;
                     width: max(20px, timeline-track.width * seg.width-pct);
                     height: 26px;
-                    background: seg.selected
-                        ? Theme.accent-subtle
-                        : (seg-touch.has-hover
-                            ? Theme.bg-hover
-                            : (seg.is-transition
-                                ? Theme.info-subtle
-                                : (seg.color-index == 0
-                                    ? Theme.spatial-subtle
-                                    : (seg.color-index == 1
-                                        ? Theme.send-badge-subtle
-                                        : (seg.color-index == 2 ? Theme.success-subtle : Theme.warning-subtle)))));
-                    border-color: seg.selected
-                        ? Theme.accent
-                        : (seg.is-transition
-                            ? Theme.info
-                            : (seg.color-index == 0
-                                ? Theme.spatial-border
-                                : (seg.color-index == 1
-                                    ? Theme.send-badge-border
-                                    : (seg.color-index == 2 ? Theme.success-border : Theme.warning-border))));
-                    border-width: seg.selected || seg.is-transition ? 2px : 1px;
+                    background: is-playing
+                        ? Theme.success-subtle
+                        : (is-queued
+                            ? Theme.warning-subtle
+                            : (seg.selected
+                                ? Theme.accent-subtle
+                                : (seg-touch.has-hover
+                                    ? Theme.bg-hover
+                                    : (seg.is-transition
+                                        ? Theme.info-subtle
+                                        : (seg.color-index == 0
+                                            ? Theme.spatial-subtle
+                                            : (seg.color-index == 1
+                                                ? Theme.send-badge-subtle
+                                                : (seg.color-index == 2 ? Theme.success-subtle : Theme.warning-subtle)))))));
+                    border-color: is-playing
+                        ? Theme.success
+                        : (is-queued
+                            ? Theme.warning
+                            : (seg.selected
+                                ? Theme.accent
+                                : (seg.is-transition
+                                    ? Theme.info
+                                    : (seg.color-index == 0
+                                        ? Theme.spatial-border
+                                        : (seg.color-index == 1
+                                            ? Theme.send-badge-border
+                                            : (seg.color-index == 2 ? Theme.success-border : Theme.warning-border))))));
+                    border-width: is-playing || is-queued || seg.selected || seg.is-transition ? 2px : 1px;
                     border-radius: Theme.radius-sm;
                     clip: true;
 
                     seg-touch := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { AppActions.select-smart-loop-region(seg.region-id); }
+                        double-clicked => { AppActions.audition-smart-loop-region(seg.region-id); }
                     }
 
                     HorizontalLayout {
                         padding-left: 6px;
-                        padding-right: 6px;
+                        padding-right: 4px;
+                        spacing: 4px;
                         cross-axis-alignment: center;
 
                         Text {
                             text: seg.label;
-                            color: seg.selected ? Theme.text-primary : Theme.text-secondary;
+                            color: is-playing || is-queued || seg.selected ? Theme.text-primary : Theme.text-secondary;
                             font-family: Theme.font-mono;
                             font-size: Theme.font-xs;
-                            font-weight: seg.selected ? 700 : 600;
+                            font-weight: is-playing || is-queued || seg.selected ? 700 : 600;
                             vertical-alignment: center;
+                            horizontal-stretch: 1;
                             overflow: elide;
                         }
+
+                        if is-playing : BadgePill {
+                            label: "PLAYING";
+                            fg: Theme.success;
+                            bg: Theme.bg-panel;
+                            border: Theme.success-border;
+                        }
+
+                        if !is-playing && is-queued : BadgePill {
+                            label: "QUEUED";
+                            fg: Theme.warning;
+                            bg: Theme.bg-panel;
+                            border: Theme.warning-border;
+                        }
                     }
+                }
+
+                // LAYER 3: Quantization Trigger Marker (Q)
+                if root.is-auditioning-this-sound && AppState.audition-has-pending-transition : Rectangle {
+                    x: timeline-track.width * AppState.audition-pending-transition-progress - 1px;
+                    y: 0px;
+                    width: 2px;
+                    height: timeline-track.height;
+                    background: Theme.warning;
+                }
+                if root.is-auditioning-this-sound && AppState.audition-has-pending-transition : Rectangle {
+                    x: clamp(timeline-track.width * AppState.audition-pending-transition-progress - 7px, 0px, timeline-track.width - 14px);
+                    y: 1px;
+                    width: 14px;
+                    height: 14px;
+                    background: Theme.warning;
+                    border-radius: Theme.radius-badge;
+
+                    Text {
+                        text: "Q";
+                        color: Theme.text-on-warning;
+                        font-family: Theme.font-mono;
+                        font-size: Theme.font-xs;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // LAYER 4: Live Playhead Cursor
+                if root.is-auditioning-this-sound : Rectangle {
+                    x: timeline-track.width * AppState.audition-progress - 1px;
+                    y: 0px;
+                    width: 2px;
+                    height: timeline-track.height;
+                    background: Theme.accent;
+                }
+                if root.is-auditioning-this-sound : Rectangle {
+                    x: clamp(timeline-track.width * AppState.audition-progress - 4px, 0px, timeline-track.width - 8px);
+                    y: 0px;
+                    width: 8px;
+                    height: 6px;
+                    background: Theme.accent;
+                    border-radius: 2px;
                 }
             }
 
@@ -336,9 +519,10 @@ export component SmartLoopEditor inherits VerticalLayout {
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Text {
-                    text: "Click a region block to select & edit";
+                    text: "Click to select & edit · Double-click to play / queue";
                     color: Theme.text-muted;
                     font-size: Theme.font-xs;
+                    overflow: elide;
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Text {
@@ -408,6 +592,20 @@ export component SmartLoopEditor inherits VerticalLayout {
                         border: Theme.info-border;
                     }
 
+                    if root.is-auditioning-this-sound && AppState.audition-active-region-id == reg.id : BadgePill {
+                        label: "PLAYING";
+                        fg: Theme.success;
+                        bg: Theme.success-subtle;
+                        border: Theme.success-border;
+                    }
+
+                    if root.is-auditioning-this-sound && AppState.audition-active-region-id != reg.id && AppState.audition-queued-region-id == reg.id : BadgePill {
+                        label: "QUEUED";
+                        fg: Theme.warning;
+                        bg: Theme.warning-subtle;
+                        border: Theme.warning-border;
+                    }
+
                     Text {
                         text: reg.summary;
                         color: Theme.text-primary;
@@ -417,6 +615,28 @@ export component SmartLoopEditor inherits VerticalLayout {
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                         wrap: word-wrap;
+                    }
+
+                    IconButton {
+                        box-size: 24px;
+                        icon-size: Theme.icon-xs;
+                        icon: root.is-auditioning-this-sound && AppState.audition-active-region-id == reg.id
+                            ? IconSet.Square
+                            : IconSet.Play;
+                        variant: root.is-auditioning-this-sound && AppState.audition-active-region-id == reg.id
+                            ? "danger"
+                            : "accent";
+                        enabled: AppState.active-sound-id != "";
+                        accessible-text: root.is-auditioning-this-sound && AppState.audition-active-region-id == reg.id
+                            ? "Stop region \{reg.id}"
+                            : (root.is-auditioning-this-sound ? "Queue region \{reg.id}" : "Play region \{reg.id}");
+                        clicked => {
+                            if root.is-auditioning-this-sound && AppState.audition-active-region-id == reg.id {
+                                AppActions.audition-stop();
+                            } else {
+                                AppActions.audition-smart-loop-region(reg.id);
+                            }
+                        }
                     }
 
                     IconButton {

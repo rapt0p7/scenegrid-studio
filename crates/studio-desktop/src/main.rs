@@ -201,7 +201,7 @@ fn should_restore_shortcut_focus(
     branch_toggled || became_empty_or_unselected || panel_collapsed || row_removed
 }
 
-fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
+fn sync_state_to_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     let status = ctrl.application_status();
     let state = ui.global::<AppState>();
     let prev_focus_state = UiStructuralFocusState::from_app_state(&state);
@@ -1074,6 +1074,9 @@ fn sync_state_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
         .collect();
     state.set_export_preview_lines(ModelRc::new(VecModel::from(preview_lines)));
 
+    sync_audition_controls_to_ui(ui, ctrl);
+    let _ = sync_audition_only_to_ui(ui, ctrl);
+
     let next_focus_state = UiStructuralFocusState::from_app_state(&state);
     if should_restore_shortcut_focus(&prev_focus_state, &next_focus_state) {
         ui.invoke_focus_shortcuts();
@@ -1368,6 +1371,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             source_path: s.source_path.clone().into(),
             m3_summary: controller::format_sound_m3_summary(s).into(),
             has_rtpc: !s.rtpc.is_empty(),
+            owns_wav: s.kind.owns_wav_asset(),
         })
         .collect();
     state.set_sound_count(ctrl.snapshot.sounds.len() as i32);
@@ -1475,6 +1479,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             has_spatial: false,
             has_override: false,
             has_rtpc: !b.rtpc.is_empty(),
+            owns_wav: false,
         })
         .collect();
     state.set_explorer_buses(ModelRc::new(VecModel::from(explorer_buses)));
@@ -1493,6 +1498,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             has_spatial: s.spatial.is_some(),
             has_override: false,
             has_rtpc: !s.rtpc.is_empty(),
+            owns_wav: s.kind.owns_wav_asset(),
         })
         .collect();
     state.set_explorer_sounds(ModelRc::new(VecModel::from(explorer_sounds)));
@@ -1511,6 +1517,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             has_spatial: false,
             has_override: false,
             has_rtpc: false,
+            owns_wav: false,
         })
         .collect();
     state.set_explorer_banks(ModelRc::new(VecModel::from(explorer_banks)));
@@ -1529,6 +1536,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             has_spatial: false,
             has_override: !s.bus_overrides.is_empty(),
             has_rtpc: false,
+            owns_wav: false,
         })
         .collect();
     state.set_explorer_snapshots(ModelRc::new(VecModel::from(explorer_snapshots)));
@@ -1547,6 +1555,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             has_spatial: false,
             has_override: false,
             has_rtpc: false,
+            owns_wav: false,
         })
         .collect();
     state.set_explorer_events(ModelRc::new(VecModel::from(explorer_events)));
@@ -1565,6 +1574,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             has_spatial: false,
             has_override: false,
             has_rtpc: false,
+            owns_wav: false,
         })
         .collect();
     state.set_explorer_rtpc_params(ModelRc::new(VecModel::from(explorer_rtpc_params)));
@@ -1592,6 +1602,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             has_spatial: false,
             has_override: node.active_snapshot.is_some(),
             has_rtpc: false,
+            owns_wav: false,
         })
         .collect();
     state.set_explorer_music_states(ModelRc::new(VecModel::from(explorer_music_states)));
@@ -1610,6 +1621,7 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
             has_spatial: false,
             has_override: false,
             has_rtpc: false,
+            owns_wav: false,
         })
         .collect();
     state.set_explorer_assets(ModelRc::new(VecModel::from(explorer_assets)));
@@ -1617,6 +1629,100 @@ fn sync_filtered_lists_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
 
 fn window_scale_factor(ui: &MainWindow) -> f64 {
     f64::from(ui.window().scale_factor())
+}
+
+/// Lightweight telemetry-only sync used on 30 FPS audition timer ticks and quick controls.
+///
+/// Never triggers `sync_state_to_ui` or `invoke_focus_shortcuts()`, keeping text inputs undisturbed.
+fn sync_audition_only_to_ui(ui: &MainWindow, ctrl: &mut DesktopController) -> bool {
+    let status = ctrl.audition_status();
+    let position_text = controller::format_audition_position_text(&status);
+    let state = ui.global::<AppState>();
+
+    state.set_audition_is_playing(status.is_playing);
+    state.set_audition_sound_id(status.sound_id.unwrap_or_default().into());
+    state.set_audition_active_region_id(status.active_region_id.unwrap_or_default().into());
+    state.set_audition_queued_region_id(status.queued_region_id.unwrap_or_default().into());
+    state.set_audition_has_pending_transition(status.pending_transition_progress.is_some());
+    state.set_audition_pending_transition_progress(
+        status.pending_transition_progress.unwrap_or(0.0),
+    );
+    state.set_audition_progress(status.progress);
+    state.set_audition_musical_position_text(position_text.into());
+    state.set_audition_volume(status.volume);
+    state.set_audition_last_error(status.last_error.unwrap_or_default().into());
+
+    status.is_playing
+}
+
+fn sync_smart_loop_beat_grid_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
+    let state = ui.global::<AppState>();
+    state.set_smart_loop_grid_visible(ctrl.smart_loop_grid_visible());
+    let markers: Vec<BeatGridMarkerRow> = ctrl
+        .smart_loop_beat_grid()
+        .into_iter()
+        .map(|mk| BeatGridMarkerRow {
+            position: mk.position,
+            is_bar: mk.is_bar,
+            bar_number: mk.bar_number as i32,
+            beat_number: mk.beat_number as i32,
+        })
+        .collect();
+    state.set_smart_loop_beat_grid_markers(ModelRc::new(VecModel::from(markers)));
+}
+
+/// Copies only live `SmartLoop` timing draft fields (`bpm`, `beats_per_bar`, `crossfade`)
+/// without disturbing text-input focus or project dirty state.
+fn pull_smart_loop_timing_fields_from_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
+    let state = ui.global::<AppState>();
+    ctrl.sound_form.smart_loop_bpm = state.get_smart_loop_bpm().into();
+    ctrl.sound_form.smart_loop_beats_per_bar = state.get_smart_loop_beats_per_bar().into();
+    ctrl.sound_form.smart_loop_crossfade = state.get_smart_loop_crossfade().into();
+}
+
+fn sync_audition_controls_to_ui(ui: &MainWindow, ctrl: &DesktopController) {
+    let state = ui.global::<AppState>();
+    state.set_audition_can_play_current(ctrl.audition_can_play_current());
+    state.set_audition_loop_enabled(ctrl.audition_loop_enabled());
+    state.set_audition_quantize_index(ctrl.audition_quantize_mode_index());
+    let bridge_picker = ctrl.smart_loop_audition_bridge_picker();
+    state.set_audition_bridge_options(string_model(bridge_picker.options));
+    state.set_audition_bridge_index(bridge_picker.selected_index);
+    state.set_audition_bridge_missing(bridge_picker.is_missing);
+    sync_smart_loop_beat_grid_to_ui(ui, ctrl);
+}
+
+fn update_audition_timer(
+    timer: &Rc<slint::Timer>,
+    ui_weak: &slint::Weak<MainWindow>,
+    ctrl_ref: &Rc<RefCell<DesktopController>>,
+    is_playing: bool,
+) {
+    if is_playing {
+        if !timer.running() {
+            let ui_tick = ui_weak.clone();
+            let ctrl_tick = Rc::clone(ctrl_ref);
+            let timer_tick = Rc::clone(timer);
+            timer.start(
+                slint::TimerMode::Repeated,
+                std::time::Duration::from_millis(33),
+                move || {
+                    let Some(ui) = ui_tick.upgrade() else {
+                        timer_tick.stop();
+                        return;
+                    };
+                    if let Ok(mut c) = ctrl_tick.try_borrow_mut() {
+                        let still_playing = sync_audition_only_to_ui(&ui, &mut c);
+                        if !still_playing {
+                            timer_tick.stop();
+                        }
+                    }
+                },
+            );
+        }
+    } else if timer.running() {
+        timer.stop();
+    }
 }
 
 fn sync_rtpc_preview_only_to_ui(ui: &MainWindow, ctrl: &DesktopController, ctx: RtpcEditorContext) {
@@ -1833,7 +1939,7 @@ macro_rules! bind_action {
                 let mut ctrl = ctrl_ref.borrow_mut();
                 pull_forms_from_ui(&ui, &mut ctrl);
                 $body(&mut ctrl);
-                sync_state_to_ui(&ui, &ctrl);
+                sync_state_to_ui(&ui, &mut ctrl);
             }
         });
     }};
@@ -1848,7 +1954,7 @@ macro_rules! bind_arg_action {
                 let mut ctrl = ctrl_ref.borrow_mut();
                 pull_forms_from_ui(&ui, &mut ctrl);
                 $body(&mut ctrl, arg);
-                sync_state_to_ui(&ui, &ctrl);
+                sync_state_to_ui(&ui, &mut ctrl);
             }
         });
     }};
@@ -1914,7 +2020,7 @@ fn run_folder_dialog_flow(
     if let Some(ui) = ui_weak.upgrade() {
         let mut c = ctrl_ref.borrow_mut();
         apply_result(&mut c, result);
-        sync_state_to_ui(&ui, &c);
+        sync_state_to_ui(&ui, &mut c);
     }
 }
 
@@ -1940,7 +2046,7 @@ fn run_open_project_dialog_flow(
             OpenProjectDialogAction::PromptDialog { initial_path } => initial_path,
             OpenProjectDialogAction::OpenDirectly(cleaned) => {
                 let _ = c.request_open_project(Some(cleaned));
-                sync_state_to_ui(&ui, &c);
+                sync_state_to_ui(&ui, &mut c);
                 return;
             }
         }
@@ -1951,7 +2057,7 @@ fn run_open_project_dialog_flow(
     if let Some(ui) = ui_weak.upgrade() {
         let mut c = ctrl_ref.borrow_mut();
         c.apply_open_project_dialog_result(result);
-        sync_state_to_ui(&ui, &c);
+        sync_state_to_ui(&ui, &mut c);
     }
 }
 
@@ -1981,7 +2087,7 @@ fn run_open_wav_dialog_flow(
     if let Some(ui) = ui_weak.upgrade() {
         let mut c = ctrl_ref.borrow_mut();
         apply_result(&mut c, result);
-        sync_state_to_ui(&ui, &c);
+        sync_state_to_ui(&ui, &mut c);
     }
 }
 
@@ -2009,7 +2115,7 @@ fn run_save_dialog_flow(
             } => (initial_path, default_project_name),
             SaveProjectDialogAction::SaveDirectly(cleaned) => {
                 let should_hide = save_directly(&mut c, &cleaned);
-                sync_state_to_ui(&ui, &c);
+                sync_state_to_ui(&ui, &mut c);
                 return should_hide;
             }
         }
@@ -2033,7 +2139,7 @@ fn run_save_dialog_flow(
             let should_hide = {
                 let mut c = completion_ctrl_ref.borrow_mut();
                 let hide = apply_result(&mut c, result);
-                sync_state_to_ui(&ui, &c);
+                sync_state_to_ui(&ui, &mut c);
                 hide
             };
             if should_hide {
@@ -2077,7 +2183,7 @@ fn run_save_dialog_flow(
                     "Failed to launch Save As dialog thread: {err}"
                 )),
             );
-            sync_state_to_ui(&ui, &c);
+            sync_state_to_ui(&ui, &mut c);
         }
     }
 
@@ -2117,7 +2223,7 @@ fn run_batch_import_wavs_dialog_flow(
             };
             let mut c = completion_ctrl_ref.borrow_mut();
             c.complete_batch_wav_import(result);
-            sync_state_to_ui(&ui, &c);
+            sync_state_to_ui(&ui, &mut c);
         }));
     });
 
@@ -2147,7 +2253,7 @@ fn run_batch_import_wavs_dialog_flow(
             c.complete_batch_wav_import(MultiFileDialogResult::Error(format!(
                 "Failed to launch multi-WAV file dialog thread: {err}"
             )));
-            sync_state_to_ui(&ui, &c);
+            sync_state_to_ui(&ui, &mut c);
         }
     }
 }
@@ -2158,7 +2264,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     )));
     let dialog_open = Arc::new(AtomicBool::new(false));
     let ui = MainWindow::new()?;
-    sync_state_to_ui(&ui, &ctrl.borrow());
+    sync_state_to_ui(&ui, &mut ctrl.borrow_mut());
+
+    let audition_timer = Rc::new(slint::Timer::default());
 
     let actions = ui.global::<AppActions>();
 
@@ -2206,7 +2314,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let mut c = ctrl_ref.borrow_mut();
                 pull_forms_from_ui(&ui, &mut c);
                 let _ = c.request_reload_project();
-                sync_state_to_ui(&ui, &c);
+                sync_state_to_ui(&ui, &mut c);
             }
         });
     }
@@ -2293,7 +2401,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let mut c = ctrl_ref.borrow_mut();
                 pull_forms_from_ui(&ui, &mut c);
                 c.undo();
-                sync_state_to_ui(&ui, &c);
+                sync_state_to_ui(&ui, &mut c);
             }
         });
     }
@@ -2309,7 +2417,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let mut c = ctrl_ref.borrow_mut();
                 pull_forms_from_ui(&ui, &mut c);
                 c.redo();
-                sync_state_to_ui(&ui, &c);
+                sync_state_to_ui(&ui, &mut c);
             }
         });
     }
@@ -2326,7 +2434,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let mut c = ctrl_ref.borrow_mut();
                 pull_forms_from_ui(&ui, &mut c);
                 c.select_tab(tab);
-                sync_state_to_ui(&ui, &c);
+                sync_state_to_ui(&ui, &mut c);
             }
         });
     }
@@ -2342,7 +2450,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let mut c = ctrl_ref.borrow_mut();
                 pull_forms_from_ui(&ui, &mut c);
                 c.toggle_mixer_subview();
-                sync_state_to_ui(&ui, &c);
+                sync_state_to_ui(&ui, &mut c);
             }
         });
     }
@@ -2626,7 +2734,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let mut c = ctrl_ref.borrow_mut();
                 pull_forms_from_ui(&ui, &mut c);
                 c.commit_mixer_bus_gain(bus_id.as_str(), f64::from(new_gain));
-                sync_state_to_ui(&ui, &c);
+                sync_state_to_ui(&ui, &mut c);
             }
         });
     }
@@ -2665,7 +2773,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let mut c = ctrl_ref.borrow_mut();
                 pull_forms_from_ui(&ui, &mut c);
                 c.remove_bus_send(bus_id.as_str(), target.as_str());
-                sync_state_to_ui(&ui, &c);
+                sync_state_to_ui(&ui, &mut c);
             }
         });
     }
@@ -3296,7 +3404,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let mut c = ctrl_ref.borrow_mut();
                     pull_forms_from_ui(&ui, &mut c);
                     c.select_snapshot_bus_override(snapshot_id.as_str(), bus_id.as_str());
-                    sync_state_to_ui(&ui, &c);
+                    sync_state_to_ui(&ui, &mut c);
                 }
             },
         );
@@ -3337,7 +3445,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let mut c = ctrl_ref.borrow_mut();
                     pull_forms_from_ui(&ui, &mut c);
                     c.remove_snapshot_bus_gain(snapshot_id.as_str(), bus_id.as_str());
-                    sync_state_to_ui(&ui, &c);
+                    sync_state_to_ui(&ui, &mut c);
                 }
             },
         );
@@ -3990,7 +4098,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     let mut c = ctrl_ref.borrow_mut();
                     pull_forms_from_ui(&ui, &mut c);
                     let hide = c.confirm_unsaved_discard();
-                    sync_state_to_ui(&ui, &c);
+                    sync_state_to_ui(&ui, &mut c);
                     hide
                 };
                 if should_hide {
@@ -4224,7 +4332,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let mut c = ctrl_ref.borrow_mut();
                 pull_forms_from_ui(&ui, &mut c);
                 c.save_rtpc_binding(ctx);
-                sync_state_to_ui(&ui, &c);
+                sync_state_to_ui(&ui, &mut c);
             }
         });
     }
@@ -4238,7 +4346,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 let mut c = ctrl_ref.borrow_mut();
                 pull_forms_from_ui(&ui, &mut c);
                 c.remove_rtpc_binding_index(ctx, target_idx);
-                sync_state_to_ui(&ui, &c);
+                sync_state_to_ui(&ui, &mut c);
             }
         });
     }
@@ -4246,6 +4354,172 @@ fn main() -> Result<(), Box<dyn Error>> {
     {
         let ui_weak = ui.as_weak();
         let ctrl_ref = Rc::clone(&ctrl);
+        let timer_ref = Rc::clone(&audition_timer);
+        actions.on_audition_toggle_transport(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let is_playing = {
+                    let mut c = ctrl_ref.borrow_mut();
+                    pull_smart_loop_timing_fields_from_ui(&ui, &mut c);
+                    c.toggle_audition_transport();
+                    sync_audition_only_to_ui(&ui, &mut c)
+                };
+                update_audition_timer(&timer_ref, &ui_weak, &ctrl_ref, is_playing);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let timer_ref = Rc::clone(&audition_timer);
+        actions.on_audition_toggle_shortcut(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let is_playing = {
+                    let mut c = ctrl_ref.borrow_mut();
+                    pull_smart_loop_timing_fields_from_ui(&ui, &mut c);
+                    c.toggle_audition_shortcut();
+                    sync_audition_only_to_ui(&ui, &mut c)
+                };
+                update_audition_timer(&timer_ref, &ui_weak, &ctrl_ref, is_playing);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let timer_ref = Rc::clone(&audition_timer);
+        actions.on_audition_toggle_sound(move |sound_id: SharedString| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let is_playing = {
+                    let mut c = ctrl_ref.borrow_mut();
+                    pull_smart_loop_timing_fields_from_ui(&ui, &mut c);
+                    c.toggle_audition_sound(sound_id.as_str());
+                    sync_audition_only_to_ui(&ui, &mut c)
+                };
+                update_audition_timer(&timer_ref, &ui_weak, &ctrl_ref, is_playing);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let timer_ref = Rc::clone(&audition_timer);
+        actions.on_audition_smart_loop_region(move |region_id: SharedString| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let is_playing = {
+                    let mut c = ctrl_ref.borrow_mut();
+                    pull_smart_loop_timing_fields_from_ui(&ui, &mut c);
+                    c.audition_active_smart_loop_region(region_id.as_str());
+                    sync_audition_only_to_ui(&ui, &mut c)
+                };
+                update_audition_timer(&timer_ref, &ui_weak, &ctrl_ref, is_playing);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let timer_ref = Rc::clone(&audition_timer);
+        actions.on_audition_stop(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let is_playing = {
+                    let mut c = ctrl_ref.borrow_mut();
+                    c.stop_audition();
+                    sync_audition_only_to_ui(&ui, &mut c)
+                };
+                update_audition_timer(&timer_ref, &ui_weak, &ctrl_ref, is_playing);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_set_audition_volume(move |vol: f32| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl_ref.borrow_mut();
+                c.set_audition_volume(vol);
+                let _ = sync_audition_only_to_ui(&ui, &mut c);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_set_audition_loop_enabled(move |looped: bool| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl_ref.borrow_mut();
+                c.set_audition_loop_enabled(looped);
+                ui.global::<AppState>()
+                    .set_audition_loop_enabled(c.audition_loop_enabled());
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_set_audition_quantize_mode(move |idx: i32| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl_ref.borrow_mut();
+                c.set_audition_quantize_mode_index(idx);
+                ui.global::<AppState>()
+                    .set_audition_quantize_index(c.audition_quantize_mode_index());
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_pick_audition_bridge_region(move |selection: SharedString| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl_ref.borrow_mut();
+                c.pick_audition_bridge_region(selection.as_str());
+                let state = ui.global::<AppState>();
+                let bridge_picker = c.smart_loop_audition_bridge_picker();
+                state.set_audition_bridge_options(string_model(bridge_picker.options));
+                state.set_audition_bridge_index(bridge_picker.selected_index);
+                state.set_audition_bridge_missing(bridge_picker.is_missing);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_set_smart_loop_grid_visible(move |visible: bool| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl_ref.borrow_mut();
+                c.set_smart_loop_grid_visible(visible);
+                sync_smart_loop_beat_grid_to_ui(&ui, &c);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_smart_loop_grid_params_edited(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl_ref.borrow_mut();
+                pull_smart_loop_timing_fields_from_ui(&ui, &mut c);
+                c.refresh_active_audition_grid_from_form();
+                sync_smart_loop_beat_grid_to_ui(&ui, &c);
+                let _ = sync_audition_only_to_ui(&ui, &mut c);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        actions.on_clear_audition_error(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                let mut c = ctrl_ref.borrow_mut();
+                c.clear_audition_error();
+                let _ = sync_audition_only_to_ui(&ui, &mut c);
+            }
+        });
+    }
+
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(&ctrl);
+        let timer_ref = Rc::clone(&audition_timer);
         let dialog_open_ref = Arc::clone(&dialog_open);
         ui.window().on_close_requested(move || {
             if dialog_open_ref.load(Ordering::Acquire) {
@@ -4253,10 +4527,12 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             let mut c = ctrl_ref.borrow_mut();
             if c.request_close_window() {
+                timer_ref.stop();
+                c.stop_audition();
                 slint::CloseRequestResponse::HideWindow
             } else {
                 if let Some(ui) = ui_weak.upgrade() {
-                    sync_state_to_ui(&ui, &c);
+                    sync_state_to_ui(&ui, &mut c);
                 }
                 slint::CloseRequestResponse::KeepWindowShown
             }
@@ -4273,7 +4549,12 @@ fn main() -> Result<(), Box<dyn Error>> {
         });
     }
 
-    ui.run()?;
+    let run_result = ui.run();
+    audition_timer.stop();
+    let _ = PENDING_SAVE_COMPLETION.with_borrow_mut(Option::take);
+    let _ = PENDING_MULTI_WAV_COMPLETION.with_borrow_mut(Option::take);
+    ctrl.borrow_mut().stop_audition();
+    run_result?;
     Ok(())
 }
 
