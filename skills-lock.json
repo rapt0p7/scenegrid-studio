@@ -6,6 +6,12 @@
       "sourceType": "github",
       "skillPath": "skills/rust-modern-guidelines/SKILL.md",
       "computedHash": "5d2c81164de50009310ddbbdf7ce9d27f53cfb37954dc1b9a23b3c6b2cc10a44"
+    },
+    "rust-skills": {
+      "source": "leonardomso/rust-skills",
+      "sourceType": "github",
+      "skillPath": "SKILL.md",
+      "computedHash": "55e147441d0a19941fb8c62f0ecfb3e24a8bc6433d3b56627d951bb6a8089bf0"
     }
   }
 }
