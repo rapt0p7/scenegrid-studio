@@ -8,9 +8,9 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::audio::{
-    self, AudioOutputBackend, AuditionQuantizeMode, BeatGridMarker, DecodedPcmAudio,
-    MusicalGridConfig, MusicalPosition, NoopAudioBackend, PendingRegionTransition, PlaybackRegion,
-    PlaybackRequest,
+    self, AudioOutputBackend, AuditionQuantizeMode, BackendPlaybackState, BeatGridMarker,
+    DecodedPcmAudio, MusicalGridConfig, MusicalPosition, NoopAudioBackend, PendingRegionTransition,
+    PlaybackRegion, PlaybackRequest, RegionIdTable, SmartLoopPlaybackSpec,
 };
 #[cfg(test)]
 use crate::dialogs::DesktopDialogs;
@@ -2065,6 +2065,7 @@ pub struct DesktopController {
     audio_backend: Box<dyn AudioOutputBackend>,
     audition_sound_id: Option<String>,
     audition_active_region_id: Option<String>,
+    audition_region_table: RegionIdTable,
     audition_is_smart_loop: bool,
     smart_loop_audition_loop_enabled: bool,
     audition_is_looping_active: bool,
@@ -2169,6 +2170,7 @@ impl DesktopController {
             audio_backend,
             audition_sound_id: None,
             audition_active_region_id: None,
+            audition_region_table: RegionIdTable::empty(),
             audition_is_smart_loop: false,
             smart_loop_audition_loop_enabled: true,
             audition_is_looping_active: false,
@@ -4609,10 +4611,7 @@ impl DesktopController {
         }
         if self.audition_sound_id.as_deref() == Some(self.sound_form.id.trim()) {
             let state = self.audio_backend.playback_state();
-            if state.active_region_id.as_deref() == Some(trimmed)
-                || state.queued_region_id.as_deref() == Some(trimmed)
-                || self.audition_active_region_id.as_deref() == Some(trimmed)
-            {
+            if self.audition_references_region(state, trimmed) {
                 self.stop_audition();
             }
         }
@@ -4652,10 +4651,7 @@ impl DesktopController {
                 self.reload_selected_event_after_cross_rename();
                 if self.audition_sound_id.as_deref() == Some(sound_id.as_str()) {
                     let state = self.audio_backend.playback_state();
-                    if state.active_region_id.as_deref() == Some(old_region_id.as_str())
-                        || state.queued_region_id.as_deref() == Some(old_region_id.as_str())
-                        || self.audition_active_region_id.as_deref() == Some(old_region_id.as_str())
-                    {
+                    if self.audition_references_region(state, &old_region_id) {
                         self.stop_audition();
                     }
                 }
@@ -12918,6 +12914,7 @@ impl DesktopController {
         self.audio_backend.stop();
         self.audition_sound_id = None;
         self.audition_active_region_id = None;
+        self.audition_region_table = RegionIdTable::empty();
         self.audition_is_smart_loop = false;
         self.audition_is_looping_active = false;
         self.audition_total_frames = 0;
@@ -13158,6 +13155,7 @@ impl DesktopController {
 
         self.audition_sound_id = Some(sound.id);
         self.audition_active_region_id = None;
+        self.audition_region_table = RegionIdTable::empty();
         self.audition_is_smart_loop = is_smart_loop;
         self.audition_is_looping_active = looped;
         self.audition_total_frames = frame_count;
@@ -13215,17 +13213,16 @@ impl DesktopController {
         };
         let frame_count = decoded.frame_count;
         let sample_rate = decoded.sample_rate;
-        let region = match PlaybackRegion::from_smart_loop(
+        let mut region_table = self.build_smart_loop_region_table(&sound);
+        let region = match Self::build_smart_loop_playback_region(
+            &mut region_table,
             trimmed_region,
-            region_spec.start_sample,
-            region_spec.end_sample,
-            region_spec.pre_entry,
-            region_spec.tail,
+            region_spec,
             sample_rate,
             frame_count,
         ) {
             Ok(r) => r,
-            Err(err) => return self.fail_audition(err.to_string()),
+            Err(err) => return self.fail_audition(err),
         };
 
         let grid = self.build_grid_for_sound(&sound, sample_rate);
@@ -13244,6 +13241,7 @@ impl DesktopController {
 
         self.audition_sound_id = Some(sound.id);
         self.audition_active_region_id = Some(trimmed_region.to_string());
+        self.audition_region_table = region_table;
         self.audition_is_smart_loop = true;
         self.audition_is_looping_active = looped;
         self.audition_total_frames = frame_count;
@@ -13298,43 +13296,36 @@ impl DesktopController {
             && self.audition_total_frames > 0
             && self.audition_sample_rate > 0
         {
-            let target_region = match PlaybackRegion::from_smart_loop(
+            let active_region_id = self
+                .audition_region_table
+                .resolve(state.active_region_token);
+            let crossfade_ms =
+                self.resolve_smart_loop_crossfade_ms(&sound, active_region_id, trimmed_target);
+            let offset_mode =
+                self.resolve_smart_loop_offset_mode(&sound, active_region_id, trimmed_target);
+            let target_region = match Self::build_smart_loop_playback_region(
+                &mut self.audition_region_table,
                 trimmed_target,
-                target_spec.start_sample,
-                target_spec.end_sample,
-                target_spec.pre_entry,
-                target_spec.tail,
+                target_spec,
                 self.audition_sample_rate,
                 self.audition_total_frames,
             ) {
                 Ok(r) => r,
-                Err(err) => return self.fail_audition(err.to_string()),
+                Err(err) => return self.fail_audition(err),
             };
             let bridge_region = match bridge_spec {
-                Some((bid, spec)) => match PlaybackRegion::from_smart_loop(
+                Some((bid, spec)) => match Self::build_smart_loop_playback_region(
+                    &mut self.audition_region_table,
                     bid,
-                    spec.start_sample,
-                    spec.end_sample,
-                    spec.pre_entry,
-                    spec.tail,
+                    spec,
                     self.audition_sample_rate,
                     self.audition_total_frames,
                 ) {
                     Ok(r) => Some(r),
-                    Err(err) => return self.fail_audition(err.to_string()),
+                    Err(err) => return self.fail_audition(err),
                 },
                 None => None,
             };
-            let crossfade_ms = self.resolve_smart_loop_crossfade_ms(
-                &sound,
-                state.active_region_id.as_deref(),
-                trimmed_target,
-            );
-            let offset_mode = self.resolve_smart_loop_offset_mode(
-                &sound,
-                state.active_region_id.as_deref(),
-                trimmed_target,
-            );
 
             let transition = PendingRegionTransition {
                 target_region,
@@ -13360,32 +13351,29 @@ impl DesktopController {
         };
         let frame_count = decoded.frame_count;
         let sample_rate = decoded.sample_rate;
-        let target_region = match PlaybackRegion::from_smart_loop(
+        let mut region_table = self.build_smart_loop_region_table(&sound);
+        let target_region = match Self::build_smart_loop_playback_region(
+            &mut region_table,
             trimmed_target,
-            target_spec.start_sample,
-            target_spec.end_sample,
-            target_spec.pre_entry,
-            target_spec.tail,
+            target_spec,
             sample_rate,
             frame_count,
         ) {
             Ok(r) => r,
-            Err(err) => return self.fail_audition(err.to_string()),
+            Err(err) => return self.fail_audition(err),
         };
 
         let (initial_region, initial_looped, initial_transition, initial_active_id) =
             if let Some((bid, spec)) = bridge_spec {
-                let bridge_region = match PlaybackRegion::from_smart_loop(
+                let bridge_region = match Self::build_smart_loop_playback_region(
+                    &mut region_table,
                     bid,
-                    spec.start_sample,
-                    spec.end_sample,
-                    spec.pre_entry,
-                    spec.tail,
+                    spec,
                     sample_rate,
                     frame_count,
                 ) {
                     Ok(r) => r,
-                    Err(err) => return self.fail_audition(err.to_string()),
+                    Err(err) => return self.fail_audition(err),
                 };
                 // In Console 0.4.0 (5792402d) Sequencer.ts L374, target region B enters at full unity
                 // gain (fadeInDuration: 0) after bridge A_TO_B finishes.
@@ -13420,6 +13408,7 @@ impl DesktopController {
 
         self.audition_sound_id = Some(sound.id);
         self.audition_active_region_id = Some(initial_active_id);
+        self.audition_region_table = region_table;
         self.audition_is_smart_loop = true;
         self.audition_is_looping_active = looped;
         self.audition_total_frames = frame_count;
@@ -13432,14 +13421,25 @@ impl DesktopController {
     /// Returns a live telemetry snapshot of audition playback, quantized triggers, and meter position.
     pub fn audition_status(&mut self) -> AuditionStatusView {
         let state = self.audio_backend.playback_state();
+        let active_region_id = self
+            .audition_region_table
+            .resolve(state.active_region_token)
+            .map(ToString::to_string);
+        let queued_region_id = self
+            .audition_region_table
+            .resolve(state.queued_region_token)
+            .map(ToString::to_string);
         if !state.is_playing && self.audition_sound_id.is_some() {
             // Stream finished naturally; keep last_error if any.
             self.audition_sound_id = None;
             self.audition_active_region_id = None;
+            self.audition_region_table = RegionIdTable::empty();
             self.audition_is_smart_loop = false;
             self.audition_is_looping_active = false;
-        } else if let Some(ref active_id) = state.active_region_id {
-            self.audition_active_region_id = Some(active_id.clone());
+        } else if let Some(active_id) = active_region_id.as_deref()
+            && self.audition_active_region_id.as_deref() != Some(active_id)
+        {
+            self.audition_active_region_id = Some(active_id.to_string());
         }
 
         let total_frames = self.audition_total_frames;
@@ -13464,10 +13464,8 @@ impl DesktopController {
             is_playing: state.is_playing,
             is_smart_loop: state.is_playing && self.audition_is_smart_loop,
             sound_id: self.audition_sound_id.clone(),
-            active_region_id: state
-                .active_region_id
-                .or_else(|| self.audition_active_region_id.clone()),
-            queued_region_id: state.queued_region_id,
+            active_region_id: active_region_id.or_else(|| self.audition_active_region_id.clone()),
+            queued_region_id,
             pending_transition_frame: state.pending_transition_frame,
             pending_transition_progress,
             looped: self.audition_is_looping_active,
@@ -13692,6 +13690,56 @@ impl DesktopController {
             .map(Into::into)
     }
 
+    fn build_smart_loop_region_table(&self, sound: &SoundView) -> RegionIdTable {
+        if self.sound_form.kind_index == SOUND_KIND_SMART_LOOP_INDEX
+            && self.sound_form.id.trim() == sound.id
+        {
+            return RegionIdTable::from_ids(self.sound_form.smart_loop_regions.keys().cloned());
+        }
+        sound
+            .smart_loop
+            .as_ref()
+            .map_or_else(RegionIdTable::empty, |sl| {
+                RegionIdTable::from_ids(sl.regions.keys().cloned())
+            })
+    }
+
+    fn audition_references_region(&self, state: BackendPlaybackState, region_id: &str) -> bool {
+        self.audition_region_table
+            .resolve(state.active_region_token)
+            == Some(region_id)
+            || self
+                .audition_region_table
+                .resolve(state.queued_region_token)
+                == Some(region_id)
+            || self.audition_active_region_id.as_deref() == Some(region_id)
+    }
+
+    fn build_smart_loop_playback_region(
+        table: &mut RegionIdTable,
+        region_id: &str,
+        spec: SmartLoopRegion,
+        sample_rate: u32,
+        frame_count: u64,
+    ) -> Result<PlaybackRegion, String> {
+        let token = table.intern(region_id).ok_or_else(|| {
+            format!("Exceeded SmartLoop region token capacity while registering '{region_id}'.")
+        })?;
+        PlaybackRegion::from_smart_loop(
+            token,
+            region_id,
+            SmartLoopPlaybackSpec {
+                start_sample: spec.start_sample,
+                end_sample: spec.end_sample,
+                pre_entry_ms: spec.pre_entry,
+                tail_ms: spec.tail,
+                sample_rate,
+                frame_count,
+            },
+        )
+        .map_err(|err| err.to_string())
+    }
+
     fn reconcile_audition_after_snapshot_change(&mut self) {
         let Some(ref active_sound_id) = self.audition_sound_id else {
             return;
@@ -13708,13 +13756,13 @@ impl DesktopController {
         if sound.kind == SoundKind::SmartLoop {
             let state = self.audio_backend.playback_state();
             let regions = sound.smart_loop.as_ref().map(|sl| &sl.regions);
-            let active_missing = state
-                .active_region_id
-                .as_deref()
+            let active_missing = self
+                .audition_region_table
+                .resolve(state.active_region_token)
                 .is_some_and(|rid| regions.is_none_or(|map| !map.contains_key(rid)));
-            let queued_missing = state
-                .queued_region_id
-                .as_deref()
+            let queued_missing = self
+                .audition_region_table
+                .resolve(state.queued_region_token)
                 .is_some_and(|rid| regions.is_none_or(|map| !map.contains_key(rid)));
             if active_missing || queued_missing {
                 self.stop_audition();

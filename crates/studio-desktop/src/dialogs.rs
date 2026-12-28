@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 /// Outcome of requesting a native folder chooser dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FolderDialogResult {
+pub(crate) enum FolderDialogResult {
     Selected(String),
     Cancelled,
     Error(String),
@@ -15,7 +15,7 @@ pub enum FolderDialogResult {
 
 /// Outcome of requesting a native open-file dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OpenFileDialogResult {
+pub(crate) enum OpenFileDialogResult {
     Selected(String),
     Cancelled,
     Error(String),
@@ -23,7 +23,7 @@ pub enum OpenFileDialogResult {
 
 /// Outcome of requesting a native save-file dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SaveFileDialogResult {
+pub(crate) enum SaveFileDialogResult {
     Selected(String),
     Cancelled,
     Error(String),
@@ -31,14 +31,14 @@ pub enum SaveFileDialogResult {
 
 /// Outcome of requesting a native multi-file open dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MultiFileDialogResult {
+pub(crate) enum MultiFileDialogResult {
     Selected(Vec<String>),
     Cancelled,
     Error(String),
 }
 
 /// Injectable dialog abstraction allowing headless controller tests without OS GUIs.
-pub trait DesktopDialogs {
+pub(crate) trait DesktopDialogs {
     fn pick_open_studio_project(&self, initial_path: &str) -> OpenFileDialogResult;
     fn pick_open_wav_file(&self, initial_dir_hint: Option<&Path>) -> OpenFileDialogResult;
     fn pick_open_wav_files(&self, initial_dir_hint: Option<&Path>) -> MultiFileDialogResult;
@@ -54,7 +54,7 @@ pub trait DesktopDialogs {
 
 /// Production desktop dialog implementation backed by native platform dialogs.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct SystemDialogs;
+pub(crate) struct SystemDialogs;
 
 impl DesktopDialogs for SystemDialogs {
     fn pick_open_studio_project(&self, initial_path: &str) -> OpenFileDialogResult {
@@ -99,7 +99,7 @@ fn strip_matching_quotes(raw: &str) -> &str {
 }
 
 /// Normalizes a raw directory path string returned by a user or native dialog.
-pub fn normalize_selected_folder_path(raw: &str) -> String {
+pub(crate) fn normalize_selected_folder_path(raw: &str) -> String {
     let mut trimmed = strip_matching_quotes(raw);
     while trimmed.len() > 1 && (trimmed.ends_with('/') || trimmed.ends_with('\\')) {
         let bytes = trimmed.as_bytes();
@@ -115,7 +115,7 @@ pub fn normalize_selected_folder_path(raw: &str) -> String {
 }
 
 /// Validates and normalizes a folder path returned by a folder chooser.
-pub fn validate_selected_folder_for(raw: &str, label: &str) -> Result<String, String> {
+pub(crate) fn validate_selected_folder_for(raw: &str, label: &str) -> Result<String, String> {
     let cleaned = normalize_selected_folder_path(raw);
     if cleaned.is_empty() {
         return Err(format!("Selected {label} path is empty."));
@@ -140,12 +140,12 @@ pub fn validate_selected_folder_for(raw: &str, label: &str) -> Result<String, St
 }
 
 /// Validates and normalizes a folder path returned by the export-output folder chooser.
-pub fn validate_selected_folder(raw: &str) -> Result<String, String> {
+pub(crate) fn validate_selected_folder(raw: &str) -> Result<String, String> {
     validate_selected_folder_for(raw, "export destination")
 }
 
 /// Returns `true` when `selected` refers to the same directory as `configured`.
-pub fn paths_refer_to_same_dir(selected: &str, configured: &str) -> bool {
+pub(crate) fn paths_refer_to_same_dir(selected: &str, configured: &str) -> bool {
     let configured = configured.trim();
     if configured.is_empty() {
         return false;
@@ -162,7 +162,7 @@ pub fn paths_refer_to_same_dir(selected: &str, configured: &str) -> bool {
 }
 
 /// Returns `true` when two paths refer to the same filesystem entry.
-pub fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
     if a == b {
         return true;
     }
@@ -179,7 +179,7 @@ pub fn paths_refer_to_same_file(a: &Path, b: &Path) -> bool {
 /// Uses `current_dir_input` when it is an existing directory (or has an existing
 /// parent directory), then falls back to `project_dir`, and finally the current
 /// working directory.
-pub fn resolve_folder_initial_dir(
+pub(crate) fn resolve_folder_initial_dir(
     current_dir_input: &str,
     project_dir: Option<&Path>,
 ) -> Option<PathBuf> {
@@ -208,7 +208,7 @@ pub fn resolve_folder_initial_dir(
 
 /// Returns `true` when `selected` refers to the same directory as a stored
 /// `source_wav_dir` setting (including relative paths resolved against `project_dir`).
-pub fn source_wav_paths_refer_to_same_dir(
+pub(crate) fn source_wav_paths_refer_to_same_dir(
     selected: &str,
     configured: &str,
     project_dir: Option<&Path>,
@@ -232,7 +232,7 @@ pub fn source_wav_paths_refer_to_same_dir(
 
 /// Resolves the initial directory for the `source_wav_dir` folder chooser under
 /// existing project path semantics (absolute or relative to `project_dir`).
-pub fn resolve_source_wav_initial_dir(
+pub(crate) fn resolve_source_wav_initial_dir(
     current_dir_input: &str,
     project_dir: Option<&Path>,
 ) -> Option<PathBuf> {
@@ -496,7 +496,7 @@ mod imp {
         }
     }
 
-    pub fn pick_open_studio_project(initial_path: &str) -> OpenFileDialogResult {
+    pub(super) fn pick_open_studio_project(initial_path: &str) -> OpenFileDialogResult {
         let trimmed = super::strip_matching_quotes(initial_path);
         let hint = if trimmed.is_empty() {
             None
@@ -512,8 +512,10 @@ mod imp {
         let title = to_wide_null("Open SceneGrid Studio Project");
         let mut file_buf = vec![0u16; BUFFER_CHARS];
 
+        // SAFETY: `OPENFILENAMEW` is a plain Win32 C struct of integers, raw pointers,
+        // and nullable callbacks; all-zero bits is valid and required for unused fields.
         let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
-        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
         ofn.lpstrFilter = filter.as_ptr();
         ofn.nFilterIndex = 1;
         ofn.lpstrFile = file_buf.as_mut_ptr();
@@ -524,8 +526,13 @@ mod imp {
         ofn.lpstrTitle = title.as_ptr();
         ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 
+        // SAFETY: `ofn.lStructSize` matches `OPENFILENAMEW`; `filter` is double-NUL-terminated,
+        // `title` and optional `initial_dir` are NUL-terminated, and `file_buf` is zero-initialized
+        // writable storage of `nMaxFile` UTF-16 units; all buffers outlive this synchronous call.
         let ok = unsafe { GetOpenFileNameW(&mut ofn) };
         let extended_error = if ok == 0 {
+            // SAFETY: Takes no pointers and reads the thread-local error code recorded by the
+            // immediately preceding failed `GetOpenFileNameW` call.
             unsafe { CommDlgExtendedError() }
         } else {
             0
@@ -533,14 +540,16 @@ mod imp {
         win32_open_dialog_outcome(ok, extended_error, &file_buf)
     }
 
-    pub fn pick_open_wav_file(initial_dir_hint: Option<&Path>) -> OpenFileDialogResult {
+    pub(super) fn pick_open_wav_file(initial_dir_hint: Option<&Path>) -> OpenFileDialogResult {
         let initial_dir = resolve_initial_dir(initial_dir_hint);
         let filter = wide_filter(&[("WAV Audio (*.wav)", "*.wav"), ("All Files (*.*)", "*.*")]);
         let title = to_wide_null("Select WAV Audio Source");
         let mut file_buf = vec![0u16; BUFFER_CHARS];
 
+        // SAFETY: `OPENFILENAMEW` is a plain Win32 C struct of integers, raw pointers,
+        // and nullable callbacks; all-zero bits is valid and required for unused fields.
         let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
-        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
         ofn.lpstrFilter = filter.as_ptr();
         ofn.nFilterIndex = 1;
         ofn.lpstrFile = file_buf.as_mut_ptr();
@@ -551,8 +560,13 @@ mod imp {
         ofn.lpstrTitle = title.as_ptr();
         ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 
+        // SAFETY: `ofn.lStructSize` matches `OPENFILENAMEW`; `filter` is double-NUL-terminated,
+        // `title` and optional `initial_dir` are NUL-terminated, and `file_buf` is zero-initialized
+        // writable storage of `nMaxFile` UTF-16 units; all buffers outlive this synchronous call.
         let ok = unsafe { GetOpenFileNameW(&mut ofn) };
         let extended_error = if ok == 0 {
+            // SAFETY: Takes no pointers and reads the thread-local error code recorded by the
+            // immediately preceding failed `GetOpenFileNameW` call.
             unsafe { CommDlgExtendedError() }
         } else {
             0
@@ -560,7 +574,7 @@ mod imp {
         win32_open_dialog_outcome(ok, extended_error, &file_buf)
     }
 
-    pub fn pick_open_wav_files(initial_dir_hint: Option<&Path>) -> MultiFileDialogResult {
+    pub(super) fn pick_open_wav_files(initial_dir_hint: Option<&Path>) -> MultiFileDialogResult {
         const { assert!(super::WIN32_FNERR_BUFFERTOOSMALL == FNERR_BUFFERTOOSMALL) };
 
         let _com_guard = match super::win_shell::init_com_sta("multi-WAV open dialog") {
@@ -573,8 +587,10 @@ mod imp {
         let title = to_wide_null("Import WAV Audio Files");
         let mut file_buf = vec![0u16; MULTI_BUFFER_CHARS];
 
+        // SAFETY: `OPENFILENAMEW` is a plain Win32 C struct of integers, raw pointers,
+        // and nullable callbacks; all-zero bits is valid and required for unused fields.
         let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
-        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
         ofn.lpstrFilter = filter.as_ptr();
         ofn.nFilterIndex = 1;
         ofn.lpstrFile = file_buf.as_mut_ptr();
@@ -589,8 +605,14 @@ mod imp {
             | OFN_PATHMUSTEXIST
             | OFN_NOCHANGEDIR;
 
+        // SAFETY: `ofn.lStructSize` matches `OPENFILENAMEW`; `filter` is double-NUL-terminated,
+        // `title` and optional `initial_dir` are NUL-terminated, `file_buf` is zero-initialized
+        // writable storage of `nMaxFile` UTF-16 units, all live across this synchronous call,
+        // and COM STA is initialized for Explorer-style multi-select via `_com_guard`.
         let ok = unsafe { GetOpenFileNameW(&mut ofn) };
         let extended_error = if ok == 0 {
+            // SAFETY: Takes no pointers and reads the thread-local error code recorded by the
+            // immediately preceding failed `GetOpenFileNameW` call.
             unsafe { CommDlgExtendedError() }
         } else {
             0
@@ -599,7 +621,7 @@ mod imp {
     }
 }
 
-pub fn pick_open_studio_project(initial_path: &str) -> OpenFileDialogResult {
+fn pick_open_studio_project(initial_path: &str) -> OpenFileDialogResult {
     core::cfg_select! {
         target_os = "windows" => {
             imp::pick_open_studio_project(initial_path)
@@ -620,14 +642,14 @@ pub fn pick_open_studio_project(initial_path: &str) -> OpenFileDialogResult {
 }
 
 #[cfg(test)]
-pub fn pick_save_studio_project(
+fn pick_save_studio_project(
     initial_path: &str,
     default_project_name: &str,
 ) -> SaveFileDialogResult {
     pick_save_studio_project_with_owner(initial_path, default_project_name, None)
 }
 
-pub fn capture_dialog_owner_hwnd() -> Option<isize> {
+pub(crate) fn capture_dialog_owner_hwnd() -> Option<isize> {
     core::cfg_select! {
         target_os = "windows" => {
             win_shell::capture_owner_hwnd()
@@ -638,7 +660,7 @@ pub fn capture_dialog_owner_hwnd() -> Option<isize> {
     }
 }
 
-pub fn pick_save_studio_project_with_owner(
+pub(crate) fn pick_save_studio_project_with_owner(
     initial_path: &str,
     default_project_name: &str,
     owner_hwnd: Option<isize>,
@@ -668,7 +690,7 @@ pub fn pick_save_studio_project_with_owner(
     }
 }
 
-pub fn pick_open_wav_file(initial_dir_hint: Option<&Path>) -> OpenFileDialogResult {
+fn pick_open_wav_file(initial_dir_hint: Option<&Path>) -> OpenFileDialogResult {
     core::cfg_select! {
         target_os = "windows" => {
             imp::pick_open_wav_file(initial_dir_hint)
@@ -688,7 +710,7 @@ pub fn pick_open_wav_file(initial_dir_hint: Option<&Path>) -> OpenFileDialogResu
     }
 }
 
-pub fn pick_open_wav_files(initial_dir_hint: Option<&Path>) -> MultiFileDialogResult {
+fn pick_open_wav_files(initial_dir_hint: Option<&Path>) -> MultiFileDialogResult {
     core::cfg_select! {
         target_os = "windows" => {
             imp::pick_open_wav_files(initial_dir_hint)
@@ -708,7 +730,7 @@ pub fn pick_open_wav_files(initial_dir_hint: Option<&Path>) -> MultiFileDialogRe
     }
 }
 
-pub fn pick_folder(initial_dir: Option<&Path>, title: &str) -> FolderDialogResult {
+fn pick_folder(initial_dir: Option<&Path>, title: &str) -> FolderDialogResult {
     core::cfg_select! {
         target_os = "windows" => {
             win_shell::pick_folder(initial_dir, title)
@@ -728,11 +750,11 @@ pub fn pick_folder(initial_dir: Option<&Path>, title: &str) -> FolderDialogResul
     }
 }
 
-pub fn pick_export_output_folder(initial_dir: Option<&Path>) -> FolderDialogResult {
+fn pick_export_output_folder(initial_dir: Option<&Path>) -> FolderDialogResult {
     pick_folder(initial_dir, "Select Export Output Folder")
 }
 
-pub fn pick_source_wav_folder(initial_dir: Option<&Path>) -> FolderDialogResult {
+fn pick_source_wav_folder(initial_dir: Option<&Path>) -> FolderDialogResult {
     pick_folder(initial_dir, "Select Source WAV Folder")
 }
 
@@ -766,19 +788,31 @@ mod win_shell {
         if hwnd.is_invalid() {
             return None;
         }
+        // SAFETY: `IsWindow` accepts any non-invalid `HWND` value and safely reports whether it
+        // names an existing window.
         let valid = unsafe { IsWindow(Some(hwnd)) }.as_bool();
+        if !valid {
+            return None;
+        }
+        // SAFETY: `IsWindow(Some(hwnd))` returned true on this thread, confirming `hwnd` is valid.
         let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
-        (valid && visible).then_some(hwnd)
+        visible.then_some(hwnd)
     }
 
     fn resolve_owner_hwnd() -> Option<HWND> {
+        // SAFETY: `GetActiveWindow` takes no arguments and safely returns the active window handle
+        // for the calling thread (or a null/invalid `HWND`).
         let active = unsafe { GetActiveWindow() };
         if let Some(hwnd) = usable_hwnd(active) {
             return Some(hwnd);
         }
+        // SAFETY: `GetForegroundWindow` takes no arguments and returns the current foreground
+        // `HWND` (or a null/invalid `HWND`).
         let fg = unsafe { GetForegroundWindow() };
         if let Some(hwnd) = usable_hwnd(fg) {
             let mut pid = 0u32;
+            // SAFETY: `hwnd` passed `usable_hwnd` (`IsWindow`), and `&raw mut pid` points to
+            // initialized, aligned, writable stack storage for a `u32`.
             let _ = unsafe { GetWindowThreadProcessId(hwnd, Some(&raw mut pid)) };
             if pid == std::process::id() {
                 return Some(hwnd);
@@ -790,6 +824,8 @@ mod win_shell {
     type ComGuard = core::mem::DropGuard<(), fn(())>;
 
     pub(super) fn init_com_sta(context: &str) -> Result<ComGuard, String> {
+        // SAFETY: Initializes COM on the current thread as STA with null reserved pointer; on
+        // `S_OK`/`S_FALSE` the returned `DropGuard` balances it with `CoUninitialize` on drop.
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         if hr != S_OK && hr != S_FALSE {
             return Err(format!(
@@ -797,32 +833,49 @@ mod win_shell {
                 hr.0
             ));
         }
-        Ok(core::mem::DropGuard::new((), |()| unsafe {
-            CoUninitialize();
+        Ok(core::mem::DropGuard::new((), |()| {
+            // SAFETY: Executed once when `ComGuard` drops after `CoInitializeEx` succeeded with
+            // `S_OK` or `S_FALSE` on the same STA thread.
+            unsafe {
+                CoUninitialize();
+            }
         }))
     }
 
     fn read_shell_item_path(item: &IShellItem) -> Result<String, String> {
+        // SAFETY: `item` is a live `IShellItem` COM interface on an active STA apartment; on
+        // success Windows allocates a NUL-terminated UTF-16 buffer with `CoTaskMemAlloc`.
         let raw_pwstr = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }
             .map_err(|err| format!("Selected item is not a filesystem path: {err}"))?;
-        let _pwstr_guard =
-            core::mem::DropGuard::new(raw_pwstr, |p| unsafe { CoTaskMemFree(Some(p.0.cast())) });
+        let _pwstr_guard = core::mem::DropGuard::new(raw_pwstr, |p| {
+            // SAFETY: `p` was allocated by `IShellItem::GetDisplayName` via `CoTaskMemAlloc` and
+            // is freed exactly once when `_pwstr_guard` drops.
+            unsafe {
+                CoTaskMemFree(Some(p.0.cast()));
+            }
+        });
+        // SAFETY: `raw_pwstr` is a non-null, NUL-terminated UTF-16 string returned by Win32 and
+        // remains allocated until `_pwstr_guard` drops at the end of this function.
         unsafe { raw_pwstr.to_string() }
             .map_err(|err| format!("Windows dialog returned invalid UTF-16 path data: {err}"))
     }
 
     fn shell_item_from_dir(dir: &Path) -> Option<IShellItem> {
         let wide_dir = HSTRING::from(dir.as_os_str());
+        // SAFETY: `&wide_dir` is a valid NUL-terminated UTF-16 `HSTRING` living for the call,
+        // `pbc` is `None`, and COM is initialized on the calling STA thread.
         unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&wide_dir, None) }.ok()
     }
 
-    pub fn pick_folder(initial_dir: Option<&Path>, title: &str) -> FolderDialogResult {
+    pub(super) fn pick_folder(initial_dir: Option<&Path>, title: &str) -> FolderDialogResult {
         let _com_guard = match init_com_sta("folder dialog") {
             Ok(guard) => guard,
             Err(msg) => return FolderDialogResult::Error(msg),
         };
 
         let dialog: IFileOpenDialog =
+            // SAFETY: COM STA is active via `_com_guard`; `FileOpenDialog` is the standard OS
+            // CLSID with `CLSCTX_INPROC_SERVER` and no aggregation outer unknown.
             match unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) } {
                 Ok(dlg) => dlg,
                 Err(err) => {
@@ -832,6 +885,7 @@ mod win_shell {
                 }
             };
 
+        // SAFETY: `dialog` is a valid `IFileOpenDialog` created on this STA thread.
         let opts = match unsafe { dialog.GetOptions() } {
             Ok(o) => o,
             Err(err) => {
@@ -840,6 +894,7 @@ mod win_shell {
                 ));
             }
         };
+        // SAFETY: `dialog` is a valid `IFileOpenDialog` on this STA thread with supported flags.
         if let Err(err) = unsafe {
             dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR)
         } {
@@ -849,6 +904,8 @@ mod win_shell {
         }
 
         let wide_title = HSTRING::from(title);
+        // SAFETY: `dialog` is valid on this STA thread and `&wide_title` is a live NUL-terminated
+        // UTF-16 string for the duration of the synchronous COM call.
         if let Err(err) = unsafe { dialog.SetTitle(&wide_title) } {
             return FolderDialogResult::Error(format!(
                 "Failed to set Windows folder dialog title: {err}"
@@ -859,10 +916,13 @@ mod win_shell {
             .filter(|p| p.is_dir())
             .and_then(shell_item_from_dir)
         {
+            // SAFETY: `dialog` and `item` are live COM interfaces on the same STA thread.
             let _ = unsafe { dialog.SetFolder(&item) };
         }
 
         let owner = resolve_owner_hwnd();
+        // SAFETY: `dialog` is configured on this STA thread and `owner` is either `None` or a
+        // validated, visible `HWND` returned by `usable_hwnd`.
         if let Err(err) = unsafe { dialog.Show(owner) } {
             if err.code() == ERROR_CANCELLED.to_hresult() {
                 return FolderDialogResult::Cancelled;
@@ -870,6 +930,7 @@ mod win_shell {
             return FolderDialogResult::Error(format!("Windows folder dialog failed: {err}"));
         }
 
+        // SAFETY: `dialog.Show` succeeded on this STA thread, so `GetResult` returns an `IShellItem`.
         let item = match unsafe { dialog.GetResult() } {
             Ok(i) => i,
             Err(err) => {
@@ -892,11 +953,11 @@ mod win_shell {
         }
     }
 
-    pub fn capture_owner_hwnd() -> Option<isize> {
+    pub(super) fn capture_owner_hwnd() -> Option<isize> {
         resolve_owner_hwnd().map(|hwnd| hwnd.0 as isize)
     }
 
-    pub fn pick_save_studio_project_with_owner(
+    pub(super) fn pick_save_studio_project_with_owner(
         initial_path: &str,
         default_project_name: &str,
         owner_hwnd: Option<isize>,
@@ -907,6 +968,8 @@ mod win_shell {
         };
 
         let dialog: IFileSaveDialog =
+            // SAFETY: COM STA is active via `_com_guard`; `FileSaveDialog` is the standard OS
+            // CLSID with `CLSCTX_INPROC_SERVER` and no aggregation outer unknown.
             match unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER) } {
                 Ok(dlg) => dlg,
                 Err(err) => {
@@ -916,6 +979,7 @@ mod win_shell {
                 }
             };
 
+        // SAFETY: `dialog` is a valid `IFileSaveDialog` created on this STA thread.
         let opts = match unsafe { dialog.GetOptions() } {
             Ok(o) => o,
             Err(err) => {
@@ -924,6 +988,7 @@ mod win_shell {
                 ));
             }
         };
+        // SAFETY: `dialog` is a valid `IFileSaveDialog` on this STA thread with supported flags.
         if let Err(err) = unsafe {
             dialog.SetOptions(
                 opts | FOS_OVERWRITEPROMPT
@@ -960,25 +1025,34 @@ mod win_shell {
                 pszSpec: PCWSTR(filter_spec_3.as_ptr()),
             },
         ];
+        // SAFETY: `dialog` is valid on this STA thread and all six backing `HSTRING` buffers
+        // referenced by `PCWSTR` entries in `filters` stay alive for the synchronous COM call.
         if let Err(err) = unsafe { dialog.SetFileTypes(&filters) } {
             return SaveFileDialogResult::Error(format!(
                 "Failed to configure Windows Save As file filters: {err}"
             ));
         }
+        // SAFETY: `dialog` is valid on this STA thread and 1-based index 1 is within `filters`.
         let _ = unsafe { dialog.SetFileTypeIndex(1) };
 
+        // SAFETY: `dialog` is valid on this STA thread and the temporary `HSTRING` outlives the
+        // synchronous `SetDefaultExtension` COM call.
         if let Err(err) = unsafe { dialog.SetDefaultExtension(&HSTRING::from("studio.json")) } {
             return SaveFileDialogResult::Error(format!(
                 "Failed to set default extension on Save As dialog: {err}"
             ));
         }
-        if let Err(err) =
-            unsafe { dialog.SetTitle(&HSTRING::from("Save SceneGrid Studio Project")) }
-        {
+        // SAFETY: `dialog` is valid on this STA thread and the temporary `HSTRING` outlives the
+        // synchronous `SetTitle` COM call.
+        let set_title_res =
+            unsafe { dialog.SetTitle(&HSTRING::from("Save SceneGrid Studio Project")) };
+        if let Err(err) = set_title_res {
             return SaveFileDialogResult::Error(format!(
                 "Failed to set Windows Save As dialog title: {err}"
             ));
         }
+        // SAFETY: `dialog` is valid on this STA thread and the temporary `HSTRING` outlives the
+        // synchronous `SetFileName` COM call.
         if let Err(err) = unsafe { dialog.SetFileName(&HSTRING::from(&suggested_name)) } {
             return SaveFileDialogResult::Error(format!(
                 "Failed to set initial filename on Save As dialog: {err}"
@@ -990,12 +1064,15 @@ mod win_shell {
             .filter(|p| p.is_dir())
             .and_then(shell_item_from_dir)
         {
+            // SAFETY: `dialog` and `item` are live COM interfaces on the same STA thread.
             let _ = unsafe { dialog.SetFolder(&item) };
         }
 
         let owner = owner_hwnd
             .and_then(|raw| usable_hwnd(HWND(raw as *mut core::ffi::c_void)))
             .or_else(resolve_owner_hwnd);
+        // SAFETY: `dialog` is configured on this STA thread and `owner` is either `None` or a
+        // validated, visible `HWND` returned by `usable_hwnd`.
         if let Err(err) = unsafe { dialog.Show(owner) } {
             if err.code() == ERROR_CANCELLED.to_hresult() {
                 return SaveFileDialogResult::Cancelled;
@@ -1003,6 +1080,7 @@ mod win_shell {
             return SaveFileDialogResult::Error(format!("Windows Save As dialog failed: {err}"));
         }
 
+        // SAFETY: `dialog.Show` succeeded on this STA thread, so `GetResult` returns an `IShellItem`.
         let item = match unsafe { dialog.GetResult() } {
             Ok(i) => i,
             Err(err) => {
@@ -1026,10 +1104,26 @@ mod win_shell {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
+enum NativeCancelOrError {
+    Cancelled,
+    Error(String),
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 enum NativeFileOutcome {
     Selected(String),
     Cancelled,
     Error(String),
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+impl From<NativeCancelOrError> for NativeFileOutcome {
+    fn from(value: NativeCancelOrError) -> Self {
+        match value {
+            NativeCancelOrError::Cancelled => Self::Cancelled,
+            NativeCancelOrError::Error(msg) => Self::Error(msg),
+        }
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
@@ -1161,6 +1255,21 @@ fn build_osascript_save_project_args(
 }
 
 #[cfg(any(target_os = "macos", test))]
+fn parse_osascript_failure(dialog_kind: &str, stderr: &str) -> NativeCancelOrError {
+    let err_trimmed = stderr.trim();
+    let lower = err_trimmed.to_ascii_lowercase();
+    if lower.contains("(-128)") || lower.contains("user canceled") {
+        NativeCancelOrError::Cancelled
+    } else if err_trimmed.is_empty() {
+        NativeCancelOrError::Error(format!(
+            "Failed to open native macOS {dialog_kind} via osascript."
+        ))
+    } else {
+        NativeCancelOrError::Error(format!("Native macOS {dialog_kind} failed: {err_trimmed}"))
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
 fn parse_osascript_file_outcome(
     dialog_kind: &str,
     success: bool,
@@ -1175,17 +1284,7 @@ fn parse_osascript_file_outcome(
             NativeFileOutcome::Selected(cleaned.to_string())
         }
     } else {
-        let err_trimmed = stderr.trim();
-        let lower = err_trimmed.to_ascii_lowercase();
-        if lower.contains("(-128)") || lower.contains("user canceled") {
-            NativeFileOutcome::Cancelled
-        } else if err_trimmed.is_empty() {
-            NativeFileOutcome::Error(format!(
-                "Failed to open native macOS {dialog_kind} via osascript."
-            ))
-        } else {
-            NativeFileOutcome::Error(format!("Native macOS {dialog_kind} failed: {err_trimmed}"))
-        }
+        parse_osascript_failure(dialog_kind, stderr).into()
     }
 }
 
@@ -1218,10 +1317,9 @@ fn parse_osascript_multi_file_output(
             MultiFileDialogResult::Selected(paths)
         }
     } else {
-        match parse_osascript_file_outcome(dialog_kind, false, stdout, stderr) {
-            NativeFileOutcome::Selected(_) => unreachable!(),
-            NativeFileOutcome::Cancelled => MultiFileDialogResult::Cancelled,
-            NativeFileOutcome::Error(msg) => MultiFileDialogResult::Error(msg),
+        match parse_osascript_failure(dialog_kind, stderr) {
+            NativeCancelOrError::Cancelled => MultiFileDialogResult::Cancelled,
+            NativeCancelOrError::Error(msg) => MultiFileDialogResult::Error(msg),
         }
     }
 }
@@ -1269,7 +1367,7 @@ mod macos_file {
         Ok((output.status.success(), stdout, stderr))
     }
 
-    pub fn pick_open_studio_project(initial_path: &str) -> OpenFileDialogResult {
+    pub(super) fn pick_open_studio_project(initial_path: &str) -> OpenFileDialogResult {
         let initial_dir = resolve_open_project_initial_dir(initial_path);
         let args = build_osascript_open_project_args(initial_dir.as_deref());
         match run_osascript(&args, "open project dialog") {
@@ -1280,7 +1378,7 @@ mod macos_file {
         }
     }
 
-    pub fn pick_open_wav_file(initial_dir_hint: Option<&Path>) -> OpenFileDialogResult {
+    pub(super) fn pick_open_wav_file(initial_dir_hint: Option<&Path>) -> OpenFileDialogResult {
         let initial_dir = resolve_open_file_initial_dir(initial_dir_hint);
         let args = build_osascript_open_wav_args(initial_dir.as_deref());
         match run_osascript(&args, "open WAV dialog") {
@@ -1291,7 +1389,7 @@ mod macos_file {
         }
     }
 
-    pub fn pick_open_wav_files(initial_dir_hint: Option<&Path>) -> MultiFileDialogResult {
+    pub(super) fn pick_open_wav_files(initial_dir_hint: Option<&Path>) -> MultiFileDialogResult {
         let initial_dir = resolve_open_file_initial_dir(initial_dir_hint);
         let args = build_osascript_open_wavs_args(initial_dir.as_deref());
         match run_osascript(&args, "multi-WAV open dialog") {
@@ -1305,7 +1403,7 @@ mod macos_file {
         }
     }
 
-    pub fn pick_save_studio_project(
+    pub(super) fn pick_save_studio_project(
         initial_path: &str,
         default_project_name: &str,
     ) -> SaveFileDialogResult {
@@ -1380,7 +1478,7 @@ mod macos_folder {
 
     use super::{FolderDialogResult, build_osascript_folder_args, parse_osascript_folder_output};
 
-    pub fn pick_folder(initial_dir: Option<&Path>, title: &str) -> FolderDialogResult {
+    pub(super) fn pick_folder(initial_dir: Option<&Path>, title: &str) -> FolderDialogResult {
         let args = build_osascript_folder_args(initial_dir, title);
         let output = match Command::new("/usr/bin/osascript").args(&args).output() {
             Ok(out) => out,
@@ -1616,35 +1714,24 @@ fn stderr_indicates_display_error(stderr: &str) -> bool {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn parse_linux_file_backend_output(
+fn parse_linux_non_zero_outcome(
     backend_name: &str,
     dialog_kind: &str,
     code: Option<i32>,
-    stdout: &str,
     stderr: &str,
-) -> NativeFileOutcome {
+) -> NativeCancelOrError {
     match code {
-        Some(0) => {
-            let cleaned = strip_matching_quotes(stdout);
-            if cleaned.is_empty() {
-                NativeFileOutcome::Error(format!(
-                    "Linux {dialog_kind} ({backend_name}) returned an empty file path."
-                ))
-            } else {
-                NativeFileOutcome::Selected(cleaned.to_string())
-            }
-        }
         Some(1) => {
             let trimmed = stderr.trim();
             if stderr_indicates_display_error(trimmed) {
-                NativeFileOutcome::Error(format!(
+                NativeCancelOrError::Error(format!(
                     "Linux {dialog_kind} ({backend_name}) failed to open a graphical display: {trimmed}"
                 ))
             } else {
-                NativeFileOutcome::Cancelled
+                NativeCancelOrError::Cancelled
             }
         }
-        Some(5) if backend_name == "zenity" => NativeFileOutcome::Cancelled,
+        Some(5) if backend_name == "zenity" => NativeCancelOrError::Cancelled,
         other => {
             let trimmed = stderr.trim();
             let detail = if trimmed.is_empty() {
@@ -1652,10 +1739,32 @@ fn parse_linux_file_backend_output(
             } else {
                 trimmed.to_string()
             };
-            NativeFileOutcome::Error(format!(
+            NativeCancelOrError::Error(format!(
                 "Linux {dialog_kind} ({backend_name}) failed: {detail}"
             ))
         }
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_file_backend_output(
+    backend_name: &str,
+    dialog_kind: &str,
+    code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> NativeFileOutcome {
+    if code == Some(0) {
+        let cleaned = strip_matching_quotes(stdout);
+        if cleaned.is_empty() {
+            NativeFileOutcome::Error(format!(
+                "Linux {dialog_kind} ({backend_name}) returned an empty file path."
+            ))
+        } else {
+            NativeFileOutcome::Selected(cleaned.to_string())
+        }
+    } else {
+        parse_linux_non_zero_outcome(backend_name, dialog_kind, code, stderr).into()
     }
 }
 
@@ -1692,10 +1801,9 @@ fn parse_linux_multi_file_output(
             MultiFileDialogResult::Selected(paths)
         }
     } else {
-        match parse_linux_file_backend_output(backend_name, dialog_kind, code, stdout, stderr) {
-            NativeFileOutcome::Selected(_) => unreachable!(),
-            NativeFileOutcome::Cancelled => MultiFileDialogResult::Cancelled,
-            NativeFileOutcome::Error(msg) => MultiFileDialogResult::Error(msg),
+        match parse_linux_non_zero_outcome(backend_name, dialog_kind, code, stderr) {
+            NativeCancelOrError::Cancelled => MultiFileDialogResult::Cancelled,
+            NativeCancelOrError::Error(msg) => MultiFileDialogResult::Error(msg),
         }
     }
 }
@@ -1774,7 +1882,7 @@ mod linux_file {
         ))
     }
 
-    pub fn pick_open_studio_project(initial_path: &str) -> OpenFileDialogResult {
+    pub(super) fn pick_open_studio_project(initial_path: &str) -> OpenFileDialogResult {
         let initial_dir = resolve_open_project_initial_dir(initial_path);
         run_linux_file_dialog(
             "open project dialog",
@@ -1795,7 +1903,7 @@ mod linux_file {
         )
     }
 
-    pub fn pick_open_wav_file(initial_dir_hint: Option<&Path>) -> OpenFileDialogResult {
+    pub(super) fn pick_open_wav_file(initial_dir_hint: Option<&Path>) -> OpenFileDialogResult {
         let initial_dir = resolve_open_file_initial_dir(initial_dir_hint);
         run_linux_file_dialog(
             "open WAV dialog",
@@ -1815,7 +1923,7 @@ mod linux_file {
         )
     }
 
-    pub fn pick_open_wav_files(initial_dir_hint: Option<&Path>) -> MultiFileDialogResult {
+    pub(super) fn pick_open_wav_files(initial_dir_hint: Option<&Path>) -> MultiFileDialogResult {
         let initial_dir = resolve_open_file_initial_dir(initial_dir_hint);
         run_linux_file_dialog(
             "multi-WAV open dialog",
@@ -1842,7 +1950,7 @@ mod linux_file {
         )
     }
 
-    pub fn pick_save_studio_project(
+    pub(super) fn pick_save_studio_project(
         initial_path: &str,
         default_project_name: &str,
     ) -> SaveFileDialogResult {
@@ -1873,38 +1981,19 @@ fn parse_linux_backend_output(
     stdout: &str,
     stderr: &str,
 ) -> FolderDialogResult {
-    match code {
-        Some(0) => {
-            let normalized = normalize_selected_folder_path(stdout);
-            if normalized.is_empty() {
-                FolderDialogResult::Error(format!(
-                    "Linux folder dialog ({backend_name}) returned an empty directory path."
-                ))
-            } else {
-                FolderDialogResult::Selected(normalized)
-            }
-        }
-        Some(1) => {
-            let trimmed = stderr.trim();
-            if stderr_indicates_display_error(trimmed) {
-                FolderDialogResult::Error(format!(
-                    "Linux folder dialog ({backend_name}) failed to open a graphical display: {trimmed}"
-                ))
-            } else {
-                FolderDialogResult::Cancelled
-            }
-        }
-        Some(5) if backend_name == "zenity" => FolderDialogResult::Cancelled,
-        other => {
-            let trimmed = stderr.trim();
-            let detail = if trimmed.is_empty() {
-                format!("exit status {other:?}")
-            } else {
-                trimmed.to_string()
-            };
+    if code == Some(0) {
+        let normalized = normalize_selected_folder_path(stdout);
+        if normalized.is_empty() {
             FolderDialogResult::Error(format!(
-                "Linux folder dialog ({backend_name}) failed: {detail}"
+                "Linux folder dialog ({backend_name}) returned an empty directory path."
             ))
+        } else {
+            FolderDialogResult::Selected(normalized)
+        }
+    } else {
+        match parse_linux_non_zero_outcome(backend_name, "folder dialog", code, stderr) {
+            NativeCancelOrError::Cancelled => FolderDialogResult::Cancelled,
+            NativeCancelOrError::Error(msg) => FolderDialogResult::Error(msg),
         }
     }
 }
@@ -1920,7 +2009,7 @@ mod linux_folder {
         build_zenity_folder_args, linux_backend_order, parse_linux_backend_output,
     };
 
-    pub fn pick_folder(initial_dir: Option<&Path>, title: &str) -> FolderDialogResult {
+    pub(super) fn pick_folder(initial_dir: Option<&Path>, title: &str) -> FolderDialogResult {
         let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok();
         let backends = linux_backend_order(desktop.as_deref());
         let mut missing_backends = Vec::new();
