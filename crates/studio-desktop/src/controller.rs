@@ -7,6 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
+use crate::audio::{
+    self, AudioOutputBackend, AuditionQuantizeMode, BeatGridMarker, DecodedPcmAudio,
+    MusicalGridConfig, MusicalPosition, NoopAudioBackend, PendingRegionTransition, PlaybackRegion,
+    PlaybackRequest,
+};
 #[cfg(test)]
 use crate::dialogs::DesktopDialogs;
 use crate::dialogs::{
@@ -1962,9 +1967,48 @@ impl Default for BatchWavImportState {
     }
 }
 
+/// Snapshot of local audio audition playback and queued transition state for the UI.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
+    )
+)]
+pub struct AuditionStatusView {
+    pub is_playing: bool,
+    pub sound_id: Option<String>,
+    pub active_region_id: Option<String>,
+    pub queued_region_id: Option<String>,
+    pub pending_transition_frame: Option<u64>,
+    pub pending_transition_progress: Option<f32>,
+    pub looped: bool,
+    pub quantize_mode: AuditionQuantizeMode,
+    pub current_frame: u64,
+    pub total_frames: u64,
+    pub progress: f32,
+    pub musical_position: Option<MusicalPosition>,
+    pub musical_position_label: Option<String>,
+    pub volume: f32,
+    pub last_error: Option<String>,
+}
+
 /// Pure-Rust view-model backing `MainWindow` without owning any domain logic.
 pub struct DesktopController {
     core: StudioCore,
+    audio_backend: Box<dyn AudioOutputBackend>,
+    audition_sound_id: Option<String>,
+    audition_active_region_id: Option<String>,
+    audition_loop_enabled: bool,
+    audition_is_looping_active: bool,
+    audition_quantize_mode: AuditionQuantizeMode,
+    audition_bridge_region_id: Option<String>,
+    smart_loop_grid_visible: bool,
+    audition_total_frames: u64,
+    audition_sample_rate: u32,
+    audition_grid: Option<MusicalGridConfig>,
+    audition_last_error: Option<String>,
     pub active_tab: i32,
     pub mixer_subview_mode: i32,
     pub mixer_preview_snapshot_id: String,
@@ -2037,8 +2081,13 @@ impl Default for DesktopController {
 }
 
 impl DesktopController {
-    /// Initializes `StudioCore` with a fresh Milestone 1 project ready for editing.
+    /// Initializes `StudioCore` with a headless `NoopAudioBackend` for deterministic tests.
     pub fn new() -> Self {
+        Self::with_audio_backend(Box::new(NoopAudioBackend::new()))
+    }
+
+    /// Initializes `StudioCore` with an explicit audio output backend (`CpalAudioBackend` in GUI).
+    pub fn with_audio_backend(audio_backend: Box<dyn AudioOutputBackend>) -> Self {
         let mut core = StudioCore::new();
         core.create_project("Untitled Project");
         let is_dirty = core.history_state().is_dirty_from_saved;
@@ -2051,6 +2100,18 @@ impl DesktopController {
 
         let mut controller = Self {
             core,
+            audio_backend,
+            audition_sound_id: None,
+            audition_active_region_id: None,
+            audition_loop_enabled: false,
+            audition_is_looping_active: false,
+            audition_quantize_mode: AuditionQuantizeMode::default(),
+            audition_bridge_region_id: None,
+            smart_loop_grid_visible: true,
+            audition_total_frames: 0,
+            audition_sample_rate: 0,
+            audition_grid: None,
+            audition_last_error: None,
             active_tab: TAB_BUSES,
             mixer_subview_mode: MIXER_SUBVIEW_CONSOLE,
             mixer_preview_snapshot_id: String::new(),
@@ -2595,6 +2656,7 @@ impl DesktopController {
                 self.refresh_snapshot(format!("Undid: {}", outcome.action_label), false);
                 self.follow_rename_history(&outcome.action_label, true);
                 self.reconcile_forms_after_history_change();
+                self.reconcile_audition_after_snapshot_change();
             }
             Err(OperationError::NothingToUndo) => {
                 self.sync_dirty_from_core();
@@ -2615,6 +2677,7 @@ impl DesktopController {
                 self.refresh_snapshot(format!("Redid: {}", outcome.action_label), false);
                 self.follow_rename_history(&outcome.action_label, false);
                 self.reconcile_forms_after_history_change();
+                self.reconcile_audition_after_snapshot_change();
             }
             Err(OperationError::NothingToRedo) => {
                 self.sync_dirty_from_core();
@@ -2625,6 +2688,7 @@ impl DesktopController {
     }
 
     pub fn new_project(&mut self) {
+        self.stop_audition();
         self.core.create_project("Untitled Project");
         self.mixer_preview_snapshot_id.clear();
         self.project_path_input.clear();
@@ -2660,6 +2724,7 @@ impl DesktopController {
         }
         match self.core.open_project_file(&cleaned) {
             Ok(_) => {
+                self.stop_audition();
                 self.mixer_preview_snapshot_id.clear();
                 self.project_path_input = cleaned.clone();
                 self.export_preview_title =
@@ -2680,6 +2745,7 @@ impl DesktopController {
     fn reload_active_project_from_disk(&mut self, path: &Path) {
         match self.core.open_project_file(path) {
             Ok(_) => {
+                self.stop_audition();
                 let path_display = path.to_string_lossy().into_owned();
                 let filename = path
                     .file_name()
@@ -4470,6 +4536,18 @@ impl DesktopController {
         if self.sound_form.smart_loop_selected_region_id.as_deref() == Some(trimmed) {
             self.clear_smart_loop_region_draft();
         }
+        if self.audition_bridge_region_id.as_deref() == Some(trimmed) {
+            self.audition_bridge_region_id = None;
+        }
+        if self.audition_sound_id.as_deref() == Some(self.sound_form.id.trim()) {
+            let state = self.audio_backend.playback_state();
+            if state.active_region_id.as_deref() == Some(trimmed)
+                || state.queued_region_id.as_deref() == Some(trimmed)
+                || self.audition_active_region_id.as_deref() == Some(trimmed)
+            {
+                self.stop_audition();
+            }
+        }
         self.set_status_info(format!("Removed SmartLoop region '{trimmed}'."));
     }
 
@@ -4504,6 +4582,18 @@ impl DesktopController {
                 let _ = self.load_smart_loop_region_draft(&outcome.new_id);
                 self.reload_music_fsm_after_cross_rename();
                 self.reload_selected_event_after_cross_rename();
+                if self.audition_sound_id.as_deref() == Some(sound_id.as_str()) {
+                    let state = self.audio_backend.playback_state();
+                    if state.active_region_id.as_deref() == Some(old_region_id.as_str())
+                        || state.queued_region_id.as_deref() == Some(old_region_id.as_str())
+                        || self.audition_active_region_id.as_deref() == Some(old_region_id.as_str())
+                    {
+                        self.stop_audition();
+                    }
+                }
+                if self.audition_bridge_region_id.as_deref() == Some(old_region_id.as_str()) {
+                    self.audition_bridge_region_id = Some(outcome.new_id.clone());
+                }
             }
             Err(err) => self.handle_operation_error(err),
         }
@@ -5161,10 +5251,14 @@ impl DesktopController {
     }
 
     pub fn remove_sound(&mut self, id: &str) {
+        let trimmed = id.trim().to_string();
         match self.core.remove_sound(id) {
             Ok(_) => {
+                if self.audition_sound_id.as_deref() == Some(trimmed.as_str()) {
+                    self.stop_audition();
+                }
                 self.finish_mutation(format!("Removed sound '{id}'."));
-                if self.sound_form.id.trim() == id.trim() {
+                if self.sound_form.id.trim() == trimmed {
                     if let Some(first_sound) = self.snapshot.sounds.first().map(|s| s.id.clone()) {
                         self.select_sound(&first_sound);
                     } else {
@@ -7322,8 +7416,20 @@ impl DesktopController {
     }
 
     pub fn remove_asset(&mut self, stem: &str) {
+        let trimmed = stem.trim();
+        let stop_active = self
+            .audition_sound_id
+            .as_deref()
+            .and_then(|sid| self.snapshot.sounds.iter().find(|s| s.id == sid))
+            .and_then(|s| s.asset_stem.as_deref())
+            .is_some_and(|s| s == trimmed);
         match self.core.remove_wav_asset(stem) {
-            Ok(_) => self.finish_mutation(format!("Removed WAV asset '{stem}'.")),
+            Ok(_) => {
+                if stop_active {
+                    self.stop_audition();
+                }
+                self.finish_mutation(format!("Removed WAV asset '{stem}'."));
+            }
             Err(err) => self.handle_operation_error(err),
         }
     }
@@ -9358,6 +9464,9 @@ impl DesktopController {
                 }
                 self.reload_music_fsm_after_cross_rename();
                 self.reload_selected_event_after_cross_rename();
+                if self.audition_sound_id.as_deref() == Some(old_id.as_str()) {
+                    self.stop_audition();
+                }
             }
             Err(err) => self.handle_operation_error(err),
         }
@@ -12727,6 +12836,626 @@ fn invalid_metadata_diagnostic(field_path: &str, message: String) -> DiagnosticV
         entity_id: "project".to_string(),
         field_path: field_path.to_string(),
         message,
+    }
+}
+
+const MAX_BEAT_GRID_MARKERS: usize = 128;
+
+impl DesktopController {
+    /// Stops any active local audio audition and resets transient playhead metadata.
+    pub fn stop_audition(&mut self) {
+        self.audio_backend.stop();
+        self.audition_sound_id = None;
+        self.audition_active_region_id = None;
+        self.audition_is_looping_active = false;
+        self.audition_total_frames = 0;
+        self.audition_sample_rate = 0;
+        self.audition_grid = None;
+        self.audition_last_error = None;
+    }
+
+    /// Sets master audition output volume (`[0.0, 1.0]`; non-finite values clamp to `0.0`).
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
+        )
+    )]
+    pub fn set_audition_volume(&mut self, volume: f32) {
+        self.audio_backend.set_volume(volume);
+    }
+
+    /// Sets the quantization mode used for live `SmartLoop` region switching.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
+        )
+    )]
+    pub fn set_audition_quantize_mode(&mut self, mode: AuditionQuantizeMode) {
+        self.audition_quantize_mode = mode;
+    }
+
+    /// Sets the default loop toggle for sound auditioning.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
+        )
+    )]
+    pub fn set_audition_loop_enabled(&mut self, looped: bool) {
+        self.audition_loop_enabled = looped;
+    }
+
+    /// Sets an optional `SmartLoop` bridge region used during quantized switches.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
+        )
+    )]
+    pub fn set_audition_bridge_region(&mut self, region_id: Option<&str>) {
+        self.audition_bridge_region_id = region_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(ToString::to_string);
+    }
+
+    /// Toggles visibility of beat/bar grid markers in the `SmartLoop` timeline view.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
+        )
+    )]
+    pub fn set_smart_loop_grid_visible(&mut self, visible: bool) {
+        self.smart_loop_grid_visible = visible;
+    }
+
+    /// Returns whether beat/bar grid markers are enabled for the `SmartLoop` timeline view.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
+        )
+    )]
+    pub fn smart_loop_grid_visible(&self) -> bool {
+        self.smart_loop_grid_visible
+    }
+
+    /// Auditions a `Leaf` or full `SmartLoop` WAV sound without mutating project state or history.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
+        )
+    )]
+    pub fn audition_sound(
+        &mut self,
+        sound_id: &str,
+        looped_override: Option<bool>,
+    ) -> Result<(), String> {
+        let trimmed = sound_id.trim();
+        let Some(sound) = self
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == trimmed)
+            .cloned()
+        else {
+            return self.fail_audition(format!("Sound '{trimmed}' was not found."));
+        };
+
+        if !sound.kind.owns_wav_asset() {
+            return self.fail_audition(format!(
+                "Cannot audition composite {:?} sound '{trimmed}' directly (only Leaf and SmartLoop sounds own WAV audio).",
+                sound.kind
+            ));
+        }
+
+        let decoded = match self.load_audition_wav(&sound) {
+            Ok(audio) => audio,
+            Err(msg) => return self.fail_audition(msg),
+        };
+        let frame_count = decoded.frame_count;
+        let sample_rate = decoded.sample_rate;
+        let region = match PlaybackRegion::full_track(frame_count) {
+            Ok(r) => r,
+            Err(err) => return self.fail_audition(err.to_string()),
+        };
+        let grid = self.build_grid_for_sound(&sound, sample_rate);
+        let gain = self.audition_bus_gain(&sound);
+        let looped = looped_override.unwrap_or(sound.is_loop || self.audition_loop_enabled);
+
+        let request = PlaybackRequest {
+            audio: std::sync::Arc::new(decoded),
+            region,
+            looped,
+            gain,
+            grid,
+            initial_transition: None,
+        };
+        if let Err(err) = self.audio_backend.play(request) {
+            return self.fail_audition(err.to_string());
+        }
+
+        self.audition_sound_id = Some(sound.id);
+        self.audition_active_region_id = None;
+        self.audition_is_looping_active = looped;
+        self.audition_total_frames = frame_count;
+        self.audition_sample_rate = sample_rate;
+        self.audition_grid = grid;
+        self.audition_last_error = None;
+        Ok(())
+    }
+
+    /// Auditions a `SmartLoop` region, queuing a live quantized switch when the same
+    /// `SmartLoop` is already playing and quantization is active.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
+        )
+    )]
+    pub fn audition_smart_loop_region(
+        &mut self,
+        sound_id: &str,
+        region_id: &str,
+        looped: bool,
+    ) -> Result<(), String> {
+        let trimmed_sound = sound_id.trim();
+        let trimmed_region = region_id.trim();
+        let state = self.audio_backend.playback_state();
+        let same_sound_playing =
+            state.is_playing && self.audition_sound_id.as_deref() == Some(trimmed_sound);
+
+        if same_sound_playing
+            && (self.audition_quantize_mode != AuditionQuantizeMode::Immediate
+                || state.pending_transition_frame.is_some())
+        {
+            let bridge = self
+                .audition_bridge_region_id
+                .clone()
+                .filter(|b| b != trimmed_region);
+            return self.audition_smart_loop_transition(
+                trimmed_sound,
+                trimmed_region,
+                bridge.as_deref(),
+                looped,
+            );
+        }
+
+        let Some(sound) = self
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == trimmed_sound && s.kind == SoundKind::SmartLoop)
+            .cloned()
+        else {
+            return self.fail_audition(format!("SmartLoop sound '{trimmed_sound}' was not found."));
+        };
+        let Some(region_spec) = self.resolve_smart_loop_region_spec(&sound, trimmed_region) else {
+            return self.fail_audition(format!(
+                "SmartLoop region '{trimmed_region}' was not found on '{trimmed_sound}'."
+            ));
+        };
+
+        let decoded = match self.load_audition_wav(&sound) {
+            Ok(audio) => audio,
+            Err(msg) => return self.fail_audition(msg),
+        };
+        let frame_count = decoded.frame_count;
+        let sample_rate = decoded.sample_rate;
+        let region = match PlaybackRegion::from_smart_loop(
+            trimmed_region,
+            region_spec.start_sample,
+            region_spec.end_sample,
+            region_spec.pre_entry,
+            region_spec.tail,
+            sample_rate,
+            frame_count,
+        ) {
+            Ok(r) => r,
+            Err(err) => return self.fail_audition(err.to_string()),
+        };
+
+        let grid = self.build_grid_for_sound(&sound, sample_rate);
+        let gain = self.audition_bus_gain(&sound);
+        let request = PlaybackRequest {
+            audio: std::sync::Arc::new(decoded),
+            region,
+            looped,
+            gain,
+            grid,
+            initial_transition: None,
+        };
+        if let Err(err) = self.audio_backend.play(request) {
+            return self.fail_audition(err.to_string());
+        }
+
+        self.audition_sound_id = Some(sound.id);
+        self.audition_active_region_id = Some(trimmed_region.to_string());
+        self.audition_is_looping_active = looped;
+        self.audition_total_frames = frame_count;
+        self.audition_sample_rate = sample_rate;
+        self.audition_grid = grid;
+        self.audition_last_error = None;
+        Ok(())
+    }
+
+    /// Queues a live quantized transition (with optional `bridge_region_id`) on an active
+    /// `SmartLoop`, or starts playback via the bridge/target directly when stopped.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
+        )
+    )]
+    pub fn audition_smart_loop_transition(
+        &mut self,
+        sound_id: &str,
+        target_region_id: &str,
+        bridge_region_id: Option<&str>,
+        looped: bool,
+    ) -> Result<(), String> {
+        let trimmed_sound = sound_id.trim();
+        let trimmed_target = target_region_id.trim();
+        let trimmed_bridge = bridge_region_id.map(str::trim).filter(|id| !id.is_empty());
+
+        let Some(sound) = self
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == trimmed_sound && s.kind == SoundKind::SmartLoop)
+            .cloned()
+        else {
+            return self.fail_audition(format!("SmartLoop sound '{trimmed_sound}' was not found."));
+        };
+        let Some(target_spec) = self.resolve_smart_loop_region_spec(&sound, trimmed_target) else {
+            return self.fail_audition(format!(
+                "SmartLoop target region '{trimmed_target}' was not found on '{trimmed_sound}'."
+            ));
+        };
+        let bridge_spec = match trimmed_bridge {
+            Some(bid) => {
+                let Some(spec) = self.resolve_smart_loop_region_spec(&sound, bid) else {
+                    return self.fail_audition(format!(
+                        "SmartLoop bridge region '{bid}' was not found on '{trimmed_sound}'."
+                    ));
+                };
+                Some((bid, spec))
+            }
+            None => None,
+        };
+
+        let state = self.audio_backend.playback_state();
+        if state.is_playing
+            && self.audition_sound_id.as_deref() == Some(trimmed_sound)
+            && self.audition_total_frames > 0
+            && self.audition_sample_rate > 0
+        {
+            let target_region = match PlaybackRegion::from_smart_loop(
+                trimmed_target,
+                target_spec.start_sample,
+                target_spec.end_sample,
+                target_spec.pre_entry,
+                target_spec.tail,
+                self.audition_sample_rate,
+                self.audition_total_frames,
+            ) {
+                Ok(r) => r,
+                Err(err) => return self.fail_audition(err.to_string()),
+            };
+            let bridge_region = match bridge_spec {
+                Some((bid, spec)) => match PlaybackRegion::from_smart_loop(
+                    bid,
+                    spec.start_sample,
+                    spec.end_sample,
+                    spec.pre_entry,
+                    spec.tail,
+                    self.audition_sample_rate,
+                    self.audition_total_frames,
+                ) {
+                    Ok(r) => Some(r),
+                    Err(err) => return self.fail_audition(err.to_string()),
+                },
+                None => None,
+            };
+
+            let transition = PendingRegionTransition {
+                target_region,
+                bridge_region,
+                quantize: self.audition_quantize_mode,
+                looped,
+            };
+            if let Err(err) = self.audio_backend.queue_region_transition(transition) {
+                return self.fail_audition(err.to_string());
+            }
+            self.audition_is_looping_active = looped;
+            self.audition_last_error = None;
+            return Ok(());
+        }
+
+        // Not actively playing this SmartLoop yet: start cleanly with bridge -> target or target.
+        let decoded = match self.load_audition_wav(&sound) {
+            Ok(audio) => audio,
+            Err(msg) => return self.fail_audition(msg),
+        };
+        let frame_count = decoded.frame_count;
+        let sample_rate = decoded.sample_rate;
+        let target_region = match PlaybackRegion::from_smart_loop(
+            trimmed_target,
+            target_spec.start_sample,
+            target_spec.end_sample,
+            target_spec.pre_entry,
+            target_spec.tail,
+            sample_rate,
+            frame_count,
+        ) {
+            Ok(r) => r,
+            Err(err) => return self.fail_audition(err.to_string()),
+        };
+
+        let (initial_region, initial_looped, initial_transition, initial_active_id) =
+            if let Some((bid, spec)) = bridge_spec {
+                let bridge_region = match PlaybackRegion::from_smart_loop(
+                    bid,
+                    spec.start_sample,
+                    spec.end_sample,
+                    spec.pre_entry,
+                    spec.tail,
+                    sample_rate,
+                    frame_count,
+                ) {
+                    Ok(r) => r,
+                    Err(err) => return self.fail_audition(err.to_string()),
+                };
+                let pending = PendingRegionTransition {
+                    target_region,
+                    bridge_region: None,
+                    quantize: AuditionQuantizeMode::RegionEnd,
+                    looped,
+                };
+                (bridge_region, false, Some(pending), bid.to_string())
+            } else {
+                (target_region, looped, None, trimmed_target.to_string())
+            };
+
+        let grid = self.build_grid_for_sound(&sound, sample_rate);
+        let gain = self.audition_bus_gain(&sound);
+        let request = PlaybackRequest {
+            audio: std::sync::Arc::new(decoded),
+            region: initial_region,
+            looped: initial_looped,
+            gain,
+            grid,
+            initial_transition,
+        };
+        if let Err(err) = self.audio_backend.play(request) {
+            return self.fail_audition(err.to_string());
+        }
+
+        self.audition_sound_id = Some(sound.id);
+        self.audition_active_region_id = Some(initial_active_id);
+        self.audition_is_looping_active = looped;
+        self.audition_total_frames = frame_count;
+        self.audition_sample_rate = sample_rate;
+        self.audition_grid = grid;
+        self.audition_last_error = None;
+        Ok(())
+    }
+
+    /// Returns a live telemetry snapshot of audition playback, quantized triggers, and meter position.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
+        )
+    )]
+    pub fn audition_status(&mut self) -> AuditionStatusView {
+        let state = self.audio_backend.playback_state();
+        if !state.is_playing && self.audition_sound_id.is_some() {
+            // Stream finished naturally; keep last_error if any.
+            self.audition_sound_id = None;
+            self.audition_active_region_id = None;
+            self.audition_is_looping_active = false;
+        } else if let Some(ref active_id) = state.active_region_id {
+            self.audition_active_region_id = Some(active_id.clone());
+        }
+
+        let total_frames = self.audition_total_frames;
+        let progress = if total_frames > 0 && state.is_playing {
+            (state.current_frame as f64 / total_frames as f64).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        let pending_transition_progress = state.pending_transition_frame.and_then(|tf| {
+            (total_frames > 0).then(|| (tf as f64 / total_frames as f64).clamp(0.0, 1.0) as f32)
+        });
+        let musical_position = if state.is_playing {
+            self.audition_grid
+                .as_ref()
+                .map(|grid| audio::frame_to_musical_position(state.current_frame, grid))
+        } else {
+            None
+        };
+        let musical_position_label = musical_position.map(MusicalPosition::format_bar_beat_tick);
+
+        AuditionStatusView {
+            is_playing: state.is_playing,
+            sound_id: self.audition_sound_id.clone(),
+            active_region_id: state
+                .active_region_id
+                .or_else(|| self.audition_active_region_id.clone()),
+            queued_region_id: state.queued_region_id,
+            pending_transition_frame: state.pending_transition_frame,
+            pending_transition_progress,
+            looped: self.audition_is_looping_active,
+            quantize_mode: self.audition_quantize_mode,
+            current_frame: state.current_frame,
+            total_frames,
+            progress,
+            musical_position,
+            musical_position_label,
+            volume: self.audio_backend.volume(),
+            last_error: self.audition_last_error.clone(),
+        }
+    }
+
+    /// Computes normalized beat/bar grid markers for the currently selected `SmartLoop` sound.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "wired to Slint audition & beat-grid UI in Milestone 10.2"
+        )
+    )]
+    pub fn smart_loop_beat_grid(&self) -> Vec<BeatGridMarker> {
+        if !self.smart_loop_grid_visible
+            || self.sound_form.kind_index != SOUND_KIND_SMART_LOOP_INDEX
+        {
+            return Vec::new();
+        }
+        let bpm = match parse_optional_f64(&self.sound_form.smart_loop_bpm, "BPM") {
+            Ok(Some(v)) if v.is_finite() && v > 0.0 => v,
+            _ => return Vec::new(),
+        };
+        let beats_per_bar =
+            match parse_optional_f64(&self.sound_form.smart_loop_beats_per_bar, "Beats per bar") {
+                Ok(Some(v)) if v.is_finite() && v >= 1.0 => v.round() as u32,
+                _ => 4,
+            };
+        let timeline = self.smart_loop_timeline_view();
+        let Some(sample_rate) = timeline.wav_sample_rate.filter(|&sr| sr > 0) else {
+            return Vec::new();
+        };
+        let total_frames = timeline
+            .wav_frames
+            .unwrap_or_else(|| timeline.total_samples.max(0.0).round() as u64);
+        if total_frames == 0 {
+            return Vec::new();
+        }
+        let ppqn = self
+            .snapshot
+            .sequencer
+            .map_or(960u32, |seq| u32::from(seq.ppqn.as_u16()));
+        let Ok(grid) = MusicalGridConfig::new(bpm, beats_per_bar, ppqn, sample_rate) else {
+            return Vec::new();
+        };
+        audio::compute_beat_grid_markers(total_frames, &grid, MAX_BEAT_GRID_MARKERS)
+    }
+
+    fn fail_audition(&mut self, message: String) -> Result<(), String> {
+        self.audition_last_error = Some(message.clone());
+        Err(message)
+    }
+
+    fn load_audition_wav(&self, sound: &SoundView) -> Result<DecodedPcmAudio, String> {
+        let raw_source = if !sound.source_path.trim().is_empty() {
+            sound.source_path.trim()
+        } else {
+            let effective_stem = sound.asset_stem.as_deref().unwrap_or(sound.id.as_str());
+            self.core
+                .project()
+                .and_then(|p| p.assets.get(effective_stem))
+                .and_then(|a| a.source_path.as_deref())
+                .filter(|p| !p.trim().is_empty())
+                .ok_or_else(|| format!("Sound '{}' has no local WAV source path.", sound.id))?
+        };
+        let resolved = studio_core::scenegrid::export::resolve_asset_source_path(
+            raw_source,
+            self.project_dir(),
+        );
+        audio::decode_wav_file_to_pcm(&resolved).map_err(|err| err.to_string())
+    }
+
+    fn audition_bus_gain(&self, sound: &SoundView) -> f32 {
+        let Some(bus_id) = sound.bus_id.as_deref() else {
+            return 1.0;
+        };
+        self.snapshot
+            .buses
+            .iter()
+            .find(|b| b.id == bus_id)
+            .and_then(|b| b.gain)
+            .map_or(1.0, |g| (g as f32).clamp(0.0, 2.0))
+    }
+
+    fn build_grid_for_sound(
+        &self,
+        sound: &SoundView,
+        sample_rate: u32,
+    ) -> Option<MusicalGridConfig> {
+        let sl = sound.smart_loop.as_ref()?;
+        let bpm = sl.bpm.filter(|v| v.is_finite() && *v > 0.0)?;
+        let beats_per_bar = sl
+            .beats_per_bar
+            .filter(|v| v.is_finite() && *v >= 1.0)
+            .map_or(4, |v| v.round() as u32);
+        let ppqn = self
+            .snapshot
+            .sequencer
+            .map_or(960u32, |seq| u32::from(seq.ppqn.as_u16()));
+        MusicalGridConfig::new(bpm, beats_per_bar, ppqn, sample_rate).ok()
+    }
+
+    fn resolve_smart_loop_region_spec(
+        &self,
+        sound: &SoundView,
+        region_id: &str,
+    ) -> Option<SmartLoopRegion> {
+        if self.sound_form.kind_index == SOUND_KIND_SMART_LOOP_INDEX
+            && self.sound_form.id.trim() == sound.id
+            && let Some(region) = self.sound_form.smart_loop_regions.get(region_id)
+        {
+            return Some(*region);
+        }
+        sound
+            .smart_loop
+            .as_ref()
+            .and_then(|sl| sl.regions.get(region_id))
+            .copied()
+            .map(Into::into)
+    }
+
+    fn reconcile_audition_after_snapshot_change(&mut self) {
+        let Some(ref active_sound_id) = self.audition_sound_id else {
+            return;
+        };
+        let Some(sound) = self
+            .snapshot
+            .sounds
+            .iter()
+            .find(|s| s.id == *active_sound_id)
+        else {
+            self.stop_audition();
+            return;
+        };
+        if sound.kind == SoundKind::SmartLoop {
+            let state = self.audio_backend.playback_state();
+            let regions = sound.smart_loop.as_ref().map(|sl| &sl.regions);
+            let active_missing = state
+                .active_region_id
+                .as_deref()
+                .is_some_and(|rid| regions.is_none_or(|map| !map.contains_key(rid)));
+            let queued_missing = state
+                .queued_region_id
+                .as_deref()
+                .is_some_and(|rid| regions.is_none_or(|map| !map.contains_key(rid)));
+            if active_missing || queued_missing {
+                self.stop_audition();
+            }
+        }
     }
 }
 
@@ -26680,5 +27409,224 @@ mod tests {
         ctrl.active_tab = TAB_BUSES;
         ctrl.navigate_to_diagnostic(proj_idx);
         assert_eq!(ctrl.active_tab, TAB_MUSIC_FSM);
+    }
+
+    fn write_test_pcm16_wav(
+        path: &Path,
+        sample_rate: u32,
+        channels: u16,
+        frames: usize,
+        value: i16,
+    ) {
+        let block_align = channels * 2;
+        let byte_rate = sample_rate * u32::from(block_align);
+        let data_bytes = frames * usize::from(block_align);
+        let mut out = Vec::with_capacity(44 + data_bytes);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&((36 + data_bytes) as u32).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&channels.to_le_bytes());
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&byte_rate.to_le_bytes());
+        out.extend_from_slice(&block_align.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&(data_bytes as u32).to_le_bytes());
+        for _ in 0..(frames * usize::from(channels)) {
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        fs::write(path, out).expect("write test wav");
+    }
+
+    #[test]
+    fn audition_leaf_smart_loop_quantized_transition_grid_and_no_history_side_effects() {
+        let temp_dir = temp_dir("m10_1_audition");
+        fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let wav_path = temp_dir.join("music_loop.wav");
+        // 4 seconds @ 48 kHz, 120 BPM => 24,000 frames/beat, 96,000 frames/bar (2 bars total)
+        write_test_pcm16_wav(&wav_path, 48_000, 1, 192_000, 16_384);
+
+        let (backend, control) = NoopAudioBackend::new_test_controlled();
+        let mut ctrl = DesktopController::with_audio_backend(Box::new(backend));
+
+        // Seed bus, leaf sound, composite container, and SmartLoop sound
+        ctrl.bus_form.id = "music".to_string();
+        ctrl.bus_form.gain = "0.8".to_string();
+        ctrl.save_bus();
+
+        ctrl.sound_form.kind_index = SOUND_KIND_LEAF_INDEX;
+        ctrl.sound_form.id = "click".to_string();
+        ctrl.sound_form.bus_id = "music".to_string();
+        ctrl.sound_form.stem = "click".to_string();
+        ctrl.sound_form.source_path = wav_path.to_string_lossy().into_owned();
+        ctrl.save_sound();
+
+        ctrl.sound_form.kind_index = SOUND_KIND_CONTAINER_INDEX;
+        ctrl.sound_form.id = "comp_sfx".to_string();
+        ctrl.sound_form.bus_id = "music".to_string();
+        ctrl.sound_form.container_sources = vec![ContainerSourceItem::SoundId("click".to_string())];
+        ctrl.save_sound();
+
+        ctrl.reset_sound_form();
+        ctrl.sound_form.kind_index = SOUND_KIND_SMART_LOOP_INDEX;
+        ctrl.sound_form.id = "score".to_string();
+        ctrl.sound_form.bus_id = "music".to_string();
+        ctrl.sound_form.stem = "score".to_string();
+        ctrl.sound_form.source_path = wav_path.to_string_lossy().into_owned();
+        ctrl.sound_form.smart_loop_bpm = "120".to_string();
+        ctrl.sound_form.smart_loop_beats_per_bar = "4".to_string();
+        ctrl.sound_form.smart_loop_regions.insert(
+            "intro".to_string(),
+            SmartLoopRegion::from_samples(0, 96_000),
+        );
+        ctrl.sound_form.smart_loop_regions.insert(
+            "bridge".to_string(),
+            SmartLoopRegion::from_samples(96_000, 120_000),
+        );
+        ctrl.sound_form
+            .smart_loop_transition_regions
+            .insert("bridge".to_string());
+        ctrl.sound_form.smart_loop_regions.insert(
+            "main".to_string(),
+            SmartLoopRegion::from_samples(120_000, 192_000),
+        );
+        ctrl.save_sound();
+        assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+
+        let proj_path = temp_dir.join("project.studio.json");
+        assert!(ctrl.save_project_as_to_path(&proj_path.to_string_lossy()));
+        let saved_undo_label = ctrl.history_state().undo_label;
+        assert!(!ctrl.has_unsaved_changes);
+
+        // Beat grid markers respect visibility toggle
+        assert!(ctrl.smart_loop_grid_visible());
+        assert!(!ctrl.smart_loop_beat_grid().is_empty());
+        assert_eq!(ctrl.smart_loop_beat_grid().len(), 9);
+        ctrl.set_smart_loop_grid_visible(false);
+        assert!(!ctrl.smart_loop_grid_visible());
+        assert!(ctrl.smart_loop_beat_grid().is_empty());
+        ctrl.set_smart_loop_grid_visible(true);
+
+        // Composite sounds are cleanly rejected
+        assert!(ctrl.audition_sound("comp_sfx", None).is_err());
+        assert!(ctrl.audition_status().last_error.is_some());
+
+        // Volume clamping
+        ctrl.set_audition_volume(-0.5);
+        assert_eq!(control.volume(), 0.0);
+        ctrl.set_audition_volume(1.8);
+        assert_eq!(control.volume(), 1.0);
+        ctrl.set_audition_volume(f32::NAN);
+        assert_eq!(control.volume(), 0.0);
+        ctrl.set_audition_volume(0.75);
+        assert!((control.volume() - 0.75).abs() < 1e-6);
+
+        // Audition leaf sound respecting set_audition_loop_enabled when override is None
+        ctrl.set_audition_loop_enabled(true);
+        ctrl.audition_sound("click", None).unwrap();
+        assert!(ctrl.audition_status().looped);
+        ctrl.set_audition_loop_enabled(false);
+        ctrl.audition_sound("click", Some(false)).unwrap();
+        let st = ctrl.audition_status();
+        assert!(st.is_playing);
+        assert_eq!(st.sound_id.as_deref(), Some("click"));
+        assert!(!st.looped);
+        assert!((st.volume - 0.75).abs() < 1e-6);
+
+        // Audition full SmartLoop
+        ctrl.audition_sound("score", Some(true)).unwrap();
+        let st_full = ctrl.audition_status();
+        assert!(st_full.is_playing);
+        assert_eq!(st_full.sound_id.as_deref(), Some("score"));
+        assert_eq!(st_full.musical_position_label.as_deref(), Some("Bar 1.1.0"));
+
+        // Audition SmartLoop region directly (immediate since previous wasn't same region)
+        ctrl.stop_audition();
+        ctrl.set_audition_quantize_mode(AuditionQuantizeMode::NextBeat);
+        ctrl.set_audition_bridge_region(Some("bridge"));
+        ctrl.audition_smart_loop_region("score", "intro", true)
+            .unwrap();
+        assert_eq!(
+            ctrl.audition_status().active_region_id.as_deref(),
+            Some("intro")
+        );
+
+        // Advance 12,000 frames (half a beat into bar 1)
+        let _ = control.advance_frames(12_000);
+        let mid = ctrl.audition_status();
+        assert_eq!(mid.musical_position_label.as_deref(), Some("Bar 1.1.480"));
+
+        // Request another region while playing -> queues live quantized transition via bridge
+        ctrl.audition_smart_loop_region("score", "main", true)
+            .unwrap();
+        let queued = ctrl.audition_status();
+        assert_eq!(queued.queued_region_id.as_deref(), Some("main"));
+        assert_eq!(queued.pending_transition_frame, Some(24_000));
+        assert!(queued.pending_transition_progress.is_some());
+
+        // Advance across beat 2 -> enters bridge first, clears queued trigger
+        let _ = control.advance_frames(15_000);
+        let on_bridge = ctrl.audition_status();
+        assert_eq!(on_bridge.active_region_id.as_deref(), Some("bridge"));
+        assert_eq!(on_bridge.queued_region_id, None);
+        assert_eq!(on_bridge.pending_transition_frame, None);
+
+        // Advance past bridge -> enters main
+        let _ = control.advance_frames(25_000);
+        assert_eq!(
+            ctrl.audition_status().active_region_id.as_deref(),
+            Some("main")
+        );
+
+        // Audition operations NEVER dirty project or add undo history entries
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.history_state().undo_label, saved_undo_label);
+
+        // Lifecycle auto-stop on remove_smart_loop_region (queued region)
+        ctrl.audition_smart_loop_transition("score", "intro", None, true)
+            .unwrap();
+        assert_eq!(
+            ctrl.audition_status().queued_region_id.as_deref(),
+            Some("intro")
+        );
+        ctrl.remove_smart_loop_region("intro");
+        assert!(!ctrl.audition_status().is_playing);
+
+        // Lifecycle auto-stop on remove_smart_loop_region (active region)
+        ctrl.audition_smart_loop_region("score", "main", true)
+            .unwrap();
+        assert!(ctrl.audition_status().is_playing);
+        ctrl.remove_smart_loop_region("main");
+        assert!(!ctrl.audition_status().is_playing);
+
+        // Lifecycle auto-stop on remove_sound
+        ctrl.audition_sound("click", Some(true)).unwrap();
+        assert!(ctrl.audition_status().is_playing);
+        ctrl.remove_sound("click");
+        assert!(!ctrl.audition_status().is_playing);
+
+        // Lifecycle auto-stop on open_project
+        ctrl.audition_sound("score", Some(true)).unwrap();
+        assert!(ctrl.audition_status().is_playing);
+        ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+        ctrl.open_project();
+        assert!(!ctrl.audition_status().is_playing);
+
+        // Lifecycle auto-stop on reload_from_disk
+        ctrl.audition_sound("score", Some(true)).unwrap();
+        assert!(ctrl.audition_status().is_playing);
+        ctrl.has_unsaved_changes = false;
+        assert!(ctrl.request_reload_project());
+        assert!(!ctrl.audition_status().is_playing);
+
+        // Lifecycle auto-stop on new_project
+        ctrl.audition_sound("score", Some(true)).unwrap();
+        assert!(ctrl.audition_status().is_playing);
+        ctrl.new_project();
+        assert!(!ctrl.audition_status().is_playing);
+
+        let _ = fs::remove_dir_all(&temp_dir);
     }
 }

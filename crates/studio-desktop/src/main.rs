@@ -1,6 +1,7 @@
 // Prevent console window in addition to Slint window in Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio;
 mod controller;
 mod dialogs;
 
@@ -2152,7 +2153,9 @@ fn run_batch_import_wavs_dialog_flow(
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let ctrl = Rc::new(RefCell::new(DesktopController::new()));
+    let ctrl = Rc::new(RefCell::new(DesktopController::with_audio_backend(
+        Box::new(audio::CpalAudioBackend::new()),
+    )));
     let dialog_open = Arc::new(AtomicBool::new(false));
     let ui = MainWindow::new()?;
     sync_state_to_ui(&ui, &ctrl.borrow());
