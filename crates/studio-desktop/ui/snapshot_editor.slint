@@ -8,6 +8,7 @@ import {
     ReferencePicker,
     RenameStrip,
     SectionCard,
+    SpotlightZone,
     StudioButton,
     StudioComboBox,
     StudioLineEdit,
@@ -17,6 +18,8 @@ import {
 import { RtpcBindingsSection } from "rtpc_editor.slint";
 
 export component SnapshotEditor inherits SectionCard {
+    callback request-scroll-to(length);
+
     WorkspaceHeader {
         title: "Snapshot Editor";
         subtitle: "Author bus gain, filter, and send overrides for mixer states and modifiers.";
@@ -26,111 +29,135 @@ export component SnapshotEditor inherits SectionCard {
         action-clicked => { AppActions.explorer-new-entity(3); }
     }
 
-    HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "Snapshot ID"; }
-        StudioLineEdit {
-            horizontal-stretch: 1;
-            min-width: 96px;
-            read-only: AppState.active-snapshot-id != "";
-            placeholder-text: "underwater";
-            text <=> AppState.snap-form-id;
+    SpotlightZone {
+        section-id: "snapshot.identity";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Snapshot ID"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 120px;
+                read-only: AppState.active-snapshot-id != "";
+                placeholder-text: "underwater";
+                text <=> AppState.snap-form-id;
+            }
         }
-        FieldLabel { text: "Bus ID"; width: 48px; }
-        ReferencePicker {
-            width: 136px;
-            horizontal-stretch: 0;
-            options: AppState.snap-bus-id-options;
-            current-index <=> AppState.snap-bus-id-index;
-            is-missing: AppState.snap-bus-id-missing;
-            selected(value) => { AppActions.pick-snapshot-bus-id(value); }
-        }
-        FieldLabel { text: "Gain"; width: 38px; }
-        StudioLineEdit {
-            width: 72px;
-            horizontal-stretch: 0;
-            monospace: true;
-            placeholder-text: "0.5";
-            text <=> AppState.snap-form-gain;
+
+        if AppState.active-snapshot-id != "" : RenameStrip {
+            label: "Rename Snap";
+            new-id <=> AppState.snap-rename-input;
+            rename-requested(new-id) => { AppActions.rename-snapshot(new-id); }
         }
     }
 
-    if AppState.active-snapshot-id != "" : RenameStrip {
-        label: "Rename Snap";
-        new-id <=> AppState.snap-rename-input;
-        rename-requested(new-id) => { AppActions.rename-snapshot(new-id); }
-    }
+    SpotlightZone {
+        section-id: "snapshot.bus_gain";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
 
-    HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "Filter Override"; }
-        StudioComboBox {
-            width: 144px;
-            model: ["inherit", "clear (null)", "lowpass", "highpass", "bandpass", "lowshelf", "highshelf", "peaking", "notch", "allpass", "reverb"];
-            current-index <=> AppState.snap-form-filter-type-index;
-            selected(_) => { AppActions.snapshot-filter-type-changed(self.current-index); }
-        }
-        Rectangle { horizontal-stretch: 1; }
-        StudioButton {
-            label: AppState.active-snapshot-id == "" ? "Create Snapshot" : "Save Bus Override";
-            icon: IconSet.Save;
-            variant: "primary";
-            compact: true;
-            clicked => { AppActions.save-snapshot-bus-override(); }
-        }
-        StudioButton {
-            label: "Remove Bus Override";
-            icon: IconSet.Trash2;
-            variant: "danger";
-            compact: true;
-            clicked => { AppActions.remove-snapshot-bus-gain(AppState.snap-form-id, AppState.snap-form-bus-id); }
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Bus ID"; }
+            ReferencePicker {
+                horizontal-stretch: 1;
+                min-width: 136px;
+                options: AppState.snap-bus-id-options;
+                current-index <=> AppState.snap-bus-id-index;
+                is-missing: AppState.snap-bus-id-missing;
+                selected(value) => { AppActions.pick-snapshot-bus-id(value); }
+            }
+            FieldLabel { text: "Gain"; width: 48px; }
+            StudioLineEdit {
+                width: 96px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "0.5";
+                text <=> AppState.snap-form-gain;
+            }
+            Rectangle { horizontal-stretch: 1; }
         }
     }
 
-    if AppState.snap-form-filter-type-index >= 2 && AppState.snap-form-filter-type-index <= 9 : HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "Frequency (Hz)"; }
-        StudioLineEdit {
-            width: 140px;
-            horizontal-stretch: 0;
-            monospace: true;
-            placeholder-text: "1000 Hz";
-            text <=> AppState.snap-form-filter-frequency;
-        }
-        FieldLabel { text: "Q (opt)"; width: 92px; }
-        StudioLineEdit {
-            width: 140px;
-            horizontal-stretch: 0;
-            monospace: true;
-            placeholder-text: "optional (> 0)";
-            text <=> AppState.snap-form-filter-q;
-        }
-        Rectangle { horizontal-stretch: 1; }
-    }
+    SpotlightZone {
+        section-id: "snapshot.bus_filter";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
 
-    if AppState.snap-form-filter-type-index == 10 : HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "Reverb Time (s)"; }
-        StudioLineEdit {
-            width: 140px;
-            horizontal-stretch: 0;
-            monospace: true;
-            placeholder-text: "default 2.0";
-            text <=> AppState.snap-form-filter-reverb-time;
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Filter Override"; }
+            StudioComboBox {
+                width: 144px;
+                model: ["inherit", "clear (null)", "lowpass", "highpass", "bandpass", "lowshelf", "highshelf", "peaking", "notch", "allpass", "reverb"];
+                current-index <=> AppState.snap-form-filter-type-index;
+                selected(_) => { AppActions.snapshot-filter-type-changed(self.current-index); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            StudioButton {
+                label: AppState.active-snapshot-id == "" ? "Create Snapshot" : "Save Bus Override";
+                icon: IconSet.Save;
+                variant: "primary";
+                compact: true;
+                clicked => { AppActions.save-snapshot-bus-override(); }
+            }
+            StudioButton {
+                label: "Remove Bus Override";
+                icon: IconSet.Trash2;
+                variant: "danger";
+                compact: true;
+                clicked => { AppActions.remove-snapshot-bus-gain(AppState.snap-form-id, AppState.snap-form-bus-id); }
+            }
         }
-        FieldLabel { text: "Reverb Decay"; width: 92px; }
-        StudioLineEdit {
-            width: 140px;
-            horizontal-stretch: 0;
-            monospace: true;
-            placeholder-text: "default 2.0";
-            text <=> AppState.snap-form-filter-reverb-decay;
+
+        if AppState.snap-form-filter-type-index >= 2 && AppState.snap-form-filter-type-index <= 9 : HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Frequency (Hz)"; }
+            StudioLineEdit {
+                width: 140px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "1000 Hz";
+                text <=> AppState.snap-form-filter-frequency;
+            }
+            FieldLabel { text: "Q (opt)"; width: 92px; }
+            StudioLineEdit {
+                width: 140px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "optional (> 0)";
+                text <=> AppState.snap-form-filter-q;
+            }
+            Rectangle { horizontal-stretch: 1; }
         }
-        Rectangle { horizontal-stretch: 1; }
+
+        if AppState.snap-form-filter-type-index == 10 : HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Reverb Time (s)"; }
+            StudioLineEdit {
+                width: 140px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "default 2.0";
+                text <=> AppState.snap-form-filter-reverb-time;
+            }
+            FieldLabel { text: "Reverb Decay"; width: 92px; }
+            StudioLineEdit {
+                width: 140px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "default 2.0";
+                text <=> AppState.snap-form-filter-reverb-decay;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
     }
 
     if AppState.active-snapshot-id != "" : SubPanel {
@@ -200,16 +227,21 @@ export component SnapshotEditor inherits SectionCard {
         }
     }
 
-    SubPanel {
-        VerticalLayout {
-            padding: Theme.space-sm;
-            spacing: 6px;
-            alignment: start;
+    SpotlightZone {
+        section-id: "snapshot.bus_sends";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
 
-            Text {
-                text: AppState.snap-form-id != "" && AppState.snap-form-bus-id != ""
-                    ? "Snapshot Bus Sends Overrides ('\{AppState.snap-form-id}' / '\{AppState.snap-form-bus-id}')"
-                    : "Snapshot Bus Sends Overrides";
+        SubPanel {
+            VerticalLayout {
+                padding: Theme.space-sm;
+                spacing: 6px;
+                alignment: start;
+
+                Text {
+                    text: AppState.snap-form-id != "" && AppState.snap-form-bus-id != ""
+                        ? "Snapshot Bus Sends Overrides ('\{AppState.snap-form-id}' / '\{AppState.snap-form-bus-id}')"
+                        : "Snapshot Bus Sends Overrides";
                 color: Theme.text-primary;
                 font-size: Theme.font-md;
                 font-weight: 700;
@@ -313,9 +345,15 @@ export component SnapshotEditor inherits SectionCard {
                 }
             }
         }
+        }
     }
 
-    RtpcBindingsSection {
+    SpotlightZone {
+        section-id: "snapshot.bus_rtpc";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
+        RtpcBindingsSection {
         meta: AppState.snap-rtpc-meta;
         bindings: AppState.snap-rtpc-bindings;
         preview: AppState.snap-rtpc-preview;
@@ -352,6 +390,7 @@ export component SnapshotEditor inherits SectionCard {
         canvas-resized(w, h) => { AppActions.rtpc-canvas-resized(1, w, h); }
         save-binding => { AppActions.rtpc-save-binding(1); }
         remove-binding(idx) => { AppActions.rtpc-remove-binding(1, idx); }
+    }
     }
 
     Text {

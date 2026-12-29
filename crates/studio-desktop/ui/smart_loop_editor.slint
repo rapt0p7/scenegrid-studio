@@ -7,6 +7,7 @@ import {
     IconButton,
     ReferencePicker,
     RenameStrip,
+    SpotlightZone,
     StudioButton,
     StudioCheckBox,
     StudioComboBox,
@@ -15,6 +16,8 @@ import {
 } from "components.slint";
 
 export component SmartLoopEditor inherits VerticalLayout {
+    callback request-scroll-to(length);
+
     spacing: Theme.space-sm;
     alignment: start;
 
@@ -28,7 +31,12 @@ export component SmartLoopEditor inherits VerticalLayout {
     private property <length> timeline-ruler-height: root.show-beat-grid ? 16px : 0px;
 
     // WAV ASSET & PLAYBACK
-    HorizontalLayout {
+    SpotlightZone {
+        section-id: "sound.leaf_source";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
+        HorizontalLayout {
         spacing: Theme.space-sm;
         cross-axis-alignment: center;
         FieldLabel { text: "WAV Source Path"; }
@@ -114,9 +122,15 @@ export component SmartLoopEditor inherits VerticalLayout {
             }
         }
     }
+    }
 
     // MUSICAL GRID & TIMING
-    SubPanel {
+    SpotlightZone {
+        section-id: "sound.smart_loop_timing";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
+        SubPanel {
         VerticalLayout {
             padding: Theme.space-sm;
             spacing: 6px;
@@ -179,6 +193,7 @@ export component SmartLoopEditor inherits VerticalLayout {
                 wrap: word-wrap;
             }
         }
+    }
     }
 
     // VISUAL REGION TIMELINE STRIP
@@ -536,7 +551,12 @@ export component SmartLoopEditor inherits VerticalLayout {
     }
 
     // REGIONS EDITOR
-    SubPanel {
+    SpotlightZone {
+        section-id: "sound.smart_loop_regions";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
+        SubPanel {
         VerticalLayout {
             padding: Theme.space-sm;
             spacing: 6px;
@@ -748,9 +768,15 @@ export component SmartLoopEditor inherits VerticalLayout {
             }
         }
     }
+    }
 
     // MAGNETS EDITOR (TRANSITION RULES)
-    SubPanel {
+    SpotlightZone {
+        section-id: "sound.smart_loop_magnets";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
+        SubPanel {
         VerticalLayout {
             padding: Theme.space-sm;
             spacing: 6px;
@@ -1013,5 +1039,6 @@ export component SmartLoopEditor inherits VerticalLayout {
                 }
             }
         }
+    }
     }
 }

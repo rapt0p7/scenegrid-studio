@@ -474,6 +474,7 @@ impl DesktopController {
 
     pub(crate) fn new_project(&mut self) {
         self.stop_audition();
+        self.clear_diagnostic_spotlight();
         self.core.create_project("Untitled Project");
         self.mixer_preview_snapshot_id.clear();
         self.project_path_input.clear();
@@ -510,6 +511,7 @@ impl DesktopController {
         match self.core.open_project_file(&cleaned) {
             Ok(_) => {
                 self.stop_audition();
+                self.clear_diagnostic_spotlight();
                 self.mixer_preview_snapshot_id.clear();
                 self.project_path_input = cleaned.clone();
                 self.export_preview_title =
@@ -531,6 +533,7 @@ impl DesktopController {
         match self.core.open_project_file(path) {
             Ok(_) => {
                 self.stop_audition();
+                self.clear_diagnostic_spotlight();
                 let path_display = path.to_string_lossy().into_owned();
                 let filename = path
                     .file_name()

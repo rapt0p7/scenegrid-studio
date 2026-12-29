@@ -26,12 +26,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     ui_bridge::sync_state_to_ui(&ui, &mut ctrl.borrow_mut());
 
     let audition_timer = Rc::new(slint::Timer::default());
-    ui_bridge::bind_all_actions(&ui, &ctrl, &audition_timer, &dialog_open);
+    let spotlight_timer = Rc::new(slint::Timer::default());
+    ui_bridge::bind_all_actions(&ui, &ctrl, &audition_timer, &spotlight_timer, &dialog_open);
 
     let run_result = ui.run();
-    // M10.2d: Explicitly stop the audition timer, drop pending dialog closures,
+    // M10.2d / M13.1: Explicitly stop timers, drop pending dialog closures,
     // and tear down the WASAPI cpal::Stream before TLS destruction on exit.
     audition_timer.stop();
+    spotlight_timer.stop();
     ui_bridge::clear_pending_dialog_completions();
     ctrl.borrow_mut().stop_audition();
     run_result?;

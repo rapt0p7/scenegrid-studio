@@ -1,6 +1,7 @@
 import { ComboBox } from "std-widgets.slint";
 import { Icon, IconSet, LucideIcon } from "icons.slint";
 import { Theme } from "theme.slint";
+import { AppState } from "types.slint";
 
 export component BadgePill inherits Rectangle {
     in property <string> label;
@@ -702,6 +703,152 @@ export component ReferencePicker inherits Rectangle {
             current-index <=> root.current-index;
             enabled: root.enabled;
             selected(value) => { root.selected(value); }
+        }
+    }
+}
+
+export component SpotlightZone inherits Rectangle {
+    in property <string> section-id: "";
+    in property <string> active-section-id: AppState.spotlight-section-id;
+    in property <int> spotlight-severity: AppState.spotlight-severity;
+    in property <float> spotlight-intensity: AppState.spotlight-intensity;
+    in property <float> spotlight-pill-opacity: AppState.spotlight-pill-opacity;
+    in property <string> spotlight-label: AppState.spotlight-label;
+    in property <int> spotlight-nonce: AppState.spotlight-nonce;
+    in property <int> spotlight-scroll-tick: AppState.spotlight-scroll-tick;
+    in property <length> content-spacing: Theme.space-sm;
+
+    callback dismiss-spotlight();
+    callback request-scroll-to(length);
+
+    private property <bool> is-active:
+        root.section-id != ""
+        && root.section-id == root.active-section-id
+        && root.spotlight-intensity > 0.01;
+    private property <float> alpha: clamp(root.spotlight-intensity, 0.0, 1.0);
+    private property <float> pill-alpha: clamp(root.spotlight-pill-opacity, 0.0, 1.0);
+    private property <color> accent-color:
+        root.spotlight-severity == 2
+            ? Theme.error
+            : (root.spotlight-severity == 1 ? Theme.warning : Theme.accent);
+    private property <color> tint-color:
+        root.spotlight-severity == 2
+            ? Theme.spotlight-error-bg
+            : (root.spotlight-severity == 1 ? Theme.spotlight-warning-bg : Theme.spotlight-info-bg);
+    private property <color> pill-bg:
+        root.spotlight-severity == 2
+            ? Theme.error-subtle
+            : (root.spotlight-severity == 1 ? Theme.warning-subtle : Theme.accent-subtle);
+
+    vertical-stretch: 0;
+    preferred-height: content-layout.preferred-height;
+    min-height: content-layout.min-height;
+    background: transparent;
+
+    changed spotlight-nonce => {
+        if root.is-active {
+            root.request-scroll-to(root.absolute-position.y);
+        }
+    }
+
+    changed spotlight-scroll-tick => {
+        if root.is-active {
+            root.request-scroll-to(root.absolute-position.y);
+        }
+    }
+
+    // Background glow halo (zero layout impact when active or inactive)
+    if root.is-active : Rectangle {
+        x: -4px;
+        y: -4px;
+        width: parent.width + 8px;
+        height: parent.height + 8px;
+        border-radius: Theme.radius-md;
+        background: root.tint-color.transparentize(1.0 - root.alpha);
+    }
+
+    content-layout := VerticalLayout {
+        spacing: root.content-spacing;
+        alignment: start;
+
+        @children
+    }
+
+    // Foreground non-blocking accent ring
+    if root.is-active : Rectangle {
+        x: -4px;
+        y: -4px;
+        width: parent.width + 8px;
+        height: parent.height + 8px;
+        border-radius: Theme.radius-md;
+        background: transparent;
+        border-width: 2px;
+        border-color: root.accent-color.with-alpha(root.alpha);
+    }
+
+    // Compact floating top-right callout pill with dismiss icon.
+    // Animate only color alpha (never Rectangle.opacity) so Slint never toggles
+    // an offscreen FBO layer, keeping the pill and label pixel-still.
+    if root.is-active && root.spotlight-label != "" : Rectangle {
+        private property <length> pill-width: ceil(pill-row.preferred-width / 1px) * 1px;
+
+        x: max(4px, parent.width - self.pill-width - 8px);
+        y: -10px;
+        width: self.pill-width;
+        height: 18px;
+        background: root.pill-bg.with-alpha(root.pill-alpha);
+        border-color: root.accent-color.with-alpha(root.pill-alpha);
+        border-width: 1px;
+        border-radius: Theme.radius-badge;
+
+        pill-row := HorizontalLayout {
+            padding-left: 5px;
+            padding-right: 3px;
+            spacing: 4px;
+            cross-axis-alignment: center;
+
+            LucideIcon {
+                icon: root.spotlight-severity == 2
+                    ? IconSet.CircleAlert
+                    : (root.spotlight-severity == 1 ? IconSet.TriangleAlert : IconSet.Info);
+                size: 10px;
+                stroke: root.accent-color.with-alpha(root.pill-alpha);
+                accessible-role: none;
+            }
+
+            Text {
+                text: root.spotlight-label;
+                color: root.accent-color.with-alpha(root.pill-alpha);
+                font-family: Theme.font-mono;
+                font-size: Theme.font-xs;
+                font-weight: 700;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                border-radius: Theme.radius-badge;
+                background: dismiss-touch.has-hover ? Theme.bg-hover.with-alpha(root.pill-alpha) : transparent;
+
+                dismiss-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.dismiss-spotlight(); }
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    cross-axis-alignment: center;
+
+                    LucideIcon {
+                        icon: IconSet.X;
+                        size: 10px;
+                        stroke: (dismiss-touch.has-hover ? Theme.text-primary : root.accent-color).with-alpha(root.pill-alpha);
+                        accessible-role: none;
+                    }
+                }
+            }
         }
     }
 }

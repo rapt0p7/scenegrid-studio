@@ -1798,11 +1798,16 @@ pub(crate) fn parse_smart_loop_region_from_field_path(
     field_path: &str,
     sound_id: &str,
 ) -> Option<String> {
-    let expected_prefix = format!("sounds.{sound_id}.smart_loop.regions.");
-    let rest = if let Some(stripped) = field_path.strip_prefix(&expected_prefix) {
+    let regions_prefix = format!("sounds.{sound_id}.smart_loop.regions.");
+    let transition_prefix = format!("sounds.{sound_id}.smart_loop.transition_regions.");
+    let rest = if let Some(stripped) = field_path.strip_prefix(&regions_prefix) {
         stripped
+    } else if let Some(stripped) = field_path.strip_prefix(&transition_prefix) {
+        stripped
+    } else if let Some((_, tail)) = field_path.split_once(".smart_loop.regions.") {
+        tail
     } else {
-        let (_, tail) = field_path.split_once(".smart_loop.regions.")?;
+        let (_, tail) = field_path.split_once(".smart_loop.transition_regions.")?;
         tail
     };
     let region_id = match rest.split_once('[') {
@@ -1811,6 +1816,57 @@ pub(crate) fn parse_smart_loop_region_from_field_path(
     };
     let trimmed = region_id.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+pub(crate) fn parse_indexed_segment_from_field_path(
+    field_path: &str,
+    marker: &str,
+) -> Option<usize> {
+    let (_, after_marker) = field_path.split_once(marker)?;
+    let (idx_str, _) = after_marker.split_once(']')?;
+    idx_str.parse::<usize>().ok()
+}
+
+pub(crate) fn parse_switch_entry_key_from_field_path(
+    field_path: &str,
+    sound_id: &str,
+) -> Option<String> {
+    let expected_prefix = format!("sounds.{sound_id}.switch.switches.");
+    let rest = if let Some(stripped) = field_path.strip_prefix(&expected_prefix) {
+        stripped
+    } else {
+        let (_, tail) = field_path.split_once(".switch.switches.")?;
+        tail
+    };
+    let trimmed = rest.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+pub(crate) fn parse_bus_send_target_from_field_path(
+    field_path: &str,
+    bus_id: &str,
+) -> Option<String> {
+    let expected_prefix = format!("buses.{bus_id}.sends.");
+    let rest = if let Some(stripped) = field_path.strip_prefix(&expected_prefix) {
+        stripped
+    } else {
+        let (_, tail) = field_path.split_once(".sends.")?;
+        tail
+    };
+    let trimmed = rest.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+pub(crate) fn parse_asset_stem_from_field_path(field_path: &str) -> Option<String> {
+    let rest = field_path
+        .strip_prefix("assets/")
+        .or_else(|| field_path.strip_prefix("assets."))?;
+    let stem = rest
+        .strip_suffix(".wav")
+        .or_else(|| rest.split('.').next())
+        .unwrap_or(rest)
+        .trim();
+    (!stem.is_empty()).then(|| stem.to_string())
 }
 
 pub(crate) fn parse_smart_loop_magnet_index_from_field_path(

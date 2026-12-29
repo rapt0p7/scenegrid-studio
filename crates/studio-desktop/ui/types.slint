@@ -336,6 +336,15 @@ export global AppState {
     in property <bool> explorer-assets-expanded: true;
     in property <bool> diagnostics-dock-expanded: false;
 
+    // Diagnostic section spotlight (M13.1 — updated only by sync_spotlight_only_to_ui)
+    in property <string> spotlight-section-id: "";
+    in property <int> spotlight-severity: 0;
+    in property <float> spotlight-intensity: 0.0;
+    in property <float> spotlight-pill-opacity: 0.0;
+    in property <string> spotlight-label: "";
+    in property <int> spotlight-nonce: 0;
+    in property <int> spotlight-scroll-tick: 0;
+
     in property <[ExplorerEntityRow]> explorer-buses: [];
     in property <[ExplorerEntityRow]> explorer-sounds: [];
     in property <[ExplorerEntityRow]> explorer-banks: [];
@@ -822,6 +831,7 @@ export global AppActions {
     callback select-tab(int);
     callback toggle-mixer-subview();
     callback navigate-to-diagnostic(int);
+    callback dismiss-diagnostic-spotlight();
     callback toggle-diagnostics-dock();
 
     callback set-explorer-filter(string);

@@ -7,6 +7,7 @@ import {
     IconButton,
     RenameStrip,
     SectionCard,
+    SpotlightZone,
     StudioButton,
     StudioCheckBox,
     StudioComboBox,
@@ -15,6 +16,8 @@ import {
 } from "components.slint";
 
 export component BankEditor inherits SectionCard {
+    callback request-scroll-to(length);
+
     WorkspaceHeader {
         title: "Bank Editor";
         subtitle: "Group leaf sounds into loadable runtime banks (map key is authoritative).";
@@ -24,70 +27,88 @@ export component BankEditor inherits SectionCard {
         action-clicked => { AppActions.explorer-new-entity(2); }
     }
 
-    HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "Bank Name / Key"; }
-        StudioLineEdit {
-            horizontal-stretch: 1;
-            min-width: 140px;
-            read-only: AppState.active-bank-id != "";
-            placeholder-text: "e.g. core";
-            text <=> AppState.bank-form-id;
+    SpotlightZone {
+        section-id: "bank.identity";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Bank Name / Key"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 140px;
+                read-only: AppState.active-bank-id != "";
+                placeholder-text: "e.g. core";
+                text <=> AppState.bank-form-id;
+            }
+        }
+
+        if AppState.active-bank-id != "" : RenameStrip {
+            label: "Rename Bank";
+            new-id <=> AppState.bank-rename-input;
+            rename-requested(new-id) => { AppActions.rename-bank(new-id); }
         }
     }
 
-    if AppState.active-bank-id != "" : RenameStrip {
-        label: "Rename Bank";
-        new-id <=> AppState.bank-rename-input;
-        rename-requested(new-id) => { AppActions.rename-bank(new-id); }
-    }
+    SpotlightZone {
+        section-id: "bank.sounds";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
 
-    HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "Sound IDs"; }
-        StudioLineEdit {
-            horizontal-stretch: 1;
-            min-width: 140px;
-            placeholder-text: "e.g. ping, boom";
-            text <=> AppState.bank-form-sounds;
-        }
-        StudioComboBox {
-            width: 150px;
-            model: AppState.available-sound-ids;
-            current-index <=> AppState.bank-sound-picker-index;
-            enabled: AppState.available-sound-ids.length > 0;
-        }
-        IconButton {
-            box-size: Theme.control-height;
-            icon-size: Theme.icon-sm;
-            icon: IconSet.Plus;
-            variant: "accent";
-            enabled: AppState.available-sound-ids.length > 0;
-            accessible-text: "Append sound ID";
-            clicked => {
-                if AppState.bank-sound-picker-index >= 0 && AppState.bank-sound-picker-index < AppState.available-sound-ids.length {
-                    AppActions.append-bank-sound(AppState.available-sound-ids[AppState.bank-sound-picker-index]);
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Sound IDs"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 140px;
+                placeholder-text: "e.g. ping, boom";
+                text <=> AppState.bank-form-sounds;
+            }
+            StudioComboBox {
+                width: 150px;
+                model: AppState.available-sound-ids;
+                current-index <=> AppState.bank-sound-picker-index;
+                enabled: AppState.available-sound-ids.length > 0;
+            }
+            IconButton {
+                box-size: Theme.control-height;
+                icon-size: Theme.icon-sm;
+                icon: IconSet.Plus;
+                variant: "accent";
+                enabled: AppState.available-sound-ids.length > 0;
+                accessible-text: "Append sound ID";
+                clicked => {
+                    if AppState.bank-sound-picker-index >= 0 && AppState.bank-sound-picker-index < AppState.available-sound-ids.length {
+                        AppActions.append-bank-sound(AppState.available-sound-ids[AppState.bank-sound-picker-index]);
+                    }
                 }
             }
         }
     }
 
-    HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        StudioCheckBox {
-            text: "Emit optional `id` matching bank key in exported JSON";
-            checked <=> AppState.emit-bank-id;
-            toggled => { AppActions.apply-export-settings(); }
-        }
-        Rectangle { horizontal-stretch: 1; }
-        StudioButton {
-            label: AppState.active-bank-id == "" ? "Create Bank" : "Save Bank";
-            icon: IconSet.Save;
-            variant: "primary";
-            clicked => { AppActions.save-bank(); }
+    SpotlightZone {
+        section-id: "bank.ram_quota";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            StudioCheckBox {
+                text: "Emit optional `id` matching bank key in exported JSON";
+                checked <=> AppState.emit-bank-id;
+                toggled => { AppActions.apply-export-settings(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            StudioButton {
+                label: AppState.active-bank-id == "" ? "Create Bank" : "Save Bank";
+                icon: IconSet.Save;
+                variant: "primary";
+                clicked => { AppActions.save-bank(); }
+            }
         }
     }
 

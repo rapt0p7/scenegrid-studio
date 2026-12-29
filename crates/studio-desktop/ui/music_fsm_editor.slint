@@ -8,6 +8,7 @@ import {
     ReferencePicker,
     RenameStrip,
     SectionCard,
+    SpotlightZone,
     StudioButton,
     StudioCheckBox,
     StudioComboBox,
@@ -17,6 +18,8 @@ import {
 } from "components.slint";
 
 export component MusicFsmEditor inherits SectionCard {
+    callback request-scroll-to(length);
+
     WorkspaceHeader {
         title: "Music FSM";
         subtitle: "Interactive music states, quantized transitions, global edges, and RTPC rules.";
@@ -37,7 +40,12 @@ export component MusicFsmEditor inherits SectionCard {
     }
 
     // EMPTY / DISABLED STATE
-    if !AppState.music-fsm-enabled : SubPanel {
+    if !AppState.music-fsm-enabled : SpotlightZone {
+        section-id: "music_fsm.global";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
+        SubPanel {
         VerticalLayout {
             padding: Theme.space-lg;
             spacing: Theme.space-md;
@@ -74,14 +82,20 @@ export component MusicFsmEditor inherits SectionCard {
             }
         }
     }
+    }
 
     // ACTIVE FSM WORKSPACE
     if AppState.music-fsm-enabled : VerticalLayout {
         spacing: Theme.space-sm;
         alignment: start;
 
-        // FSM HEADER CONTROLS
-        HorizontalLayout {
+        SpotlightZone {
+            section-id: "music_fsm.global";
+            dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+            request-scroll-to(y) => { root.request-scroll-to(y); }
+
+            // FSM HEADER CONTROLS
+            HorizontalLayout {
             spacing: Theme.space-sm;
             cross-axis-alignment: center;
             FieldLabel { text: "Initial State"; }
@@ -290,9 +304,15 @@ export component MusicFsmEditor inherits SectionCard {
                 }
             }
         }
+        }
 
         // MUSIC STATE EDITOR
-        SubPanel {
+        SpotlightZone {
+            section-id: "music_fsm.state";
+            dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+            request-scroll-to(y) => { root.request-scroll-to(y); }
+
+            SubPanel {
             VerticalLayout {
                 padding: Theme.space-sm;
                 spacing: 6px;
@@ -397,9 +417,15 @@ export component MusicFsmEditor inherits SectionCard {
                 }
             }
         }
+        }
 
         // EDGES EDITOR (PER-STATE OR GLOBAL)
-        SubPanel {
+        SpotlightZone {
+            section-id: AppState.music-fsm-edge-scope == 1 ? "music_fsm.global_edges" : "music_fsm.state_edges";
+            dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+            request-scroll-to(y) => { root.request-scroll-to(y); }
+
+            SubPanel {
             VerticalLayout {
                 padding: Theme.space-sm;
                 spacing: 6px;
@@ -785,6 +811,7 @@ export component MusicFsmEditor inherits SectionCard {
                     }
                 }
             }
+        }
         }
     }
 }

@@ -2654,3 +2654,876 @@ fn desktop_controller_switch_and_scatterer_diagnostics_and_navigate_to_diagnosti
     assert!(ctrl.sound_filter.is_empty());
     assert!(ctrl.explorer_filter.is_empty());
 }
+
+#[test]
+fn diagnostic_spotlight_exhaustive_116_code_coverage() {
+    use studio_core::operations::diagnostic_to_view;
+    use studio_core::scenegrid::validation::{
+        Diagnostic, DiagnosticCode, DiagnosticSeverity, EntityType,
+    };
+
+    assert_eq!(ALL_DIAGNOSTIC_CODES.len(), 116);
+
+    let mut seen_codes = std::collections::BTreeSet::new();
+    for code in ALL_DIAGNOSTIC_CODES {
+        // Exhaustive match guard: adding a 117th DiagnosticCode in studio-core becomes a compile error.
+        let (entity_type, field_path) = match code {
+            DiagnosticCode::EmptyIdentifier => (EntityType::Bus, "buses"),
+            DiagnosticCode::NoBusesDefined => (EntityType::Project, "buses"),
+            DiagnosticCode::MissingBusGain | DiagnosticCode::InvalidBusGain => {
+                (EntityType::Bus, "buses.master.gain")
+            }
+            DiagnosticCode::InvalidBusFilter => (EntityType::Bus, "buses.master.filter"),
+            DiagnosticCode::SelfBusSend | DiagnosticCode::InvalidSendGain => {
+                (EntityType::Bus, "buses.sfx.sends.master")
+            }
+            DiagnosticCode::UnknownBusReference => (EntityType::Bus, "buses.sfx.sends.missing"),
+            DiagnosticCode::CyclicBusSend => (EntityType::Bus, "buses.a.sends.b"),
+            DiagnosticCode::DeferredFeatureUnsupported => {
+                (EntityType::Event, "events.e.actions[0].type")
+            }
+            DiagnosticCode::InvalidSoundOption => {
+                (EntityType::Sound, "sounds.s.variation.pitch_var")
+            }
+            DiagnosticCode::MissingCompositeConfig => (EntityType::Sound, "sounds.s.container"),
+            DiagnosticCode::EmptyContainerSources
+            | DiagnosticCode::InvalidContainerRange
+            | DiagnosticCode::ContainerCrossBankChildren
+            | DiagnosticCode::ContainerRandomNoRepeatTwoSourcesQuirk
+            | DiagnosticCode::ContainerUnusedRangeQuirk => {
+                (EntityType::Sound, "sounds.s.container.sources")
+            }
+            DiagnosticCode::InvalidContainerSourceWeight => {
+                (EntityType::Sound, "sounds.s.container.sources[0].weight")
+            }
+            DiagnosticCode::CyclicSoundReference => {
+                (EntityType::Sound, "sounds.s.container.sources[0]")
+            }
+            DiagnosticCode::EmptyLayeredLayers
+            | DiagnosticCode::InvalidLayerOption
+            | DiagnosticCode::LayeredNonManifestSource
+            | DiagnosticCode::LayeredUnusedVolumeQuirk => {
+                (EntityType::Sound, "sounds.s.layered.layers[0].volume")
+            }
+            DiagnosticCode::ContainerUnusedTailQuirk
+            | DiagnosticCode::SwitchUnusedTailQuirk
+            | DiagnosticCode::SelfSoundTail => (EntityType::Sound, "sounds.s.tail"),
+            DiagnosticCode::EmptySwitchTargets | DiagnosticCode::InvalidSwitchHysteresis => {
+                (EntityType::Sound, "sounds.s.switch.hysteresis")
+            }
+            DiagnosticCode::ScattererForbiddenBusId => (EntityType::Sound, "sounds.s.bus_id"),
+            DiagnosticCode::EmptyScattererSources
+            | DiagnosticCode::InvalidScattererSpawnRate
+            | DiagnosticCode::InvalidScattererDistance
+            | DiagnosticCode::InvalidScattererMaxPolyphony
+            | DiagnosticCode::ScattererCrossBankChildren
+            | DiagnosticCode::ScattererUnusedVariationQuirk => {
+                (EntityType::Sound, "sounds.s.scatterer.spawn_rate")
+            }
+            DiagnosticCode::ScattererUnusedDuckingQuirk
+            | DiagnosticCode::DuckingTargetSidechainDisabled
+            | DiagnosticCode::InvalidDuckingConfig
+            | DiagnosticCode::DuckingMultiTargetIntensityQuirk
+            | DiagnosticCode::GhostDuckingRisk => (EntityType::Sound, "sounds.s.ducking"),
+            DiagnosticCode::ScattererSyncNonSmartLoop => (
+                EntityType::Sound,
+                "sounds.s.scatterer.sync.referenceTrackId",
+            ),
+            DiagnosticCode::InvalidQuantize => {
+                (EntityType::Sound, "sounds.s.smart_loop.magnets[0].quantize")
+            }
+            DiagnosticCode::EmptySmartLoopRegions | DiagnosticCode::InvalidSmartLoopRegion => {
+                (EntityType::Sound, "sounds.s.smart_loop.regions.intro[0]")
+            }
+            DiagnosticCode::InvalidSmartLoopOption | DiagnosticCode::SmartLoopMissingBpmQuirk => {
+                (EntityType::Sound, "sounds.s.smart_loop.bpm")
+            }
+            DiagnosticCode::InvalidSmartLoopMagnet => (
+                EntityType::Sound,
+                "sounds.s.smart_loop.magnets[0].crossfadeDuration",
+            ),
+            DiagnosticCode::UnknownSmartLoopRegion
+            | DiagnosticCode::SmartLoopRegionRoleMismatch => {
+                (EntityType::Sound, "sounds.s.smart_loop.regions.missing")
+            }
+            DiagnosticCode::SmartLoopSampleRateQuirk => (EntityType::Sound, "sounds.s.asset_stem"),
+            DiagnosticCode::EmptyMusicFsmStates | DiagnosticCode::MusicFsmMultiSmartLoopQuirk => {
+                (EntityType::Project, "music_fsm.states")
+            }
+            DiagnosticCode::UnknownMusicStateReference => {
+                (EntityType::MusicState, "music_fsm.initialState")
+            }
+            DiagnosticCode::MusicStateIdMismatch | DiagnosticCode::MusicFsmNonSmartLoop => {
+                (EntityType::MusicState, "music_fsm.states.explore.soundId")
+            }
+            DiagnosticCode::InvalidMusicFsmEdge
+            | DiagnosticCode::MusicFsmHysteresisIgnoredQuirk
+            | DiagnosticCode::MusicFsmEmptyConditionsQuirk => (
+                EntityType::MusicState,
+                "music_fsm.states.explore.edges[0].conditions",
+            ),
+            DiagnosticCode::MusicFsmGlobalEdgeSelfRetriggerQuirk => (
+                EntityType::MusicState,
+                "music_fsm.globalEdges[0].targetState",
+            ),
+            DiagnosticCode::MusicActionNonSmartLoop => {
+                (EntityType::Event, "events.e.actions[0].target")
+            }
+            DiagnosticCode::MusicTransitionDeadBlendModeQuirk
+            | DiagnosticCode::MusicTransitionOptionsDefaultInterruptableQuirk => (
+                EntityType::Event,
+                "events.e.actions[0].options.interruptable",
+            ),
+            DiagnosticCode::StartLoopTaggedCancelPendingQuirk => {
+                (EntityType::Event, "events.e.actions[0].tags")
+            }
+            DiagnosticCode::PlayStingerQuantizedTimingQuirk => {
+                (EntityType::Event, "events.e.actions[0].quantize")
+            }
+            DiagnosticCode::InvalidSpatialConfig | DiagnosticCode::ShadowedHasPanner => {
+                (EntityType::Sound, "sounds.s.spatial.refDistance")
+            }
+            DiagnosticCode::InvalidAssetStem
+            | DiagnosticCode::MissingAssetSpec
+            | DiagnosticCode::MismatchedAssetStem
+            | DiagnosticCode::DuplicateDestinationStem
+            | DiagnosticCode::LargeAssetWarning => (EntityType::Sound, "sounds.s.asset_stem"),
+            DiagnosticCode::InvalidWavMetadata
+            | DiagnosticCode::AssetSourceMissing
+            | DiagnosticCode::AssetSourceNotReadable
+            | DiagnosticCode::InvalidRiffWaveHeader
+            | DiagnosticCode::UnsupportedWavFormat
+            | DiagnosticCode::MalformedOrTruncatedPcmData => {
+                (EntityType::Asset, "assets.tone.source_path")
+            }
+            DiagnosticCode::ConflictingAliasLooping => {
+                (EntityType::Alias, "aliases.tone.isLooping")
+            }
+            DiagnosticCode::NoBanksDefined => (EntityType::Project, "banks"),
+            DiagnosticCode::BankIdMismatch => (EntityType::Bank, "banks.core.id"),
+            DiagnosticCode::EmptyBank | DiagnosticCode::DuplicateSoundInBank => {
+                (EntityType::Bank, "banks.core.sounds")
+            }
+            DiagnosticCode::UnknownBankReference => {
+                (EntityType::Event, "events.e.actions[0].target")
+            }
+            DiagnosticCode::UnknownSoundReference => (EntityType::Bank, "banks.core.sounds[0]"),
+            DiagnosticCode::UnknownSnapshotReference => {
+                (EntityType::Event, "events.e.actions[0].snapshotName")
+            }
+            DiagnosticCode::UnknownEventReference
+            | DiagnosticCode::SelfEventTrigger
+            | DiagnosticCode::CyclicEventTrigger
+            | DiagnosticCode::CancelPendingStopActiveVoicesQuirk => {
+                (EntityType::Event, "events.e.actions[0].target")
+            }
+            DiagnosticCode::SoundMissingFromBanks | DiagnosticCode::SoundInMultipleBanks => {
+                (EntityType::Sound, "banks")
+            }
+            DiagnosticCode::MissingSnapshotBusGain
+            | DiagnosticCode::InvalidSnapshotBusGain
+            | DiagnosticCode::RtpcMultiplicativeVeto => {
+                (EntityType::Snapshot, "snapshots.sn.buses.master.gain")
+            }
+            DiagnosticCode::InvalidSnapshotBusFilter => {
+                (EntityType::Snapshot, "snapshots.sn.buses.master.filter")
+            }
+            DiagnosticCode::InvalidSnapshotSendGain => {
+                (EntityType::Snapshot, "snapshots.sn.buses.sfx.sends.master")
+            }
+            DiagnosticCode::InvalidEventActionOption => {
+                (EntityType::Event, "events.e.actions[0].delay")
+            }
+            DiagnosticCode::UnsupportedMultiActionEventEdit => {
+                (EntityType::Event, "events.e.actions")
+            }
+            DiagnosticCode::InvalidRtpcParamConfig => {
+                (EntityType::RtpcParam, "rtpc_manifest.intensity.attack")
+            }
+            DiagnosticCode::RtpcParamLimitExceeded => (EntityType::Project, "rtpc_manifest"),
+            DiagnosticCode::UnknownRtpcParameter => {
+                (EntityType::Event, "events.e.actions[0].condition.param")
+            }
+            DiagnosticCode::InvalidRtpcBinding | DiagnosticCode::UnsupportedRtpcTarget => {
+                (EntityType::Sound, "sounds.s.rtpc.gain")
+            }
+            DiagnosticCode::RtpcBusBaseGainBelowUnity
+            | DiagnosticCode::BusRtpcNoopTargetQuirk
+            | DiagnosticCode::BusRtpcSendLevelWithoutStaticSendQuirk => {
+                (EntityType::Bus, "buses.master.rtpc.gain")
+            }
+            DiagnosticCode::ScattererUnusedRtpcQuirk
+            | DiagnosticCode::SoundRtpcUnsupportedTargetQuirk
+            | DiagnosticCode::SoundRtpcPanWithoutPannerQuirk => {
+                (EntityType::Sound, "sounds.s.rtpc.pan")
+            }
+            DiagnosticCode::InvalidExportSetting | DiagnosticCode::RamQuotaBreach => {
+                (EntityType::Project, "export_settings.ram_quota_mb")
+            }
+            DiagnosticCode::SourceDestinationCollision
+            | DiagnosticCode::ExportDirectoryCollision
+            | DiagnosticCode::PcmSizeCalculationFailure
+            | DiagnosticCode::StaleExportArtifact => (EntityType::Asset, "assets/tone.wav"),
+            DiagnosticCode::WriteOrCopyFailure => (EntityType::Project, "export_output_dir"),
+        };
+
+        let wire = diagnostic_code_as_str(code);
+        assert!(seen_codes.insert(wire), "duplicate code token {wire}");
+
+        let view = diagnostic_to_view(&Diagnostic {
+            severity: DiagnosticSeverity::Error,
+            code,
+            entity_type,
+            entity_id: "id".to_string(),
+            field_path: field_path.to_string(),
+            message: "msg".to_string(),
+        });
+        assert_eq!(
+            view.code, wire,
+            "diagnostic_code_as_str mismatch for {code:?}"
+        );
+        assert_eq!(
+            parse_diagnostic_code(&view.code),
+            Some(code),
+            "parse_diagnostic_code round-trip failed for {code:?}"
+        );
+        assert_eq!(parse_entity_type(&view.entity_type), Some(entity_type));
+
+        let section = resolve_diagnostic_spotlight_section(code, entity_type, field_path);
+        assert!(!section.as_str().is_empty());
+        assert!((0..=8).contains(&section.tab_index()));
+    }
+    assert_eq!(seen_codes.len(), 116);
+
+    // Multi-domain routing precision checks.
+    assert_eq!(
+        resolve_diagnostic_spotlight_section(
+            DiagnosticCode::NoBusesDefined,
+            EntityType::Project,
+            "buses"
+        ),
+        DiagnosticSpotlightSection::BusIdentity
+    );
+    assert_eq!(
+        resolve_diagnostic_spotlight_section(
+            DiagnosticCode::NoBanksDefined,
+            EntityType::Project,
+            "banks"
+        ),
+        DiagnosticSpotlightSection::BankIdentity
+    );
+    assert_eq!(
+        resolve_diagnostic_spotlight_section(
+            DiagnosticCode::RtpcParamLimitExceeded,
+            EntityType::Project,
+            "rtpc_manifest"
+        ),
+        DiagnosticSpotlightSection::RtpcParamIdentity
+    );
+    assert_eq!(
+        resolve_diagnostic_spotlight_section(
+            DiagnosticCode::RamQuotaBreach,
+            EntityType::Bank,
+            "banks.core"
+        ),
+        DiagnosticSpotlightSection::BankRamQuota
+    );
+    assert_eq!(
+        resolve_diagnostic_spotlight_section(
+            DiagnosticCode::InvalidExportSetting,
+            EntityType::Project,
+            "sequencer.ppqn"
+        ),
+        DiagnosticSpotlightSection::ProjectSequencer
+    );
+    assert_eq!(
+        resolve_diagnostic_spotlight_section(
+            DiagnosticCode::UnknownSmartLoopRegion,
+            EntityType::Sound,
+            "sounds.m.smart_loop.magnets[0].targetRegion"
+        ),
+        DiagnosticSpotlightSection::SoundSmartLoopMagnets
+    );
+    assert_eq!(
+        resolve_diagnostic_spotlight_section(
+            DiagnosticCode::UnknownSmartLoopRegion,
+            EntityType::Event,
+            "events.e.actions[0].targetRegion"
+        ),
+        DiagnosticSpotlightSection::EventActionMusicOptions
+    );
+    assert_eq!(
+        resolve_diagnostic_spotlight_section(
+            DiagnosticCode::UnknownRtpcParameter,
+            EntityType::MusicState,
+            "music_fsm.globalEdges[0].conditions[0].param"
+        ),
+        DiagnosticSpotlightSection::MusicFsmGlobalEdges
+    );
+    assert_eq!(
+        resolve_diagnostic_spotlight_section(
+            DiagnosticCode::UnknownRtpcParameter,
+            EntityType::Sound,
+            "sounds.sw.switch.switch_group"
+        ),
+        DiagnosticSpotlightSection::SoundSwitch
+    );
+    assert_eq!(
+        resolve_diagnostic_spotlight_section(
+            DiagnosticCode::InvalidEventActionOption,
+            EntityType::Event,
+            "events.e.actions[0].condition.hysteresis"
+        ),
+        DiagnosticSpotlightSection::EventActionCondition
+    );
+    assert_eq!(
+        resolve_diagnostic_spotlight_section(
+            DiagnosticCode::InvalidEventActionOption,
+            EntityType::Event,
+            "events.e.actions[0].options.crossfadeDuration"
+        ),
+        DiagnosticSpotlightSection::EventActionMusicOptions
+    );
+}
+
+#[test]
+fn diagnostic_jump_all_9_tabs_subitems_spotlight_and_fade_lifecycle() {
+    let root = temp_dir("diag-spotlight-all-tabs");
+    let wav_path = root.join("raw/music.wav");
+    fs::create_dir_all(wav_path.parent().unwrap()).unwrap();
+    fs::write(&wav_path, make_test_wav(1, 48_000, 16, 48_000)).unwrap();
+    let proj_path = root.join("spotlight.studio.json");
+
+    let mut ctrl = DesktopController::new();
+    ctrl.project_path_input = proj_path.to_string_lossy().into_owned();
+    ctrl.save_project_as();
+
+    // RTPC param
+    ctrl.rtpc_form = RtpcParamFormState {
+        id: "intensity".to_string(),
+        default_value: "0.0".to_string(),
+        attack: "100".to_string(),
+        release: "200".to_string(),
+    };
+    ctrl.save_rtpc_param();
+
+    // Buses
+    ctrl.bus_form = BusFormState {
+        id: "master".to_string(),
+        gain: "0.8".to_string(),
+        filter_type_index: 1,
+        filter_frequency: "1000".to_string(),
+        ..BusFormState::default()
+    };
+    ctrl.save_bus();
+    ctrl.bus_form = BusFormState {
+        id: "music".to_string(),
+        gain: "1.0".to_string(),
+        send_target: "master".to_string(),
+        send_gain: "0.5".to_string(),
+        sidechain_enabled: true,
+        ..BusFormState::default()
+    };
+    ctrl.save_bus();
+
+    // Add Bus RTPC binding on master.pan (bus no-op quirk)
+    ctrl.select_bus("master");
+    ctrl.select_rtpc_target(RtpcEditorContext::Bus, RtpcTargetProperty::Pan);
+    ctrl.bus_rtpc_draft.game_param = "intensity".to_string();
+    ctrl.save_rtpc_binding(RtpcEditorContext::Bus);
+
+    // Leaf sound
+    ctrl.sound_form = SoundFormState {
+        id: "leaf_a".to_string(),
+        bus_id: "music".to_string(),
+        source_path: "raw/music.wav".to_string(),
+        bank_id: "core".to_string(),
+        ..SoundFormState::default()
+    };
+    ctrl.save_sound();
+
+    // SmartLoop sound with 2 regions + 1 magnet
+    ctrl.start_new_sound();
+    ctrl.set_sound_kind_index(SOUND_KIND_SMART_LOOP_INDEX);
+    ctrl.sound_form.id = "track_a".to_string();
+    ctrl.sound_form.bus_id = "music".to_string();
+    ctrl.sound_form.source_path = "raw/music.wav".to_string();
+    ctrl.sound_form.bank_id = "core".to_string();
+    ctrl.sound_form.smart_loop_bpm = "120".to_string();
+    ctrl.sound_form.smart_loop_beats_per_bar = "4".to_string();
+    ctrl.sound_form.smart_loop_region_id_draft = "intro".to_string();
+    ctrl.sound_form.smart_loop_region_start_draft = "0".to_string();
+    ctrl.sound_form.smart_loop_region_end_draft = "24000".to_string();
+    ctrl.commit_smart_loop_region();
+    ctrl.sound_form.smart_loop_region_id_draft = "main".to_string();
+    ctrl.sound_form.smart_loop_region_start_draft = "24000".to_string();
+    ctrl.sound_form.smart_loop_region_end_draft = "48000".to_string();
+    ctrl.commit_smart_loop_region();
+    ctrl.pick_smart_loop_magnet_region("intro");
+    ctrl.pick_smart_loop_magnet_target_region("main");
+    ctrl.pick_smart_loop_magnet_cond_param("intensity");
+    ctrl.commit_smart_loop_magnet();
+    ctrl.save_sound();
+
+    // Container, Layered, Switch, Scatterer
+    ctrl.start_new_sound();
+    ctrl.set_sound_kind_index(SOUND_KIND_CONTAINER_INDEX);
+    ctrl.sound_form.id = "cnt_a".to_string();
+    ctrl.pick_container_source_id("leaf_a");
+    ctrl.commit_container_source();
+    ctrl.save_sound();
+
+    ctrl.start_new_sound();
+    ctrl.set_sound_kind_index(SOUND_KIND_LAYERED_INDEX);
+    ctrl.sound_form.id = "lyr_a".to_string();
+    ctrl.sound_form.bank_id = "core".to_string();
+    ctrl.pick_layered_layer_src("leaf_a");
+    ctrl.commit_layered_layer();
+    ctrl.save_sound();
+
+    ctrl.start_new_sound();
+    ctrl.set_sound_kind_index(SOUND_KIND_SWITCH_INDEX);
+    ctrl.sound_form.id = "sw_a".to_string();
+    ctrl.sound_form.switch_group = "intensity".to_string();
+    ctrl.sound_form.switch_entry_key_draft = "grass".to_string();
+    ctrl.pick_switch_entry_target("leaf_a");
+    ctrl.commit_switch_entry();
+    ctrl.save_sound();
+
+    ctrl.start_new_sound();
+    ctrl.set_sound_kind_index(SOUND_KIND_SCATTERER_INDEX);
+    ctrl.sound_form.id = "sct_a".to_string();
+    ctrl.pick_scatterer_source_id("leaf_a");
+    ctrl.commit_scatterer_source();
+    ctrl.sound_form.scatterer_sync_enabled = true;
+    ctrl.pick_scatterer_sync_reference_track("track_a");
+    ctrl.save_sound();
+
+    // Snapshot with bus override & send override
+    ctrl.snapshot_form = SnapshotFormState {
+        id: "calm".to_string(),
+        bus_id: "music".to_string(),
+        gain: "0.5".to_string(),
+        send_target: "master".to_string(),
+        send_mode_index: SNAP_SEND_MODE_MULTIPLY,
+        send_multiplier: "1.0".to_string(),
+        ..SnapshotFormState::default()
+    };
+    ctrl.save_snapshot_bus_override();
+    ctrl.save_snapshot_bus_send();
+
+    // Event with 2 actions
+    ctrl.event_form = EventFormState {
+        id: "evt_a".to_string(),
+        action_index: EVENT_ACTION_PLAY_INDEX,
+        target: "leaf_a".to_string(),
+        ..EventFormState::default()
+    };
+    ctrl.save_event_action();
+    ctrl.event_form = EventFormState {
+        id: "evt_a".to_string(),
+        action_index: EVENT_ACTION_PLAY_STINGER_INDEX,
+        target: "leaf_a".to_string(),
+        stinger_quantize_index: 2,
+        ..EventFormState::default()
+    };
+    ctrl.add_event_action();
+
+    // Music FSM with 1 state + 1 state edge + 1 global edge with condition
+    ctrl.enable_music_fsm();
+    ctrl.music_fsm_form.state_id = "explore".to_string();
+    ctrl.music_fsm_form.state_sound_id = "track_a".to_string();
+    ctrl.music_fsm_form.state_sequencer_region = "intro".to_string();
+    ctrl.save_music_state();
+    ctrl.select_music_state("explore");
+    ctrl.music_fsm_form.edge_target_state = "explore".to_string();
+    ctrl.music_fsm_form.cond_param_draft = "intensity".to_string();
+    ctrl.commit_music_fsm_condition();
+    ctrl.commit_music_fsm_edge();
+    ctrl.select_music_fsm_edge_scope(MUSIC_FSM_EDGE_SCOPE_GLOBAL);
+    ctrl.music_fsm_form.edge_target_state = "explore".to_string();
+    ctrl.music_fsm_form.cond_param_draft = "intensity".to_string();
+    ctrl.commit_music_fsm_condition();
+    ctrl.commit_music_fsm_edge();
+
+    ctrl.save_project();
+    assert!(!ctrl.has_unsaved_changes);
+    let history_before = ctrl.history_state();
+
+    // Helper pushing a diagnostic, jumping, and asserting spotlight invariants.
+    let mut expected_nonce = ctrl.spotlight_nonce;
+    let check_jump = |ctrl: &mut DesktopController,
+                      expected_nonce: &mut u64,
+                      diag: DiagnosticView,
+                      expected_tab: i32,
+                      expected_section: DiagnosticSpotlightSection,
+                      expected_badge: &str| {
+        ctrl.diagnostics.push(diag);
+        let idx = ctrl.diagnostics.len() - 1;
+        ctrl.navigate_to_diagnostic(idx);
+        *expected_nonce += 1;
+        assert_eq!(
+            ctrl.active_tab, expected_tab,
+            "tab for {expected_section:?}"
+        );
+        assert_eq!(ctrl.spotlight_section, Some(expected_section));
+        assert_eq!(ctrl.spotlight_badge_text, expected_badge);
+        assert_eq!(ctrl.spotlight_nonce, *expected_nonce);
+        assert!((ctrl.spotlight_intensity - 1.0).abs() < f32::EPSILON);
+        assert!(!ctrl.has_unsaved_changes);
+        assert_eq!(ctrl.history_state(), history_before);
+    };
+
+    // Tab 0: Bus RTPC exits Mixer Console and selects Pan target
+    ctrl.set_mixer_subview_mode(MIXER_SUBVIEW_CONSOLE);
+    ctrl.set_bus_filter("nomatch");
+    ctrl.set_explorer_filter("nomatch");
+    check_jump(
+        &mut ctrl,
+        &mut expected_nonce,
+        DiagnosticView {
+            severity: "warning".to_string(),
+            code: "bus_rtpc_noop_target_quirk".to_string(),
+            entity_type: "bus".to_string(),
+            entity_id: "master".to_string(),
+            field_path: "buses.master.rtpc.pan".to_string(),
+            message: "pan noop".to_string(),
+        },
+        TAB_BUSES,
+        DiagnosticSpotlightSection::BusRtpc,
+        "CHECK · BusRtpcNoopTargetQuirk",
+    );
+    assert_eq!(ctrl.mixer_subview_mode, MIXER_SUBVIEW_INSPECTOR);
+    assert_eq!(ctrl.bus_rtpc_draft.target_index, RTPC_TARGET_PAN_INDEX);
+    assert!(ctrl.bus_filter.is_empty());
+    assert!(ctrl.explorer_filter.is_empty());
+
+    // Re-clicking the exact same diagnostic increments spotlight_nonce
+    let same_idx = ctrl.diagnostics.len() - 1;
+    ctrl.navigate_to_diagnostic(same_idx);
+    expected_nonce += 1;
+    assert_eq!(ctrl.spotlight_nonce, expected_nonce);
+
+    // Tab 1: SmartLoop region, magnet, Container source, Layered layer, Switch entry, Scatterer sync, Ducking
+    check_jump(
+        &mut ctrl,
+        &mut expected_nonce,
+        DiagnosticView {
+            severity: "error".to_string(),
+            code: "invalid_smart_loop_region".to_string(),
+            entity_type: "sound".to_string(),
+            entity_id: "track_a".to_string(),
+            field_path: "sounds.track_a.smart_loop.regions.main[1]".to_string(),
+            message: "bad region".to_string(),
+        },
+        TAB_SOUNDS,
+        DiagnosticSpotlightSection::SoundSmartLoopRegions,
+        "FIX · InvalidSmartLoopRegion",
+    );
+    assert_eq!(
+        ctrl.sound_form.smart_loop_selected_region_id.as_deref(),
+        Some("main")
+    );
+
+    check_jump(
+        &mut ctrl,
+        &mut expected_nonce,
+        DiagnosticView {
+            severity: "error".to_string(),
+            code: "invalid_smart_loop_magnet".to_string(),
+            entity_type: "sound".to_string(),
+            entity_id: "track_a".to_string(),
+            field_path: "sounds.track_a.smart_loop.magnets[0].crossfadeDuration".to_string(),
+            message: "bad magnet".to_string(),
+        },
+        TAB_SOUNDS,
+        DiagnosticSpotlightSection::SoundSmartLoopMagnets,
+        "FIX · InvalidSmartLoopMagnet",
+    );
+    assert_eq!(ctrl.sound_form.smart_loop_selected_magnet_index, Some(0));
+
+    check_jump(
+        &mut ctrl,
+        &mut expected_nonce,
+        DiagnosticView {
+            severity: "error".to_string(),
+            code: "invalid_container_source_weight".to_string(),
+            entity_type: "sound".to_string(),
+            entity_id: "cnt_a".to_string(),
+            field_path: "sounds.cnt_a.container.sources[0].weight".to_string(),
+            message: "bad weight".to_string(),
+        },
+        TAB_SOUNDS,
+        DiagnosticSpotlightSection::SoundContainer,
+        "FIX · InvalidContainerSourceWeight",
+    );
+    assert_eq!(ctrl.sound_form.container_selected_source_index, Some(0));
+
+    check_jump(
+        &mut ctrl,
+        &mut expected_nonce,
+        DiagnosticView {
+            severity: "warning".to_string(),
+            code: "layered_unused_volume_quirk".to_string(),
+            entity_type: "sound".to_string(),
+            entity_id: "lyr_a".to_string(),
+            field_path: "sounds.lyr_a.layered.layers[0].volume".to_string(),
+            message: "unused vol".to_string(),
+        },
+        TAB_SOUNDS,
+        DiagnosticSpotlightSection::SoundLayered,
+        "CHECK · LayeredUnusedVolumeQuirk",
+    );
+    assert_eq!(ctrl.sound_form.layered_selected_layer_index, Some(0));
+
+    check_jump(
+        &mut ctrl,
+        &mut expected_nonce,
+        DiagnosticView {
+            severity: "error".to_string(),
+            code: "unknown_sound_reference".to_string(),
+            entity_type: "sound".to_string(),
+            entity_id: "sw_a".to_string(),
+            field_path: "sounds.sw_a.switch.switches.grass".to_string(),
+            message: "bad switch target".to_string(),
+        },
+        TAB_SOUNDS,
+        DiagnosticSpotlightSection::SoundSwitch,
+        "FIX · UnknownSoundReference",
+    );
+    assert_eq!(
+        ctrl.sound_form.switch_selected_entry_key.as_deref(),
+        Some("grass")
+    );
+
+    check_jump(
+        &mut ctrl,
+        &mut expected_nonce,
+        DiagnosticView {
+            severity: "warning".to_string(),
+            code: "ghost_ducking_risk".to_string(),
+            entity_type: "sound".to_string(),
+            entity_id: "leaf_a".to_string(),
+            field_path: "sounds.leaf_a.ducking".to_string(),
+            message: "ghost ducking".to_string(),
+        },
+        TAB_SOUNDS,
+        DiagnosticSpotlightSection::SoundDucking,
+        "CHECK · GhostDuckingRisk",
+    );
+
+    // Tab 2: Bank ram_quota
+    check_jump(
+        &mut ctrl,
+        &mut expected_nonce,
+        DiagnosticView {
+            severity: "error".to_string(),
+            code: "ram_quota_breach".to_string(),
+            entity_type: "bank".to_string(),
+            entity_id: "core".to_string(),
+            field_path: "banks.core".to_string(),
+            message: "bank quota".to_string(),
+        },
+        TAB_BANKS,
+        DiagnosticSpotlightSection::BankRamQuota,
+        "FIX · RamQuotaBreach",
+    );
+
+    // Tab 3: Snapshot bus RTPC
+    check_jump(
+        &mut ctrl,
+        &mut expected_nonce,
+        DiagnosticView {
+            severity: "warning".to_string(),
+            code: "bus_rtpc_noop_target_quirk".to_string(),
+            entity_type: "snapshot".to_string(),
+            entity_id: "calm".to_string(),
+            field_path: "snapshots.calm.buses.music.rtpc.pitch".to_string(),
+            message: "snap rtpc".to_string(),
+        },
+        TAB_SNAPSHOTS,
+        DiagnosticSpotlightSection::SnapshotBusRtpc,
+        "CHECK · BusRtpcNoopTargetQuirk",
+    );
+    assert_eq!(ctrl.snapshot_form.bus_id, "music");
+    assert_eq!(
+        ctrl.snapshot_rtpc_draft.target_index,
+        RTPC_TARGET_PITCH_INDEX
+    );
+
+    // Tab 4: Event action[1] music options
+    check_jump(
+        &mut ctrl,
+        &mut expected_nonce,
+        DiagnosticView {
+            severity: "warning".to_string(),
+            code: "play_stinger_quantized_timing_quirk".to_string(),
+            entity_type: "event".to_string(),
+            entity_id: "evt_a".to_string(),
+            field_path: "events.evt_a.actions[1].quantize".to_string(),
+            message: "stinger quirk".to_string(),
+        },
+        TAB_EVENTS,
+        DiagnosticSpotlightSection::EventActionMusicOptions,
+        "CHECK · PlayStingerQuantizedTimingQuirk",
+    );
+    assert_eq!(ctrl.event_form.selected_action_index, Some(1));
+
+    // Tab 5: Asset source resolved via field path
+    check_jump(
+        &mut ctrl,
+        &mut expected_nonce,
+        DiagnosticView {
+            severity: "error".to_string(),
+            code: "stale_export_artifact".to_string(),
+            entity_type: "asset".to_string(),
+            entity_id: "stale".to_string(),
+            field_path: "assets/leaf_a.wav".to_string(),
+            message: "stale wav".to_string(),
+        },
+        TAB_ASSETS,
+        DiagnosticSpotlightSection::AssetSource,
+        "FIX · StaleExportArtifact",
+    );
+    assert_eq!(ctrl.asset_form.stem, "leaf_a");
+
+    // Tab 6: Project sequencer
+    check_jump(
+        &mut ctrl,
+        &mut expected_nonce,
+        DiagnosticView {
+            severity: "error".to_string(),
+            code: "invalid_export_setting".to_string(),
+            entity_type: "project".to_string(),
+            entity_id: "project".to_string(),
+            field_path: "sequencer.ppqn".to_string(),
+            message: "bad ppqn".to_string(),
+        },
+        TAB_EXPORT,
+        DiagnosticSpotlightSection::ProjectSequencer,
+        "FIX · InvalidExportSetting",
+    );
+
+    // Tab 7: RTPC Param envelope
+    check_jump(
+        &mut ctrl,
+        &mut expected_nonce,
+        DiagnosticView {
+            severity: "error".to_string(),
+            code: "invalid_rtpc_param_config".to_string(),
+            entity_type: "rtpc_param".to_string(),
+            entity_id: "intensity".to_string(),
+            field_path: "rtpc_manifest.intensity.attack".to_string(),
+            message: "bad attack".to_string(),
+        },
+        TAB_RTPC,
+        DiagnosticSpotlightSection::RtpcParamEnvelope,
+        "FIX · InvalidRtpcParamConfig",
+    );
+    assert_eq!(ctrl.rtpc_form.id, "intensity");
+
+    // Tab 8: Music FSM state edge + condition, then global edge
+    check_jump(
+        &mut ctrl,
+        &mut expected_nonce,
+        DiagnosticView {
+            severity: "warning".to_string(),
+            code: "music_fsm_hysteresis_ignored_quirk".to_string(),
+            entity_type: "music_state".to_string(),
+            entity_id: "explore".to_string(),
+            field_path: "music_fsm.states.explore.edges[0].conditions[0].hysteresis".to_string(),
+            message: "hyst ignored".to_string(),
+        },
+        TAB_MUSIC_FSM,
+        DiagnosticSpotlightSection::MusicFsmStateEdges,
+        "CHECK · MusicFsmHysteresisIgnoredQuirk",
+    );
+    assert_eq!(ctrl.music_fsm_form.edge_scope, MUSIC_FSM_EDGE_SCOPE_STATE);
+    assert_eq!(ctrl.music_fsm_form.selected_edge_index, Some(0));
+    assert_eq!(ctrl.music_fsm_form.selected_condition_index, Some(0));
+
+    check_jump(
+        &mut ctrl,
+        &mut expected_nonce,
+        DiagnosticView {
+            severity: "warning".to_string(),
+            code: "music_fsm_global_edge_self_retrigger_quirk".to_string(),
+            entity_type: "music_state".to_string(),
+            entity_id: "explore".to_string(),
+            field_path: "music_fsm.globalEdges[0].conditions[0].param".to_string(),
+            message: "global self retrigger".to_string(),
+        },
+        TAB_MUSIC_FSM,
+        DiagnosticSpotlightSection::MusicFsmGlobalEdges,
+        "CHECK · MusicFsmGlobalEdgeSelfRetriggerQuirk",
+    );
+    assert_eq!(ctrl.music_fsm_form.edge_scope, MUSIC_FSM_EDGE_SCOPE_GLOBAL);
+    assert_eq!(ctrl.music_fsm_form.selected_edge_index, Some(0));
+    assert_eq!(ctrl.music_fsm_form.selected_condition_index, Some(0));
+
+    // Smooth pulse-and-fade curve checks (halo pulses at 350..700ms; pill stays steady at 1.0 until 1900ms)
+    assert!((compute_spotlight_intensity(0) - 1.0).abs() < f32::EPSILON);
+    assert!((compute_spotlight_intensity(525) - 0.68).abs() < 0.01);
+    assert!((compute_spotlight_intensity(1000) - 1.0).abs() < f32::EPSILON);
+    assert!(compute_spotlight_intensity(2350) > 0.0 && compute_spotlight_intensity(2350) < 0.2);
+    assert_eq!(compute_spotlight_intensity(SPOTLIGHT_TOTAL_MS), 0.0);
+
+    assert!((compute_spotlight_pill_opacity(0) - 1.0).abs() < f32::EPSILON);
+    assert!((compute_spotlight_pill_opacity(525) - 1.0).abs() < f32::EPSILON);
+    assert!((compute_spotlight_pill_opacity(1899) - 1.0).abs() < f32::EPSILON);
+    assert!(
+        compute_spotlight_pill_opacity(2350) > 0.0 && compute_spotlight_pill_opacity(2350) < 0.2
+    );
+    assert!(compute_spotlight_pill_opacity(2500) < compute_spotlight_pill_opacity(2350));
+    assert_eq!(compute_spotlight_pill_opacity(SPOTLIGHT_TOTAL_MS), 0.0);
+
+    // Advance timer smoothly through completion
+    assert!((ctrl.spotlight_pill_opacity - 1.0).abs() < f32::EPSILON);
+    assert!(ctrl.advance_diagnostic_spotlight(525));
+    assert!(ctrl.spotlight_intensity < 0.72);
+    assert!((ctrl.spotlight_pill_opacity - 1.0).abs() < f32::EPSILON);
+    assert!(ctrl.advance_diagnostic_spotlight(1000));
+    assert!((ctrl.spotlight_intensity - 1.0).abs() < f32::EPSILON);
+    assert!((ctrl.spotlight_pill_opacity - 1.0).abs() < f32::EPSILON);
+    assert!(ctrl.advance_diagnostic_spotlight(825)); // 2350ms
+    assert!(ctrl.spotlight_pill_opacity > 0.0 && ctrl.spotlight_pill_opacity < 0.2);
+    assert!(!ctrl.advance_diagnostic_spotlight(600)); // >= 2800ms
+    assert!(ctrl.spotlight_section.is_none());
+    assert_eq!(ctrl.spotlight_intensity, 0.0);
+    assert_eq!(ctrl.spotlight_pill_opacity, 0.0);
+    assert_eq!(ctrl.spotlight_nonce, expected_nonce);
+
+    // Immediate dismiss & manual tab switch / reload clear spotlight cleanly
+    ctrl.navigate_to_diagnostic(same_idx);
+    assert!(ctrl.is_diagnostic_spotlight_active());
+    assert!((ctrl.spotlight_pill_opacity - 1.0).abs() < f32::EPSILON);
+    ctrl.clear_diagnostic_spotlight();
+    assert!(!ctrl.is_diagnostic_spotlight_active());
+    assert_eq!(ctrl.spotlight_pill_opacity, 0.0);
+
+    ctrl.navigate_to_diagnostic(same_idx);
+    assert!(ctrl.is_diagnostic_spotlight_active());
+    ctrl.select_tab(TAB_BANKS);
+    assert!(!ctrl.is_diagnostic_spotlight_active());
+
+    ctrl.navigate_to_diagnostic(same_idx);
+    assert!(ctrl.is_diagnostic_spotlight_active());
+    assert!(ctrl.request_reload_project());
+    assert!(!ctrl.is_diagnostic_spotlight_active());
+
+    ctrl.diagnostics.push(DiagnosticView {
+        severity: "warning".to_string(),
+        code: "bus_rtpc_noop_target_quirk".to_string(),
+        entity_type: "bus".to_string(),
+        entity_id: "master".to_string(),
+        field_path: "buses.master.rtpc.pan".to_string(),
+        message: "pan noop".to_string(),
+    });
+    let new_proj_diag_idx = ctrl.diagnostics.len() - 1;
+    ctrl.navigate_to_diagnostic(new_proj_diag_idx);
+    assert!(ctrl.is_diagnostic_spotlight_active());
+    ctrl.new_project();
+    assert!(!ctrl.is_diagnostic_spotlight_active());
+
+    let _ = fs::remove_dir_all(&root);
+}

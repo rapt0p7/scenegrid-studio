@@ -170,6 +170,7 @@ impl DesktopController {
     }
 
     pub(crate) fn start_new_bus(&mut self) {
+        self.clear_diagnostic_spotlight();
         self.active_tab = TAB_BUSES;
         self.mixer_subview_mode = MIXER_SUBVIEW_INSPECTOR;
         self.explorer_buses_expanded = true;
@@ -185,6 +186,7 @@ impl DesktopController {
     }
 
     pub(crate) fn start_new_sound(&mut self) {
+        self.clear_diagnostic_spotlight();
         self.active_tab = TAB_SOUNDS;
         self.explorer_sounds_expanded = true;
         self.reset_sound_form();
@@ -192,6 +194,7 @@ impl DesktopController {
     }
 
     pub(crate) fn start_new_bank(&mut self) {
+        self.clear_diagnostic_spotlight();
         self.active_tab = TAB_BANKS;
         self.explorer_banks_expanded = true;
         self.reset_bank_form();
@@ -199,6 +202,7 @@ impl DesktopController {
     }
 
     pub(crate) fn start_new_snapshot(&mut self) {
+        self.clear_diagnostic_spotlight();
         self.active_tab = TAB_SNAPSHOTS;
         self.explorer_snapshots_expanded = true;
         self.reset_snapshot_form();
@@ -206,6 +210,7 @@ impl DesktopController {
     }
 
     pub(crate) fn start_new_event(&mut self) {
+        self.clear_diagnostic_spotlight();
         self.active_tab = TAB_EVENTS;
         self.explorer_events_expanded = true;
         self.reset_event_form();
@@ -213,6 +218,7 @@ impl DesktopController {
     }
 
     pub(crate) fn start_new_rtpc_param(&mut self) {
+        self.clear_diagnostic_spotlight();
         self.active_tab = TAB_RTPC;
         self.explorer_rtpc_expanded = true;
         self.reset_rtpc_form();
@@ -220,6 +226,7 @@ impl DesktopController {
     }
 
     pub(crate) fn start_new_asset(&mut self) {
+        self.clear_diagnostic_spotlight();
         self.active_tab = TAB_ASSETS;
         self.explorer_assets_expanded = true;
         self.reset_asset_form();
@@ -250,6 +257,7 @@ impl DesktopController {
     }
 
     pub(crate) fn explorer_select_bus(&mut self, id: &str) {
+        self.clear_diagnostic_spotlight();
         self.active_tab = TAB_BUSES;
         self.explorer_buses_expanded = true;
         if let Some(bus) = self.snapshot.buses.iter().find(|b| b.id == id) {
@@ -263,6 +271,7 @@ impl DesktopController {
     }
 
     pub(crate) fn explorer_select_sound(&mut self, id: &str) {
+        self.clear_diagnostic_spotlight();
         self.active_tab = TAB_SOUNDS;
         self.explorer_sounds_expanded = true;
         if let Some(sound) = self.snapshot.sounds.iter().find(|s| s.id == id) {
@@ -276,6 +285,7 @@ impl DesktopController {
     }
 
     pub(crate) fn explorer_select_bank(&mut self, id: &str) {
+        self.clear_diagnostic_spotlight();
         self.active_tab = TAB_BANKS;
         self.explorer_banks_expanded = true;
         if let Some(bank) = self.snapshot.banks.iter().find(|b| b.id == id) {
@@ -289,6 +299,7 @@ impl DesktopController {
     }
 
     pub(crate) fn explorer_select_snapshot(&mut self, id: &str) {
+        self.clear_diagnostic_spotlight();
         self.active_tab = TAB_SNAPSHOTS;
         self.explorer_snapshots_expanded = true;
         if let Some(snap) = self.snapshot.snapshots.iter().find(|s| s.id == id) {
@@ -302,6 +313,7 @@ impl DesktopController {
     }
 
     pub(crate) fn explorer_select_event(&mut self, id: &str) {
+        self.clear_diagnostic_spotlight();
         self.active_tab = TAB_EVENTS;
         self.explorer_events_expanded = true;
         if let Some(evt) = self.snapshot.events.iter().find(|e| e.id == id) {
@@ -315,6 +327,7 @@ impl DesktopController {
     }
 
     pub(crate) fn explorer_select_rtpc_param(&mut self, id: &str) {
+        self.clear_diagnostic_spotlight();
         self.active_tab = TAB_RTPC;
         self.explorer_rtpc_expanded = true;
         if let Some(param) = self.snapshot.rtpc_params.iter().find(|p| p.id == id) {
@@ -328,6 +341,7 @@ impl DesktopController {
     }
 
     pub(crate) fn explorer_select_asset(&mut self, stem: &str) {
+        self.clear_diagnostic_spotlight();
         self.active_tab = TAB_ASSETS;
         self.explorer_assets_expanded = true;
         if let Some(asset) = self.snapshot.assets.iter().find(|a| a.stem == stem) {

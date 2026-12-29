@@ -7,6 +7,7 @@ import {
     ReferencePicker,
     RenameStrip,
     SectionCard,
+    SpotlightZone,
     StudioButton,
     StudioCheckBox,
     StudioComboBox,
@@ -16,6 +17,8 @@ import {
 } from "components.slint";
 
 export component EventEditor inherits SectionCard {
+    callback request-scroll-to(length);
+
     WorkspaceHeader {
         title: "Event Editor";
         subtitle: "Ordered event actions, playback/mixer/bank/RTPC commands, conditions, delay, probability, and tags.";
@@ -53,52 +56,63 @@ export component EventEditor inherits SectionCard {
         }
     }
 
-    HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "Event ID"; }
-        StudioLineEdit {
-            horizontal-stretch: 1;
-            min-width: 120px;
-            read-only: AppState.active-event-id != "";
-            placeholder-text: "e.g. play_ping";
-            text <=> AppState.event-form-id;
+    SpotlightZone {
+        section-id: "event.identity";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Event ID"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 120px;
+                read-only: AppState.active-event-id != "";
+                placeholder-text: "e.g. play_ping";
+                text <=> AppState.event-form-id;
+            }
+            FieldLabel { text: "Action Type"; width: 80px; }
+            StudioComboBox {
+                width: 195px;
+                model: [
+                    "play",
+                    "stop",
+                    "pause",
+                    "resume",
+                    "set_mixer_state",
+                    "add_mixer_modifier",
+                    "remove_mixer_modifier",
+                    "trigger_event",
+                    "load_bank",
+                    "unload_bank",
+                    "cancel_pending",
+                    "set_rtpc",
+                    "start_loop",
+                    "stop_loop",
+                    "music_transition",
+                    "play_stinger",
+                ];
+                current-index <=> AppState.event-form-action-index;
+                selected(_) => { AppActions.event-action-type-changed(self.current-index); }
+            }
         }
-        FieldLabel { text: "Action Type"; width: 80px; }
-        StudioComboBox {
-            width: 195px;
-            model: [
-                "play",
-                "stop",
-                "pause",
-                "resume",
-                "set_mixer_state",
-                "add_mixer_modifier",
-                "remove_mixer_modifier",
-                "trigger_event",
-                "load_bank",
-                "unload_bank",
-                "cancel_pending",
-                "set_rtpc",
-                "start_loop",
-                "stop_loop",
-                "music_transition",
-                "play_stinger",
-            ];
-            current-index <=> AppState.event-form-action-index;
-            selected(_) => { AppActions.event-action-type-changed(self.current-index); }
+
+        if AppState.active-event-id != "" : RenameStrip {
+            label: "Rename Event";
+            new-id <=> AppState.event-rename-input;
+            rename-requested(new-id) => { AppActions.rename-event(new-id); }
         }
     }
 
-    if AppState.active-event-id != "" : RenameStrip {
-        label: "Rename Event";
-        new-id <=> AppState.event-rename-input;
-        rename-requested(new-id) => { AppActions.rename-event(new-id); }
-    }
+    SpotlightZone {
+        section-id: "event.action_target";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
 
-    if AppState.event-form-action-index == 0
-        || AppState.event-form-action-index == 2
-        || AppState.event-form-action-index == 3 : HorizontalLayout {
+        if AppState.event-form-action-index == 0
+            || AppState.event-form-action-index == 2
+            || AppState.event-form-action-index == 3 : HorizontalLayout {
         spacing: Theme.space-sm;
         cross-axis-alignment: center;
         FieldLabel { text: "Target Sound ID"; }
@@ -295,21 +309,69 @@ export component EventEditor inherits SectionCard {
         }
     }
 
-    // 12: start_loop
-    if AppState.event-form-action-index == 12 : VerticalLayout {
-        spacing: 6px;
-        HorizontalLayout {
-            spacing: Theme.space-sm;
-            cross-axis-alignment: center;
-            FieldLabel { text: "SmartLoop Track"; }
-            ReferencePicker {
-                horizontal-stretch: 1;
-                options: AppState.event-target-options;
-                current-index <=> AppState.event-target-index;
-                is-missing: AppState.event-target-missing;
-                selected(value) => { AppActions.pick-event-target(value); }
-            }
+    // 12: start_loop target
+    if AppState.event-form-action-index == 12 : HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "SmartLoop Track"; }
+        ReferencePicker {
+            horizontal-stretch: 1;
+            options: AppState.event-target-options;
+            current-index <=> AppState.event-target-index;
+            is-missing: AppState.event-target-missing;
+            selected(value) => { AppActions.pick-event-target(value); }
         }
+    }
+
+    // 13: stop_loop
+    if AppState.event-form-action-index == 13 : HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "SmartLoop Track"; }
+        ReferencePicker {
+            horizontal-stretch: 1;
+            options: AppState.event-target-options;
+            current-index <=> AppState.event-target-index;
+            is-missing: AppState.event-target-missing;
+            selected(value) => { AppActions.pick-event-target(value); }
+        }
+    }
+
+    // 14: music_transition target
+    if AppState.event-form-action-index == 14 : HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "SmartLoop Track"; }
+        ReferencePicker {
+            horizontal-stretch: 1;
+            options: AppState.event-target-options;
+            current-index <=> AppState.event-target-index;
+            is-missing: AppState.event-target-missing;
+            selected(value) => { AppActions.pick-event-target(value); }
+        }
+    }
+
+    // 15: play_stinger target
+    if AppState.event-form-action-index == 15 : HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Stinger Sound ID"; }
+        ReferencePicker {
+            horizontal-stretch: 1;
+            options: AppState.event-target-options;
+            current-index <=> AppState.event-target-index;
+            is-missing: AppState.event-target-missing;
+            selected(value) => { AppActions.pick-event-target(value); }
+        }
+    }
+    }
+
+    // 12: start_loop options
+    if AppState.event-form-action-index == 12 : SpotlightZone {
+        section-id: "event.action_music_options";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
         HorizontalLayout {
             spacing: Theme.space-sm;
             cross-axis-alignment: center;
@@ -330,35 +392,12 @@ export component EventEditor inherits SectionCard {
         }
     }
 
-    // 13: stop_loop
-    if AppState.event-form-action-index == 13 : HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "SmartLoop Track"; }
-        ReferencePicker {
-            horizontal-stretch: 1;
-            options: AppState.event-target-options;
-            current-index <=> AppState.event-target-index;
-            is-missing: AppState.event-target-missing;
-            selected(value) => { AppActions.pick-event-target(value); }
-        }
-    }
+    // 14: music_transition options
+    if AppState.event-form-action-index == 14 : SpotlightZone {
+        section-id: "event.action_music_options";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
 
-    // 14: music_transition
-    if AppState.event-form-action-index == 14 : VerticalLayout {
-        spacing: 6px;
-        HorizontalLayout {
-            spacing: Theme.space-sm;
-            cross-axis-alignment: center;
-            FieldLabel { text: "SmartLoop Track"; }
-            ReferencePicker {
-                horizontal-stretch: 1;
-                options: AppState.event-target-options;
-                current-index <=> AppState.event-target-index;
-                is-missing: AppState.event-target-missing;
-                selected(value) => { AppActions.pick-event-target(value); }
-            }
-        }
         HorizontalLayout {
             spacing: Theme.space-sm;
             cross-axis-alignment: center;
@@ -478,21 +517,12 @@ export component EventEditor inherits SectionCard {
         }
     }
 
-    // 15: play_stinger
-    if AppState.event-form-action-index == 15 : VerticalLayout {
-        spacing: 6px;
-        HorizontalLayout {
-            spacing: Theme.space-sm;
-            cross-axis-alignment: center;
-            FieldLabel { text: "Stinger Sound ID"; }
-            ReferencePicker {
-                horizontal-stretch: 1;
-                options: AppState.event-target-options;
-                current-index <=> AppState.event-target-index;
-                is-missing: AppState.event-target-missing;
-                selected(value) => { AppActions.pick-event-target(value); }
-            }
-        }
+    // 15: play_stinger options
+    if AppState.event-form-action-index == 15 : SpotlightZone {
+        section-id: "event.action_music_options";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
         HorizontalLayout {
             spacing: Theme.space-sm;
             cross-axis-alignment: center;
@@ -536,14 +566,19 @@ export component EventEditor inherits SectionCard {
         }
     }
 
-    SubPanel {
-        VerticalLayout {
-            padding: Theme.space-sm;
-            spacing: 6px;
-            alignment: start;
+    SpotlightZone {
+        section-id: "event.action_timing";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
 
-            Text {
-                text: "Action Metadata (optional)";
+        SubPanel {
+            VerticalLayout {
+                padding: Theme.space-sm;
+                spacing: 6px;
+                alignment: start;
+
+                Text {
+                    text: "Action Metadata (optional)";
                 color: Theme.text-primary;
                 font-size: Theme.font-md;
                 font-weight: 700;
@@ -569,30 +604,36 @@ export component EventEditor inherits SectionCard {
                 }
                 Rectangle { horizontal-stretch: 1; }
             }
-            HorizontalLayout {
-                spacing: Theme.space-sm;
-                cross-axis-alignment: center;
-                FieldLabel { text: "Tags (opt)"; }
-                StudioLineEdit {
-                    horizontal-stretch: 1;
-                    placeholder-text: "e.g. ui, combat";
-                    text <=> AppState.event-form-tags;
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "Tags (opt)"; }
+                    StudioLineEdit {
+                        horizontal-stretch: 1;
+                        placeholder-text: "e.g. ui, combat";
+                        text <=> AppState.event-form-tags;
+                    }
                 }
             }
         }
     }
 
-    SubPanel {
-        VerticalLayout {
-            padding: Theme.space-sm;
-            spacing: 6px;
-            alignment: start;
+    SpotlightZone {
+        section-id: "event.action_condition";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
 
-            HorizontalLayout {
-                spacing: Theme.space-sm;
-                cross-axis-alignment: center;
-                Text {
-                    text: "Action Condition (optional)";
+        SubPanel {
+            VerticalLayout {
+                padding: Theme.space-sm;
+                spacing: 6px;
+                alignment: start;
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    Text {
+                        text: "Action Condition (optional)";
                     color: Theme.text-primary;
                     font-size: Theme.font-md;
                     font-weight: 700;
@@ -656,6 +697,7 @@ export component EventEditor inherits SectionCard {
                 }
             }
         }
+    }
     }
 
     HorizontalLayout {

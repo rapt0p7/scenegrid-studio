@@ -67,6 +67,16 @@ export component MainWindow inherits Window {
         shortcut-scope.focus();
     }
 
+    function scroll-workspace-to-y(target-abs-y: length) {
+        if workspace-scroll.visible-height > 0px && workspace-scroll.content-height > 0px {
+            workspace-scroll.content-y = clamp(
+                workspace-scroll.content-y - (target-abs-y - workspace-scroll.absolute-position.y) + 24px,
+                min(0px, workspace-scroll.visible-height - workspace-scroll.content-height),
+                0px
+            );
+        }
+    }
+
     init => {
         Palette.color-scheme = ColorScheme.dark;
     }
@@ -429,31 +439,49 @@ export component MainWindow inherits Window {
                             alignment: start;
 
                             // TAB 0: BUSES
-                            if AppState.active-tab == 0 : BusEditor {}
+                            if AppState.active-tab == 0 : BusEditor {
+                                request-scroll-to(y) => { root.scroll-workspace-to-y(y); }
+                            }
 
                             // TAB 1: SOUNDS (LEAF, CONTAINER, LAYERED, SWITCH, SCATTERER, SMARTLOOP)
-                            if AppState.active-tab == 1 : SoundEditor {}
+                            if AppState.active-tab == 1 : SoundEditor {
+                                request-scroll-to(y) => { root.scroll-workspace-to-y(y); }
+                            }
 
                             // TAB 2: BANKS
-                            if AppState.active-tab == 2 : BankEditor {}
+                            if AppState.active-tab == 2 : BankEditor {
+                                request-scroll-to(y) => { root.scroll-workspace-to-y(y); }
+                            }
 
                             // TAB 3: SNAPSHOTS
-                            if AppState.active-tab == 3 : SnapshotEditor {}
+                            if AppState.active-tab == 3 : SnapshotEditor {
+                                request-scroll-to(y) => { root.scroll-workspace-to-y(y); }
+                            }
 
                             // TAB 4: EVENTS
-                            if AppState.active-tab == 4 : EventEditor {}
+                            if AppState.active-tab == 4 : EventEditor {
+                                request-scroll-to(y) => { root.scroll-workspace-to-y(y); }
+                            }
 
                             // TAB 7: RTPC PARAMETERS
-                            if AppState.active-tab == 7 : RtpcTabEditor {}
+                            if AppState.active-tab == 7 : RtpcTabEditor {
+                                request-scroll-to(y) => { root.scroll-workspace-to-y(y); }
+                            }
 
                             // TAB 8: MUSIC FSM
-                            if AppState.active-tab == 8 : MusicFsmEditor {}
+                            if AppState.active-tab == 8 : MusicFsmEditor {
+                                request-scroll-to(y) => { root.scroll-workspace-to-y(y); }
+                            }
 
                             // TAB 5: ASSETS & CLI PREVIEW
-                            if AppState.active-tab == 5 : AssetEditor {}
+                            if AppState.active-tab == 5 : AssetEditor {
+                                request-scroll-to(y) => { root.scroll-workspace-to-y(y); }
+                            }
 
                             // TAB 6: PROJECT METADATA & EXPORT
-                            if AppState.active-tab == 6 : ProjectEditor {}
+                            if AppState.active-tab == 6 : ProjectEditor {
+                                request-scroll-to(y) => { root.scroll-workspace-to-y(y); }
+                            }
                         }
                     }
                 }

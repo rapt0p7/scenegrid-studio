@@ -6,12 +6,15 @@ import {
     FilterBar,
     RenameStrip,
     SectionCard,
+    SpotlightZone,
     StudioButton,
     StudioLineEdit,
     WorkspaceHeader,
 } from "components.slint";
 
 export component RtpcTabEditor inherits SectionCard {
+    callback request-scroll-to(length);
+
     WorkspaceHeader {
         title: "RTPC Parameter Editor";
         subtitle: "Global rtpcManifest game parameter declarations (defaultValue, attack/release slew in ms).";
@@ -21,67 +24,79 @@ export component RtpcTabEditor inherits SectionCard {
         action-clicked => { AppActions.explorer-new-entity(7); }
     }
 
-    HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "Param ID"; }
-        StudioLineEdit {
-            horizontal-stretch: 1;
-            min-width: 140px;
-            monospace: true;
-            read-only: AppState.active-rtpc-id != "";
-            placeholder-text: "e.g. intensity";
-            text <=> AppState.rtpc-form-id;
+    SpotlightZone {
+        section-id: "rtpc_param.identity";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Param ID"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 140px;
+                monospace: true;
+                read-only: AppState.active-rtpc-id != "";
+                placeholder-text: "e.g. intensity";
+                text <=> AppState.rtpc-form-id;
+            }
+        }
+
+        if AppState.active-rtpc-id != "" : RenameStrip {
+            label: "Rename RTPC";
+            new-id <=> AppState.rtpc-rename-input;
+            rename-requested(new-id) => { AppActions.rename-rtpc-param(new-id); }
         }
     }
 
-    if AppState.active-rtpc-id != "" : RenameStrip {
-        label: "Rename RTPC";
-        new-id <=> AppState.rtpc-rename-input;
-        rename-requested(new-id) => { AppActions.rename-rtpc-param(new-id); }
-    }
+    SpotlightZone {
+        section-id: "rtpc_param.envelope";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
 
-    HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "Default Value (opt)"; }
-        StudioLineEdit {
-            width: 140px;
-            horizontal-stretch: 0;
-            monospace: true;
-            placeholder-text: "0.0 (opt)";
-            text <=> AppState.rtpc-form-default-value;
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Default Value (opt)"; }
+            StudioLineEdit {
+                width: 140px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "0.0 (opt)";
+                text <=> AppState.rtpc-form-default-value;
+            }
+            Rectangle { horizontal-stretch: 1; }
         }
-        Rectangle { horizontal-stretch: 1; }
-    }
 
-    HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "Attack (ms, opt)"; }
-        StudioLineEdit {
-            width: 120px;
-            horizontal-stretch: 0;
-            monospace: true;
-            placeholder-text: "0 (opt)";
-            text <=> AppState.rtpc-form-attack;
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Attack (ms, opt)"; }
+            StudioLineEdit {
+                width: 120px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "0 (opt)";
+                text <=> AppState.rtpc-form-attack;
+            }
+            FieldLabel { text: "Release (ms, opt)"; width: 112px; }
+            StudioLineEdit {
+                width: 120px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "0 (opt)";
+                text <=> AppState.rtpc-form-release;
+            }
+            Rectangle { horizontal-stretch: 1; }
         }
-        FieldLabel { text: "Release (ms, opt)"; width: 112px; }
-        StudioLineEdit {
-            width: 120px;
-            horizontal-stretch: 0;
-            monospace: true;
-            placeholder-text: "0 (opt)";
-            text <=> AppState.rtpc-form-release;
-        }
-        Rectangle { horizontal-stretch: 1; }
-    }
 
-    Text {
-        text: "All fields are optional (leave blank for Console defaults: defaultValue = 0, attack/release = 0 ms). SceneGrid rtpcManifest has no min/max bounds and a hard runtime cap of 1024 parameters.";
-        color: Theme.text-muted;
-        font-size: Theme.font-xs;
-        wrap: word-wrap;
+        Text {
+            text: "All fields are optional (leave blank for Console defaults: defaultValue = 0, attack/release = 0 ms). SceneGrid rtpcManifest has no min/max bounds and a hard runtime cap of 1024 parameters.";
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
+        }
     }
 
     HorizontalLayout {

@@ -6,18 +6,22 @@ use std::sync::atomic::Ordering;
 
 use slint::{ComponentHandle, SharedString};
 
+use crate::AppState;
 use crate::controller::{DesktopController, OpenProjectDialogAction};
 use crate::ui_bridge::callbacks::CallbackContext;
 use crate::ui_bridge::dialog_flows::{
     run_batch_import_wavs_dialog_flow, run_folder_dialog_flow, run_open_project_dialog_flow,
     run_open_wav_dialog_flow, run_save_dialog_flow,
 };
-use crate::ui_bridge::sync::{pull_forms_from_ui, sync_state_to_ui};
+use crate::ui_bridge::sync::{
+    pull_forms_from_ui, sync_spotlight_only_to_ui, sync_state_to_ui, update_spotlight_timer,
+};
 
 pub(super) fn bind_lifecycle_and_navigation(ctx: &CallbackContext<'_>) {
     let ui = ctx.ui;
     let actions = ctx.actions;
     let ctrl = ctx.ctrl;
+    let spotlight_timer = ctx.spotlight_timer;
     let dialog_open = ctx.dialog_open;
 
     bind_action!(
@@ -174,49 +178,92 @@ pub(super) fn bind_lifecycle_and_navigation(ctx: &CallbackContext<'_>) {
     {
         let ui_weak = ui.as_weak();
         let ctrl_ref = Rc::clone(ctrl);
+        let spotlight_timer_ref = Rc::clone(spotlight_timer);
         let dialog_open_ref = Arc::clone(dialog_open);
         actions.on_select_tab(move |tab: i32| {
             if dialog_open_ref.load(Ordering::Acquire) {
                 return;
             }
             if let Some(ui) = ui_weak.upgrade() {
-                let mut c = ctrl_ref.borrow_mut();
-                pull_forms_from_ui(&ui, &mut c);
-                c.select_tab(tab);
-                sync_state_to_ui(&ui, &mut c);
+                let is_active = {
+                    let mut c = ctrl_ref.borrow_mut();
+                    pull_forms_from_ui(&ui, &mut c);
+                    c.select_tab(tab);
+                    sync_state_to_ui(&ui, &mut c);
+                    c.is_diagnostic_spotlight_active()
+                };
+                update_spotlight_timer(&spotlight_timer_ref, &ui_weak, &ctrl_ref, is_active);
             }
         });
     }
     {
         let ui_weak = ui.as_weak();
         let ctrl_ref = Rc::clone(ctrl);
+        let spotlight_timer_ref = Rc::clone(spotlight_timer);
         let dialog_open_ref = Arc::clone(dialog_open);
         actions.on_toggle_mixer_subview(move || {
             if dialog_open_ref.load(Ordering::Acquire) {
                 return;
             }
             if let Some(ui) = ui_weak.upgrade() {
-                let mut c = ctrl_ref.borrow_mut();
-                pull_forms_from_ui(&ui, &mut c);
-                c.toggle_mixer_subview();
-                sync_state_to_ui(&ui, &mut c);
+                let is_active = {
+                    let mut c = ctrl_ref.borrow_mut();
+                    pull_forms_from_ui(&ui, &mut c);
+                    c.toggle_mixer_subview();
+                    sync_state_to_ui(&ui, &mut c);
+                    c.is_diagnostic_spotlight_active()
+                };
+                update_spotlight_timer(&spotlight_timer_ref, &ui_weak, &ctrl_ref, is_active);
             }
         });
     }
-    bind_arg_action!(
-        actions,
-        ui,
-        ctrl,
-        on_navigate_to_diagnostic,
-        i32,
-        |c: &mut DesktopController, idx: i32| {
-            if let Ok(index) = usize::try_from(idx) {
-                c.navigate_to_diagnostic(index);
-            } else {
-                c.set_status_info(format!("Invalid diagnostic index {idx}."));
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(ctrl);
+        let spotlight_timer_ref = Rc::clone(spotlight_timer);
+        actions.on_navigate_to_diagnostic(move |idx: i32| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let is_active = {
+                    let mut c = ctrl_ref.borrow_mut();
+                    pull_forms_from_ui(&ui, &mut c);
+                    if let Ok(index) = usize::try_from(idx) {
+                        c.navigate_to_diagnostic(index);
+                    } else {
+                        c.set_status_info(format!("Invalid diagnostic index {idx}."));
+                    }
+                    sync_state_to_ui(&ui, &mut c);
+                    c.is_diagnostic_spotlight_active()
+                };
+                update_spotlight_timer(&spotlight_timer_ref, &ui_weak, &ctrl_ref, is_active);
+                if is_active {
+                    let ui_scroll = ui_weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_scroll.upgrade() {
+                            let state = ui.global::<AppState>();
+                            state.set_spotlight_scroll_tick(
+                                state.get_spotlight_scroll_tick().wrapping_add(1),
+                            );
+                        }
+                    });
+                }
             }
-        }
-    );
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let ctrl_ref = Rc::clone(ctrl);
+        let spotlight_timer_ref = Rc::clone(spotlight_timer);
+        actions.on_dismiss_diagnostic_spotlight(move || {
+            if let Some(ui) = ui_weak.upgrade() {
+                {
+                    let mut c = ctrl_ref.borrow_mut();
+                    c.clear_diagnostic_spotlight();
+                    let _ = sync_spotlight_only_to_ui(&ui, &c);
+                }
+                update_spotlight_timer(&spotlight_timer_ref, &ui_weak, &ctrl_ref, false);
+            }
+        });
+    }
     bind_action!(
         actions,
         ui,

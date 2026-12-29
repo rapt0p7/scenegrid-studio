@@ -8,6 +8,7 @@ import {
     ReferencePicker,
     RenameStrip,
     SectionCard,
+    SpotlightZone,
     StudioButton,
     StudioCheckBox,
     StudioComboBox,
@@ -18,6 +19,8 @@ import { MixerSubviewToggle, VisualMixerView } from "mixer_view.slint";
 import { RtpcBindingsSection } from "rtpc_editor.slint";
 
 export component BusEditor inherits SectionCard {
+    callback request-scroll-to(length);
+
     WorkspaceHeader {
         title: AppState.mixer-subview-mode == 0 ? "Mixer Console" : "Bus Editor";
         subtitle: AppState.mixer-subview-mode == 0
@@ -42,142 +45,178 @@ export component BusEditor inherits SectionCard {
         spacing: Theme.space-sm;
         alignment: start;
 
-    HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "Bus ID"; }
-        StudioLineEdit {
-            horizontal-stretch: 1;
-            min-width: 120px;
-            read-only: AppState.active-bus-id != "";
-            placeholder-text: "e.g. master";
-            text <=> AppState.bus-form-id;
-        }
-        FieldLabel { text: "Gain"; width: 68px; }
-        StudioLineEdit {
-            width: 80px;
-            horizontal-stretch: 0;
-            monospace: true;
-            placeholder-text: "1.0";
-            text <=> AppState.bus-form-gain;
-        }
+    SpotlightZone {
+        section-id: "bus.identity";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
         HorizontalLayout {
-            width: 142px;
-            horizontal-stretch: 0;
-            alignment: start;
+            spacing: Theme.space-sm;
             cross-axis-alignment: center;
+            FieldLabel { text: "Bus ID"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 120px;
+                read-only: AppState.active-bus-id != "";
+                placeholder-text: "e.g. master";
+                text <=> AppState.bus-form-id;
+            }
+        }
+
+        if AppState.active-bus-id != "" : RenameStrip {
+            label: "Rename Bus";
+            new-id <=> AppState.bus-rename-input;
+            rename-requested(new-id) => { AppActions.rename-bus(new-id); }
+        }
+    }
+
+    SpotlightZone {
+        section-id: "bus.routing";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Gain"; }
+            StudioLineEdit {
+                width: 96px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "1.0";
+                text <=> AppState.bus-form-gain;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Send Target Bus"; }
+            ReferencePicker {
+                horizontal-stretch: 1;
+                min-width: 120px;
+                options: AppState.bus-send-target-options;
+                current-index <=> AppState.bus-send-target-index;
+                is-missing: AppState.bus-send-target-missing;
+                selected(value) => { AppActions.pick-bus-send-target(value); }
+            }
+            FieldLabel { text: "Send Gain"; width: 68px; }
+            StudioLineEdit {
+                width: 80px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "0.5";
+                text <=> AppState.bus-form-send-gain;
+            }
+            HorizontalLayout {
+                width: 142px;
+                horizontal-stretch: 0;
+                alignment: start;
+                cross-axis-alignment: center;
+                StudioButton {
+                    label: "Remove Send";
+                    icon: IconSet.Trash2;
+                    variant: "danger";
+                    compact: true;
+                    clicked => { AppActions.remove-bus-send(AppState.bus-form-id, AppState.bus-form-send-target); }
+                }
+            }
+        }
+    }
+
+    SpotlightZone {
+        section-id: "bus.sidechain";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Sidechain"; }
             StudioCheckBox {
                 text: "Sidechain Enabled";
                 checked <=> AppState.bus-form-sidechain-enabled;
             }
+            Rectangle { horizontal-stretch: 1; }
         }
     }
 
-    if AppState.active-bus-id != "" : RenameStrip {
-        label: "Rename Bus";
-        new-id <=> AppState.bus-rename-input;
-        rename-requested(new-id) => { AppActions.rename-bus(new-id); }
-    }
+    SpotlightZone {
+        section-id: "bus.filter";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
 
-    HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "Send Target Bus"; }
-        ReferencePicker {
-            horizontal-stretch: 1;
-            min-width: 120px;
-            options: AppState.bus-send-target-options;
-            current-index <=> AppState.bus-send-target-index;
-            is-missing: AppState.bus-send-target-missing;
-            selected(value) => { AppActions.pick-bus-send-target(value); }
-        }
-        FieldLabel { text: "Send Gain"; width: 68px; }
-        StudioLineEdit {
-            width: 80px;
-            horizontal-stretch: 0;
-            monospace: true;
-            placeholder-text: "0.5";
-            text <=> AppState.bus-form-send-gain;
-        }
         HorizontalLayout {
-            width: 142px;
-            horizontal-stretch: 0;
-            alignment: start;
+            spacing: Theme.space-sm;
             cross-axis-alignment: center;
+            FieldLabel { text: "Filter Mode"; }
+            StudioComboBox {
+                width: 155px;
+                model: ["none", "lowpass", "highpass", "bandpass", "lowshelf", "highshelf", "peaking", "notch", "allpass", "reverb"];
+                current-index <=> AppState.bus-form-filter-type-index;
+                selected(_) => { AppActions.bus-filter-type-changed(self.current-index); }
+            }
+            Rectangle { horizontal-stretch: 1; }
             StudioButton {
-                label: "Remove Send";
-                icon: IconSet.Trash2;
-                variant: "danger";
-                compact: true;
-                clicked => { AppActions.remove-bus-send(AppState.bus-form-id, AppState.bus-form-send-target); }
+                label: AppState.active-bus-id == "" ? "Create Bus" : "Save Bus";
+                icon: IconSet.Save;
+                variant: "primary";
+                clicked => { AppActions.save-bus(); }
             }
         }
+
+        if AppState.bus-form-filter-type-index >= 1 && AppState.bus-form-filter-type-index <= 8 : HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Frequency (Hz)"; }
+            StudioLineEdit {
+                width: 140px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "1000 Hz";
+                text <=> AppState.bus-form-filter-frequency;
+            }
+            FieldLabel { text: "Q (opt)"; width: 92px; }
+            StudioLineEdit {
+                width: 140px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "optional (> 0)";
+                text <=> AppState.bus-form-filter-q;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        if AppState.bus-form-filter-type-index == 9 : HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Reverb Time (s)"; }
+            StudioLineEdit {
+                width: 140px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "default 2.0";
+                text <=> AppState.bus-form-filter-reverb-time;
+            }
+            FieldLabel { text: "Reverb Decay"; width: 92px; }
+            StudioLineEdit {
+                width: 140px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "default 2.0";
+                text <=> AppState.bus-form-filter-reverb-decay;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
     }
 
-    HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "Filter Mode"; }
-        StudioComboBox {
-            width: 155px;
-            model: ["none", "lowpass", "highpass", "bandpass", "lowshelf", "highshelf", "peaking", "notch", "allpass", "reverb"];
-            current-index <=> AppState.bus-form-filter-type-index;
-            selected(_) => { AppActions.bus-filter-type-changed(self.current-index); }
-        }
-        Rectangle { horizontal-stretch: 1; }
-        StudioButton {
-            label: AppState.active-bus-id == "" ? "Create Bus" : "Save Bus";
-            icon: IconSet.Save;
-            variant: "primary";
-            clicked => { AppActions.save-bus(); }
-        }
-    }
+    SpotlightZone {
+        section-id: "bus.rtpc";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
 
-    if AppState.bus-form-filter-type-index >= 1 && AppState.bus-form-filter-type-index <= 8 : HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "Frequency (Hz)"; }
-        StudioLineEdit {
-            width: 140px;
-            horizontal-stretch: 0;
-            monospace: true;
-            placeholder-text: "1000 Hz";
-            text <=> AppState.bus-form-filter-frequency;
-        }
-        FieldLabel { text: "Q (opt)"; width: 92px; }
-        StudioLineEdit {
-            width: 140px;
-            horizontal-stretch: 0;
-            monospace: true;
-            placeholder-text: "optional (> 0)";
-            text <=> AppState.bus-form-filter-q;
-        }
-        Rectangle { horizontal-stretch: 1; }
-    }
-
-    if AppState.bus-form-filter-type-index == 9 : HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "Reverb Time (s)"; }
-        StudioLineEdit {
-            width: 140px;
-            horizontal-stretch: 0;
-            monospace: true;
-            placeholder-text: "default 2.0";
-            text <=> AppState.bus-form-filter-reverb-time;
-        }
-        FieldLabel { text: "Reverb Decay"; width: 92px; }
-        StudioLineEdit {
-            width: 140px;
-            horizontal-stretch: 0;
-            monospace: true;
-            placeholder-text: "default 2.0";
-            text <=> AppState.bus-form-filter-reverb-decay;
-        }
-        Rectangle { horizontal-stretch: 1; }
-    }
-
-    RtpcBindingsSection {
+        RtpcBindingsSection {
         meta: AppState.bus-rtpc-meta;
         bindings: AppState.bus-rtpc-bindings;
         preview: AppState.bus-rtpc-preview;
@@ -214,6 +253,7 @@ export component BusEditor inherits SectionCard {
         canvas-resized(w, h) => { AppActions.rtpc-canvas-resized(0, w, h); }
         save-binding => { AppActions.rtpc-save-binding(0); }
         remove-binding(idx) => { AppActions.rtpc-remove-binding(0, idx); }
+    }
     }
 
     Text {

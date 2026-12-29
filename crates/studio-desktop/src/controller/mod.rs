@@ -34,6 +34,13 @@ use crate::audio::{
 use studio_core::operations::GridDivision;
 
 #[cfg(test)]
+pub(crate) use diagnostics::{
+    ALL_DIAGNOSTIC_CODES, SPOTLIGHT_TOTAL_MS, compute_spotlight_intensity,
+    compute_spotlight_pill_opacity, diagnostic_code_as_str, parse_diagnostic_code,
+    parse_entity_type, resolve_diagnostic_spotlight_section,
+};
+pub(crate) use diagnostics::{DiagnosticSpotlightSection, DiagnosticSpotlightSeverity};
+#[cfg(test)]
 pub(crate) use forms::*;
 use forms::{
     AUDITION_QUANTIZE_GRID_1_4_INDEX, AUDITION_QUANTIZE_GRID_1_8_INDEX,
@@ -249,6 +256,14 @@ pub(crate) struct DesktopController {
     pub(crate) explorer_music_fsm_expanded: bool,
     pub(crate) explorer_assets_expanded: bool,
     pub(crate) diagnostics_dock_expanded: bool,
+    pub(crate) spotlight_section: Option<DiagnosticSpotlightSection>,
+    pub(crate) spotlight_severity: DiagnosticSpotlightSeverity,
+    pub(crate) spotlight_badge_text: String,
+    pub(crate) spotlight_nonce: u64,
+    pub(crate) spotlight_elapsed_ms: u32,
+    pub(crate) spotlight_intensity: f32,
+    pub(crate) spotlight_pill_opacity: f32,
+    pub(super) spotlight_needs_settle_scroll: bool,
     pub(crate) status_banner: String,
     pub(crate) status_is_error: bool,
     pub(crate) has_unsaved_changes: bool,
@@ -361,6 +376,14 @@ impl DesktopController {
             explorer_music_fsm_expanded: true,
             explorer_assets_expanded: true,
             diagnostics_dock_expanded,
+            spotlight_section: None,
+            spotlight_severity: DiagnosticSpotlightSeverity::Info,
+            spotlight_badge_text: String::new(),
+            spotlight_nonce: 0,
+            spotlight_elapsed_ms: 0,
+            spotlight_intensity: 0.0,
+            spotlight_pill_opacity: 0.0,
+            spotlight_needs_settle_scroll: false,
             status_banner: init_error
                 .as_ref()
                 .map_or_else(|| "Milestone 1 project ready.".to_string(), Clone::clone),

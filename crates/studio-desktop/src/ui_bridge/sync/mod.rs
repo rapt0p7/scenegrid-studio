@@ -5,6 +5,7 @@ mod mixer_sounds;
 mod music_events;
 mod pull_forms;
 mod rtpc_audition;
+mod spotlight;
 
 use slint::ComponentHandle;
 
@@ -20,6 +21,7 @@ pub(super) use rtpc_audition::{
     sync_audition_controls_to_ui, sync_audition_only_to_ui, sync_rtpc_context_to_ui,
     sync_rtpc_preview_only_to_ui, sync_smart_loop_beat_grid_to_ui, update_audition_timer,
 };
+pub(super) use spotlight::{sync_spotlight_only_to_ui, update_spotlight_timer};
 
 pub(crate) fn sync_state_to_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     let state = ui.global::<AppState>();
@@ -42,6 +44,7 @@ pub(crate) fn sync_state_to_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
 
     sync_audition_controls_to_ui(ui, ctrl);
     let _ = sync_audition_only_to_ui(ui, ctrl);
+    let _ = sync_spotlight_only_to_ui(ui, ctrl);
 
     let next_focus_state = UiStructuralFocusState::from_app_state(&state);
     if should_restore_shortcut_focus(&prev_focus_state, &next_focus_state) {

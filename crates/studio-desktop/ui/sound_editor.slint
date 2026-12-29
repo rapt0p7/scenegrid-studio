@@ -9,6 +9,7 @@ import {
     ReferencePicker,
     RenameStrip,
     SectionCard,
+    SpotlightZone,
     StudioButton,
     StudioCheckBox,
     StudioComboBox,
@@ -20,6 +21,8 @@ import { RtpcBindingsSection } from "rtpc_editor.slint";
 import { SmartLoopEditor } from "smart_loop_editor.slint";
 
 export component SoundEditor inherits SectionCard {
+    callback request-scroll-to(length);
+
     WorkspaceHeader {
         title: "Sound Editor";
         subtitle: "Author Leaf, Container, Layered, Switch, Scatterer, and SmartLoop sounds, routing, banks, ducking, and 3D spatial.";
@@ -57,10 +60,15 @@ export component SoundEditor inherits SectionCard {
         }
     }
 
-    HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "Sound Kind"; }
+    SpotlightZone {
+        section-id: "sound.identity";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Sound Kind"; }
         if AppState.active-sound-id == "" : StudioComboBox {
             width: 170px;
             model: ["Leaf Sound", "Container", "Layered", "Switch", "Scatterer", "SmartLoop"];
@@ -163,13 +171,19 @@ export component SoundEditor inherits SectionCard {
         new-id <=> AppState.sound-rename-input;
         rename-requested(new-id) => { AppActions.rename-sound(new-id); }
     }
+    }
 
     // LEAF SOUND FIELDS
     if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index == 0 : VerticalLayout {
         spacing: Theme.space-sm;
         alignment: start;
 
-        HorizontalLayout {
+        SpotlightZone {
+            section-id: "sound.leaf_source";
+            dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+            request-scroll-to(y) => { root.request-scroll-to(y); }
+
+            HorizontalLayout {
             spacing: Theme.space-sm;
             cross-axis-alignment: center;
             FieldLabel { text: "WAV Source Path"; }
@@ -273,14 +287,27 @@ export component SoundEditor inherits SectionCard {
                 model: ["low", "high"];
                 current-index <=> AppState.sound-form-priority-index;
             }
-            FieldLabel { text: "Tail Sound ID"; width: 92px; }
-            ReferencePicker {
-                horizontal-stretch: 1;
-                min-width: 140px;
-                options: AppState.sound-tail-options;
-                current-index <=> AppState.sound-tail-index;
-                is-missing: AppState.sound-tail-missing;
-                selected(value) => { AppActions.pick-sound-tail(value); }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        }
+
+        SpotlightZone {
+            section-id: "sound.tail";
+            dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+            request-scroll-to(y) => { root.request-scroll-to(y); }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                FieldLabel { text: "Tail Sound ID"; }
+                ReferencePicker {
+                    horizontal-stretch: 1;
+                    min-width: 140px;
+                    options: AppState.sound-tail-options;
+                    current-index <=> AppState.sound-tail-index;
+                    is-missing: AppState.sound-tail-missing;
+                    selected(value) => { AppActions.pick-sound-tail(value); }
+                }
             }
         }
 
@@ -355,7 +382,12 @@ export component SoundEditor inherits SectionCard {
         spacing: Theme.space-sm;
         alignment: start;
 
-        HorizontalLayout {
+        SpotlightZone {
+            section-id: "sound.container";
+            dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+            request-scroll-to(y) => { root.request-scroll-to(y); }
+
+            HorizontalLayout {
             spacing: Theme.space-sm;
             cross-axis-alignment: center;
             FieldLabel { text: "Container Mode"; }
@@ -557,18 +589,25 @@ export component SoundEditor inherits SectionCard {
             font-size: Theme.font-xs;
             wrap: word-wrap;
         }
+        }
 
-        HorizontalLayout {
-            spacing: Theme.space-sm;
-            cross-axis-alignment: center;
-            FieldLabel { text: "Tail Sound ID"; }
-            ReferencePicker {
-                horizontal-stretch: 1;
-                min-width: 140px;
-                options: AppState.sound-tail-options;
-                current-index <=> AppState.sound-tail-index;
-                is-missing: AppState.sound-tail-missing;
-                selected(value) => { AppActions.pick-sound-tail(value); }
+        SpotlightZone {
+            section-id: "sound.tail";
+            dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+            request-scroll-to(y) => { root.request-scroll-to(y); }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                FieldLabel { text: "Tail Sound ID"; }
+                ReferencePicker {
+                    horizontal-stretch: 1;
+                    min-width: 140px;
+                    options: AppState.sound-tail-options;
+                    current-index <=> AppState.sound-tail-index;
+                    is-missing: AppState.sound-tail-missing;
+                    selected(value) => { AppActions.pick-sound-tail(value); }
+                }
             }
         }
 
@@ -601,9 +640,10 @@ export component SoundEditor inherits SectionCard {
     }
 
     // LAYERED SOUND FIELDS
-    if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index == 2 : VerticalLayout {
-        spacing: Theme.space-sm;
-        alignment: start;
+    if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index == 2 : SpotlightZone {
+        section-id: "sound.layered";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
 
         HorizontalLayout {
             spacing: Theme.space-sm;
@@ -784,7 +824,12 @@ export component SoundEditor inherits SectionCard {
         spacing: Theme.space-sm;
         alignment: start;
 
-        HorizontalLayout {
+        SpotlightZone {
+            section-id: "sound.switch";
+            dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+            request-scroll-to(y) => { root.request-scroll-to(y); }
+
+            HorizontalLayout {
             spacing: Theme.space-sm;
             cross-axis-alignment: center;
             FieldLabel { text: "Switch Group"; }
@@ -938,26 +983,33 @@ export component SoundEditor inherits SectionCard {
                 }
             }
         }
-
-        HorizontalLayout {
-            spacing: Theme.space-sm;
-            cross-axis-alignment: center;
-            FieldLabel { text: "Tail Sound ID"; }
-            ReferencePicker {
-                horizontal-stretch: 1;
-                min-width: 140px;
-                options: AppState.sound-tail-options;
-                current-index <=> AppState.sound-tail-index;
-                is-missing: AppState.sound-tail-missing;
-                selected(value) => { AppActions.pick-sound-tail(value); }
-            }
         }
 
-        Text {
-            text: "Switch.tail is exported for schema parity but ignored at runtime in SceneGrid Console 0.4.0 (5792402d) (leaf child tail applies instead).";
-            color: Theme.text-muted;
-            font-size: Theme.font-xs;
-            wrap: word-wrap;
+        SpotlightZone {
+            section-id: "sound.tail";
+            dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+            request-scroll-to(y) => { root.request-scroll-to(y); }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                FieldLabel { text: "Tail Sound ID"; }
+                ReferencePicker {
+                    horizontal-stretch: 1;
+                    min-width: 140px;
+                    options: AppState.sound-tail-options;
+                    current-index <=> AppState.sound-tail-index;
+                    is-missing: AppState.sound-tail-missing;
+                    selected(value) => { AppActions.pick-sound-tail(value); }
+                }
+            }
+
+            Text {
+                text: "Switch.tail is exported for schema parity but ignored at runtime in SceneGrid Console 0.4.0 (5792402d) (leaf child tail applies instead).";
+                color: Theme.text-muted;
+                font-size: Theme.font-xs;
+                wrap: word-wrap;
+            }
         }
 
         HorizontalLayout {
@@ -993,7 +1045,12 @@ export component SoundEditor inherits SectionCard {
         spacing: Theme.space-sm;
         alignment: start;
 
-        Text {
+        SpotlightZone {
+            section-id: "sound.scatterer";
+            dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+            request-scroll-to(y) => { root.request-scroll-to(y); }
+
+            Text {
             text: "Scatterer spawns child sounds on their own buses (busId is forbidden by contract; bank-exempt, no WAV file; sync is deferred to M8).";
             color: Theme.text-muted;
             font-size: Theme.font-sm;
@@ -1190,26 +1247,33 @@ export component SoundEditor inherits SectionCard {
                 }
             }
         }
-
-        HorizontalLayout {
-            spacing: Theme.space-sm;
-            cross-axis-alignment: center;
-            FieldLabel { text: "Tail Sound ID"; }
-            ReferencePicker {
-                horizontal-stretch: 1;
-                min-width: 140px;
-                options: AppState.sound-tail-options;
-                current-index <=> AppState.sound-tail-index;
-                is-missing: AppState.sound-tail-missing;
-                selected(value) => { AppActions.pick-sound-tail(value); }
-            }
         }
 
-        Text {
-            text: "Tail fires when the Scatterer virtual voice stops with allowTail: true.";
-            color: Theme.text-muted;
-            font-size: Theme.font-xs;
-            wrap: word-wrap;
+        SpotlightZone {
+            section-id: "sound.tail";
+            dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+            request-scroll-to(y) => { root.request-scroll-to(y); }
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                FieldLabel { text: "Tail Sound ID"; }
+                ReferencePicker {
+                    horizontal-stretch: 1;
+                    min-width: 140px;
+                    options: AppState.sound-tail-options;
+                    current-index <=> AppState.sound-tail-index;
+                    is-missing: AppState.sound-tail-missing;
+                    selected(value) => { AppActions.pick-sound-tail(value); }
+                }
+            }
+
+            Text {
+                text: "Tail fires when the Scatterer virtual voice stops with allowTail: true.";
+                color: Theme.text-muted;
+                font-size: Theme.font-xs;
+                wrap: word-wrap;
+            }
         }
 
         HorizontalLayout {
@@ -1246,7 +1310,12 @@ export component SoundEditor inherits SectionCard {
             wrap: word-wrap;
         }
 
-        SubPanel {
+        SpotlightZone {
+            section-id: "sound.scatterer_sync";
+            dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+            request-scroll-to(y) => { root.request-scroll-to(y); }
+
+            SubPanel {
             VerticalLayout {
                 padding: Theme.space-sm;
                 spacing: 6px;
@@ -1326,12 +1395,20 @@ export component SoundEditor inherits SectionCard {
                 }
             }
         }
+        }
     }
 
     // SMARTLOOP SOUND FIELDS
-    if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index == 5 : SmartLoopEditor {}
+    if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index == 5 : SmartLoopEditor {
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+    }
 
-    if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index != 5 : SubPanel {
+    if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index != 5 : SpotlightZone {
+        section-id: "sound.ducking";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
+        SubPanel {
         VerticalLayout {
             padding: Theme.space-sm;
             spacing: 6px;
@@ -1408,9 +1485,15 @@ export component SoundEditor inherits SectionCard {
                 }
             }
         }
+        }
     }
 
-    if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index == 0 : SubPanel {
+    if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index == 0 : SpotlightZone {
+        section-id: "sound.spatial";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
+        SubPanel {
         VerticalLayout {
             padding: Theme.space-sm;
             spacing: 6px;
@@ -1492,6 +1575,7 @@ export component SoundEditor inherits SectionCard {
                 }
             }
         }
+        }
     }
 
     if AppState.sound-form-deferred-notice == "" : HorizontalLayout {
@@ -1522,7 +1606,12 @@ export component SoundEditor inherits SectionCard {
         }
     }
 
-    if AppState.sound-form-deferred-notice == "" : RtpcBindingsSection {
+    if AppState.sound-form-deferred-notice == "" : SpotlightZone {
+        section-id: "sound.rtpc";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
+
+        RtpcBindingsSection {
         meta: AppState.sound-rtpc-meta;
         bindings: AppState.sound-rtpc-bindings;
         preview: AppState.sound-rtpc-preview;
@@ -1559,6 +1648,7 @@ export component SoundEditor inherits SectionCard {
         canvas-resized(w, h) => { AppActions.rtpc-canvas-resized(2, w, h); }
         save-binding => { AppActions.rtpc-save-binding(2); }
         remove-binding(idx) => { AppActions.rtpc-remove-binding(2, idx); }
+    }
     }
 
     Text {

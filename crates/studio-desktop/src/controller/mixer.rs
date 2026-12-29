@@ -23,17 +23,22 @@ impl DesktopController {
         self.mixer_subview_mode = if mode == MIXER_SUBVIEW_INSPECTOR {
             MIXER_SUBVIEW_INSPECTOR
         } else {
+            self.clear_diagnostic_spotlight();
             MIXER_SUBVIEW_CONSOLE
         };
     }
 
     pub(crate) fn select_tab(&mut self, tab: i32) {
         if (TAB_BUSES..=TAB_MUSIC_FSM).contains(&tab) {
+            if tab != self.active_tab {
+                self.clear_diagnostic_spotlight();
+            }
             self.active_tab = tab;
         }
     }
 
     pub(crate) fn toggle_mixer_subview(&mut self) {
+        self.clear_diagnostic_spotlight();
         if self.active_tab == TAB_BUSES {
             if self.mixer_subview_mode == MIXER_SUBVIEW_CONSOLE {
                 self.mixer_subview_mode = MIXER_SUBVIEW_INSPECTOR;

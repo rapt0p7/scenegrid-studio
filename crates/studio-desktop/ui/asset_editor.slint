@@ -6,6 +6,7 @@ import {
     FilterBar,
     ReferencePicker,
     SectionCard,
+    SpotlightZone,
     StudioButton,
     StudioCheckBox,
     StudioLineEdit,
@@ -14,109 +15,117 @@ import {
 } from "components.slint";
 
 export component AssetEditor inherits SectionCard {
+    callback request-scroll-to(length);
+
     WorkspaceHeader {
         title: "WAV Assets & Manifest Preview";
         subtitle: "PCM .wav references, float32 PCM MiB footprints, manifest priority, and CLI alias entries.";
     }
 
-    SubPanel {
-        VerticalLayout {
-            padding: Theme.space-sm;
-            spacing: 6px;
-            alignment: start;
+    SpotlightZone {
+        section-id: "asset.source";
+        dismiss-spotlight => { AppActions.dismiss-diagnostic-spotlight(); }
+        request-scroll-to(y) => { root.request-scroll-to(y); }
 
+        SubPanel {
+            VerticalLayout {
+                padding: Theme.space-sm;
+                spacing: 6px;
+                alignment: start;
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+
+                    StudioButton {
+                        label: "Import WAVs...";
+                        icon: IconSet.FolderPlus;
+                        variant: "primary";
+                        compact: true;
+                        clicked => { AppActions.batch-import-wavs(); }
+                    }
+
+                    StudioCheckBox {
+                        text: "Auto-create Leaf Sounds";
+                        checked <=> AppState.batch-import-auto-create-sounds;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                if AppState.batch-import-auto-create-sounds : HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+
+                    FieldLabel { text: "Target Bus"; width: 82px; }
+                    ReferencePicker {
+                        horizontal-stretch: 1;
+                        min-width: 112px;
+                        options: AppState.batch-import-bus-id-options;
+                        current-index <=> AppState.batch-import-bus-id-index;
+                        is-missing: AppState.batch-import-bus-id-missing;
+                        selected(value) => { AppActions.pick-batch-import-bus-id(value); }
+                    }
+
+                    FieldLabel { text: "Bank (opt)"; width: 72px; }
+                    ReferencePicker {
+                        horizontal-stretch: 1;
+                        min-width: 112px;
+                        options: AppState.batch-import-bank-id-options;
+                        current-index <=> AppState.batch-import-bank-id-index;
+                        is-missing: AppState.batch-import-bank-id-missing;
+                        selected(value) => { AppActions.pick-batch-import-bank-id(value); }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Asset Stem"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 160px;
+                placeholder-text: "e.g. ping";
+                text <=> AppState.asset-form-stem;
+            }
             HorizontalLayout {
-                spacing: Theme.space-sm;
+                width: 124px;
+                horizontal-stretch: 0;
+                alignment: end;
                 cross-axis-alignment: center;
-
                 StudioButton {
-                    label: "Import WAVs...";
-                    icon: IconSet.FolderPlus;
+                    label: "Save WAV Ref";
+                    icon: IconSet.Save;
                     variant: "primary";
-                    compact: true;
-                    clicked => { AppActions.batch-import-wavs(); }
+                    clicked => { AppActions.save-asset(); }
                 }
-
-                StudioCheckBox {
-                    text: "Auto-create Leaf Sounds";
-                    checked <=> AppState.batch-import-auto-create-sounds;
-                }
-
-                Rectangle { horizontal-stretch: 1; }
             }
+        }
 
-            if AppState.batch-import-auto-create-sounds : HorizontalLayout {
-                spacing: Theme.space-sm;
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "WAV Source Path"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 160px;
+                monospace: true;
+                placeholder-text: "e.g. raw/ping.wav";
+                text <=> AppState.asset-form-source-path;
+            }
+            HorizontalLayout {
+                width: 124px;
+                horizontal-stretch: 0;
+                alignment: end;
                 cross-axis-alignment: center;
-
-                FieldLabel { text: "Target Bus"; width: 82px; }
-                ReferencePicker {
-                    horizontal-stretch: 1;
-                    min-width: 112px;
-                    options: AppState.batch-import-bus-id-options;
-                    current-index <=> AppState.batch-import-bus-id-index;
-                    is-missing: AppState.batch-import-bus-id-missing;
-                    selected(value) => { AppActions.pick-batch-import-bus-id(value); }
+                StudioButton {
+                    label: "Browse WAV...";
+                    icon: IconSet.FolderOpen;
+                    compact: true;
+                    clicked => { AppActions.browse-wav-for-asset(); }
                 }
-
-                FieldLabel { text: "Bank (opt)"; width: 72px; }
-                ReferencePicker {
-                    horizontal-stretch: 1;
-                    min-width: 112px;
-                    options: AppState.batch-import-bank-id-options;
-                    current-index <=> AppState.batch-import-bank-id-index;
-                    is-missing: AppState.batch-import-bank-id-missing;
-                    selected(value) => { AppActions.pick-batch-import-bank-id(value); }
-                }
-            }
-        }
-    }
-
-    HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "Asset Stem"; }
-        StudioLineEdit {
-            horizontal-stretch: 1;
-            min-width: 160px;
-            placeholder-text: "e.g. ping";
-            text <=> AppState.asset-form-stem;
-        }
-        HorizontalLayout {
-            width: 124px;
-            horizontal-stretch: 0;
-            alignment: end;
-            cross-axis-alignment: center;
-            StudioButton {
-                label: "Save WAV Ref";
-                icon: IconSet.Save;
-                variant: "primary";
-                clicked => { AppActions.save-asset(); }
-            }
-        }
-    }
-
-    HorizontalLayout {
-        spacing: Theme.space-sm;
-        cross-axis-alignment: center;
-        FieldLabel { text: "WAV Source Path"; }
-        StudioLineEdit {
-            horizontal-stretch: 1;
-            min-width: 160px;
-            monospace: true;
-            placeholder-text: "e.g. raw/ping.wav";
-            text <=> AppState.asset-form-source-path;
-        }
-        HorizontalLayout {
-            width: 124px;
-            horizontal-stretch: 0;
-            alignment: end;
-            cross-axis-alignment: center;
-            StudioButton {
-                label: "Browse WAV...";
-                icon: IconSet.FolderOpen;
-                compact: true;
-                clicked => { AppActions.browse-wav-for-asset(); }
             }
         }
     }

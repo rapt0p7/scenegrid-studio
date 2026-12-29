@@ -155,6 +155,7 @@ impl DesktopController {
     }
 
     pub(crate) fn start_new_music_state(&mut self) {
+        self.clear_diagnostic_spotlight();
         self.active_tab = TAB_MUSIC_FSM;
         self.explorer_music_fsm_expanded = true;
         let default_sound = self
@@ -203,6 +204,7 @@ impl DesktopController {
     }
 
     pub(crate) fn explorer_select_music_state(&mut self, state_id: &str) {
+        self.clear_diagnostic_spotlight();
         self.active_tab = TAB_MUSIC_FSM;
         self.explorer_music_fsm_expanded = true;
         if let Some(ref fsm) = self.snapshot.music_fsm

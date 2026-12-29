@@ -21,6 +21,7 @@ pub(super) struct CallbackContext<'a> {
     pub(super) actions: &'a AppActions<'a>,
     pub(super) ctrl: &'a Rc<RefCell<DesktopController>>,
     pub(super) audition_timer: &'a Rc<slint::Timer>,
+    pub(super) spotlight_timer: &'a Rc<slint::Timer>,
     pub(super) dialog_open: &'a Arc<AtomicBool>,
 }
 
@@ -28,6 +29,7 @@ pub(crate) fn bind_all_actions(
     ui: &MainWindow,
     ctrl: &Rc<RefCell<DesktopController>>,
     audition_timer: &Rc<slint::Timer>,
+    spotlight_timer: &Rc<slint::Timer>,
     dialog_open: &Arc<AtomicBool>,
 ) {
     let actions = ui.global::<AppActions>();
@@ -36,6 +38,7 @@ pub(crate) fn bind_all_actions(
         actions: &actions,
         ctrl,
         audition_timer,
+        spotlight_timer,
         dialog_open,
     };
 
@@ -50,19 +53,27 @@ pub(crate) fn bind_all_actions(
     rtpc_music::bind_inline_rtpc_editors(&ctx);
     events_audition::bind_audition_controls(&ctx);
 
-    bind_window_close_and_initial_layout_sync(ui, ctrl, audition_timer, dialog_open);
+    bind_window_close_and_initial_layout_sync(
+        ui,
+        ctrl,
+        audition_timer,
+        spotlight_timer,
+        dialog_open,
+    );
 }
 
 fn bind_window_close_and_initial_layout_sync(
     ui: &MainWindow,
     ctrl: &Rc<RefCell<DesktopController>>,
     audition_timer: &Rc<slint::Timer>,
+    spotlight_timer: &Rc<slint::Timer>,
     dialog_open: &Arc<AtomicBool>,
 ) {
     {
         let ui_weak = ui.as_weak();
         let ctrl_ref = Rc::clone(ctrl);
         let timer_ref = Rc::clone(audition_timer);
+        let spotlight_timer_ref = Rc::clone(spotlight_timer);
         let dialog_open_ref = Arc::clone(dialog_open);
         ui.window().on_close_requested(move || {
             if dialog_open_ref.load(Ordering::Acquire) {
@@ -71,6 +82,7 @@ fn bind_window_close_and_initial_layout_sync(
             let mut c = ctrl_ref.borrow_mut();
             if c.request_close_window() {
                 timer_ref.stop();
+                spotlight_timer_ref.stop();
                 c.stop_audition();
                 slint::CloseRequestResponse::HideWindow
             } else {
