@@ -1,0 +1,151 @@
+import { IconSet } from "icons.slint";
+import { Theme } from "theme.slint";
+import { AppState, AppActions } from "types.slint";
+import {
+    FieldLabel,
+    FilterBar,
+    IconButton,
+    RenameStrip,
+    SectionCard,
+    StudioButton,
+    StudioCheckBox,
+    StudioComboBox,
+    StudioLineEdit,
+    WorkspaceHeader,
+} from "components.slint";
+
+export component BankEditor inherits SectionCard {
+    WorkspaceHeader {
+        title: "Bank Editor";
+        subtitle: "Group leaf sounds into loadable runtime banks (map key is authoritative).";
+        mode-badge: AppState.active-bank-id == "" ? "NEW" : "";
+        action-label: "New Bank";
+        action-icon: IconSet.Plus;
+        action-clicked => { AppActions.explorer-new-entity(2); }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Bank Name / Key"; }
+        StudioLineEdit {
+            horizontal-stretch: 1;
+            min-width: 140px;
+            read-only: AppState.active-bank-id != "";
+            placeholder-text: "e.g. core";
+            text <=> AppState.bank-form-id;
+        }
+    }
+
+    if AppState.active-bank-id != "" : RenameStrip {
+        label: "Rename Bank";
+        new-id <=> AppState.bank-rename-input;
+        rename-requested(new-id) => { AppActions.rename-bank(new-id); }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Sound IDs"; }
+        StudioLineEdit {
+            horizontal-stretch: 1;
+            min-width: 140px;
+            placeholder-text: "e.g. ping, boom";
+            text <=> AppState.bank-form-sounds;
+        }
+        StudioComboBox {
+            width: 150px;
+            model: AppState.available-sound-ids;
+            current-index <=> AppState.bank-sound-picker-index;
+            enabled: AppState.available-sound-ids.length > 0;
+        }
+        IconButton {
+            box-size: Theme.control-height;
+            icon-size: Theme.icon-sm;
+            icon: IconSet.Plus;
+            variant: "accent";
+            enabled: AppState.available-sound-ids.length > 0;
+            accessible-text: "Append sound ID";
+            clicked => {
+                if AppState.bank-sound-picker-index >= 0 && AppState.bank-sound-picker-index < AppState.available-sound-ids.length {
+                    AppActions.append-bank-sound(AppState.available-sound-ids[AppState.bank-sound-picker-index]);
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        StudioCheckBox {
+            text: "Emit optional `id` matching bank key in exported JSON";
+            checked <=> AppState.emit-bank-id;
+            toggled => { AppActions.apply-export-settings(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        StudioButton {
+            label: AppState.active-bank-id == "" ? "Create Bank" : "Save Bank";
+            icon: IconSet.Save;
+            variant: "primary";
+            clicked => { AppActions.save-bank(); }
+        }
+    }
+
+    Text {
+        text: "Configured Banks";
+        color: Theme.text-secondary;
+        font-size: Theme.font-md;
+        font-weight: 600;
+    }
+
+    FilterBar {
+        placeholder: "Filter banks by ID or sound IDs...";
+        query <=> AppState.bank-filter;
+        shown-count: AppState.banks.length;
+        total-count: AppState.bank-count;
+        query-changed(value) => { AppActions.set-bank-filter(value); }
+        clear-clicked => { AppActions.clear-bank-filter(); }
+    }
+
+    if AppState.bank-filter != "" && AppState.banks.length == 0 : Text {
+        text: "No banks match '\{AppState.bank-filter}'.";
+        color: Theme.text-muted;
+        font-size: Theme.font-sm;
+        wrap: word-wrap;
+    }
+
+    for row in AppState.banks : Rectangle {
+        background: row.id == AppState.active-bank-id ? Theme.bg-selected : Theme.bg-surface-elevated;
+        border-color: row.id == AppState.active-bank-id ? Theme.accent-border : Theme.border-subtle;
+        border-width: 1px;
+        border-radius: Theme.radius-md;
+
+        HorizontalLayout {
+            padding: Theme.space-sm;
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+
+            Text {
+                text: "\{row.id} (\{row.declared-id}) -> sounds: [\{row.sounds-summary}]";
+                color: Theme.text-primary;
+                font-size: Theme.font-md;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            StudioButton {
+                label: "Edit";
+                icon: IconSet.Pencil;
+                compact: true;
+                clicked => { AppActions.select-bank(row.id); }
+            }
+            StudioButton {
+                label: "Remove";
+                icon: IconSet.Trash2;
+                variant: "danger";
+                compact: true;
+                clicked => { AppActions.remove-bank(row.id); }
+            }
+        }
+    }
+}

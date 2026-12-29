@@ -1,0 +1,414 @@
+import { IconSet } from "icons.slint";
+import { Theme } from "theme.slint";
+import { AppState, AppActions } from "types.slint";
+import {
+    BadgePill,
+    FieldLabel,
+    FilterBar,
+    ReferencePicker,
+    RenameStrip,
+    SectionCard,
+    StudioButton,
+    StudioComboBox,
+    StudioLineEdit,
+    SubPanel,
+    WorkspaceHeader,
+} from "components.slint";
+import { RtpcBindingsSection } from "rtpc_editor.slint";
+
+export component SnapshotEditor inherits SectionCard {
+    WorkspaceHeader {
+        title: "Snapshot Editor";
+        subtitle: "Author bus gain, filter, and send overrides for mixer states and modifiers.";
+        mode-badge: AppState.active-snapshot-id == "" ? "NEW" : "";
+        action-label: "New Snapshot";
+        action-icon: IconSet.Plus;
+        action-clicked => { AppActions.explorer-new-entity(3); }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Snapshot ID"; }
+        StudioLineEdit {
+            horizontal-stretch: 1;
+            min-width: 96px;
+            read-only: AppState.active-snapshot-id != "";
+            placeholder-text: "underwater";
+            text <=> AppState.snap-form-id;
+        }
+        FieldLabel { text: "Bus ID"; width: 48px; }
+        ReferencePicker {
+            width: 136px;
+            horizontal-stretch: 0;
+            options: AppState.snap-bus-id-options;
+            current-index <=> AppState.snap-bus-id-index;
+            is-missing: AppState.snap-bus-id-missing;
+            selected(value) => { AppActions.pick-snapshot-bus-id(value); }
+        }
+        FieldLabel { text: "Gain"; width: 38px; }
+        StudioLineEdit {
+            width: 72px;
+            horizontal-stretch: 0;
+            monospace: true;
+            placeholder-text: "0.5";
+            text <=> AppState.snap-form-gain;
+        }
+    }
+
+    if AppState.active-snapshot-id != "" : RenameStrip {
+        label: "Rename Snap";
+        new-id <=> AppState.snap-rename-input;
+        rename-requested(new-id) => { AppActions.rename-snapshot(new-id); }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Filter Override"; }
+        StudioComboBox {
+            width: 144px;
+            model: ["inherit", "clear (null)", "lowpass", "highpass", "bandpass", "lowshelf", "highshelf", "peaking", "notch", "allpass", "reverb"];
+            current-index <=> AppState.snap-form-filter-type-index;
+            selected(_) => { AppActions.snapshot-filter-type-changed(self.current-index); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        StudioButton {
+            label: AppState.active-snapshot-id == "" ? "Create Snapshot" : "Save Bus Override";
+            icon: IconSet.Save;
+            variant: "primary";
+            compact: true;
+            clicked => { AppActions.save-snapshot-bus-override(); }
+        }
+        StudioButton {
+            label: "Remove Bus Override";
+            icon: IconSet.Trash2;
+            variant: "danger";
+            compact: true;
+            clicked => { AppActions.remove-snapshot-bus-gain(AppState.snap-form-id, AppState.snap-form-bus-id); }
+        }
+    }
+
+    if AppState.snap-form-filter-type-index >= 2 && AppState.snap-form-filter-type-index <= 9 : HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Frequency (Hz)"; }
+        StudioLineEdit {
+            width: 140px;
+            horizontal-stretch: 0;
+            monospace: true;
+            placeholder-text: "1000 Hz";
+            text <=> AppState.snap-form-filter-frequency;
+        }
+        FieldLabel { text: "Q (opt)"; width: 92px; }
+        StudioLineEdit {
+            width: 140px;
+            horizontal-stretch: 0;
+            monospace: true;
+            placeholder-text: "optional (> 0)";
+            text <=> AppState.snap-form-filter-q;
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+
+    if AppState.snap-form-filter-type-index == 10 : HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Reverb Time (s)"; }
+        StudioLineEdit {
+            width: 140px;
+            horizontal-stretch: 0;
+            monospace: true;
+            placeholder-text: "default 2.0";
+            text <=> AppState.snap-form-filter-reverb-time;
+        }
+        FieldLabel { text: "Reverb Decay"; width: 92px; }
+        StudioLineEdit {
+            width: 140px;
+            horizontal-stretch: 0;
+            monospace: true;
+            placeholder-text: "default 2.0";
+            text <=> AppState.snap-form-filter-reverb-decay;
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+
+    if AppState.active-snapshot-id != "" : SubPanel {
+        VerticalLayout {
+            padding: Theme.space-sm;
+            spacing: 6px;
+            alignment: start;
+
+            Text {
+                text: "Bus Overrides in '\{AppState.active-snapshot-id}' (\{AppState.active-snapshot-bus-overrides.length})";
+                color: Theme.text-primary;
+                font-size: Theme.font-md;
+                font-weight: 700;
+            }
+            if AppState.active-snapshot-bus-overrides.length == 0 : Text {
+                text: "No bus overrides in this snapshot yet. Enter a Bus ID and Gain above and click Save Bus Override.";
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                wrap: word-wrap;
+            }
+            for bo in AppState.active-snapshot-bus-overrides : Rectangle {
+                background: bo.selected ? Theme.bg-selected : Theme.bg-surface;
+                border-color: bo.selected ? Theme.accent-border : Theme.border-subtle;
+                border-width: 1px;
+                border-radius: Theme.radius-sm;
+
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { AppActions.select-snapshot-bus-override(AppState.active-snapshot-id, bo.bus-id); }
+                }
+
+                HorizontalLayout {
+                    padding: 6px;
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        text: "\{bo.bus-id}   |   \{bo.summary}";
+                        color: Theme.text-primary;
+                        font-size: Theme.font-md;
+                        font-weight: bo.selected ? 700 : 400;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    if bo.rtpc-count > 0 : BadgePill {
+                        label: bo.rtpc-count == 1 ? "RTPC" : "RTPC \{bo.rtpc-count}";
+                        fg: Theme.info;
+                        bg: Theme.info-subtle;
+                        border: Theme.info-border;
+                    }
+                    StudioButton {
+                        label: bo.selected ? "Editing" : "Edit";
+                        icon: IconSet.Pencil;
+                        compact: true;
+                        clicked => { AppActions.select-snapshot-bus-override(AppState.active-snapshot-id, bo.bus-id); }
+                    }
+                    StudioButton {
+                        label: "Remove";
+                        icon: IconSet.Trash2;
+                        variant: "danger";
+                        compact: true;
+                        clicked => { AppActions.remove-snapshot-bus-gain(AppState.active-snapshot-id, bo.bus-id); }
+                    }
+                }
+            }
+        }
+    }
+
+    SubPanel {
+        VerticalLayout {
+            padding: Theme.space-sm;
+            spacing: 6px;
+            alignment: start;
+
+            Text {
+                text: AppState.snap-form-id != "" && AppState.snap-form-bus-id != ""
+                    ? "Snapshot Bus Sends Overrides ('\{AppState.snap-form-id}' / '\{AppState.snap-form-bus-id}')"
+                    : "Snapshot Bus Sends Overrides";
+                color: Theme.text-primary;
+                font-size: Theme.font-md;
+                font-weight: 700;
+            }
+            Text {
+                text: "Use 'remove base send (null)' to emit JSON null and suppress a base send; use 'Delete Send Override' to revert to inheriting the base bus send.";
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                FieldLabel { text: "Target Bus ID"; }
+                ReferencePicker {
+                    horizontal-stretch: 1;
+                    min-width: 120px;
+                    options: AppState.snap-send-target-options;
+                    current-index <=> AppState.snap-send-target-index;
+                    is-missing: AppState.snap-send-target-missing;
+                    selected(value) => { AppActions.pick-snapshot-send-target(value); }
+                }
+                FieldLabel { text: "Send Mode"; width: 76px; }
+                StudioComboBox {
+                    width: 185px;
+                    model: ["multiply (0..4)", "remove base send (null)"];
+                    current-index <=> AppState.snap-form-send-mode-index;
+                }
+            }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                if AppState.snap-form-send-mode-index == 0 : FieldLabel { text: "Multiplier"; }
+                if AppState.snap-form-send-mode-index == 0 : StudioLineEdit {
+                    width: 112px;
+                    horizontal-stretch: 0;
+                    monospace: true;
+                    placeholder-text: "0.0..4.0";
+                    text <=> AppState.snap-form-send-multiplier;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                StudioButton {
+                    label: "Save Send Override";
+                    icon: IconSet.Save;
+                    variant: "primary";
+                    compact: true;
+                    clicked => { AppActions.save-snapshot-bus-send(); }
+                }
+                StudioButton {
+                    label: "Delete Send Override";
+                    icon: IconSet.Trash2;
+                    variant: "danger";
+                    compact: true;
+                    clicked => { AppActions.delete-snapshot-bus-send(AppState.snap-form-send-target); }
+                }
+            }
+            if AppState.active-snapshot-bus-sends.length == 0 : Text {
+                text: "No send overrides for this bus (all sends inherit base bus sends).";
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                wrap: word-wrap;
+            }
+            for snd in AppState.active-snapshot-bus-sends : Rectangle {
+                background: snd.selected ? Theme.bg-selected : Theme.bg-surface;
+                border-color: snd.selected ? Theme.accent-border : Theme.border-subtle;
+                border-width: 1px;
+                border-radius: Theme.radius-sm;
+
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { AppActions.select-snapshot-bus-send(snd.target-bus); }
+                }
+
+                HorizontalLayout {
+                    padding: 6px;
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        text: "-> \{snd.target-bus}   |   \{snd.value-display}";
+                        color: Theme.text-primary;
+                        font-size: Theme.font-md;
+                        font-weight: snd.selected ? 700 : 400;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    StudioButton {
+                        label: snd.selected ? "Editing" : "Edit";
+                        icon: IconSet.Pencil;
+                        compact: true;
+                        clicked => { AppActions.select-snapshot-bus-send(snd.target-bus); }
+                    }
+                    StudioButton {
+                        label: "Delete";
+                        icon: IconSet.Trash2;
+                        variant: "danger";
+                        compact: true;
+                        clicked => { AppActions.delete-snapshot-bus-send(snd.target-bus); }
+                    }
+                }
+            }
+        }
+    }
+
+    RtpcBindingsSection {
+        meta: AppState.snap-rtpc-meta;
+        bindings: AppState.snap-rtpc-bindings;
+        preview: AppState.snap-rtpc-preview;
+        curve-image: AppState.snap-rtpc-curve-image;
+        layout-sync-tick: AppState.rtpc-layout-sync-tick;
+        preview-markers: AppState.snap-rtpc-preview-markers;
+        points: AppState.snap-rtpc-points;
+        has-rtpc-manifest: AppState.available-rtpc-param-ids.length > 0;
+        target-index <=> AppState.snap-rtpc-target-index;
+        game-param <=> AppState.snap-rtpc-game-param;
+        game-param-options: AppState.snap-rtpc-game-param-options;
+        game-param-index <=> AppState.snap-rtpc-game-param-index;
+        send-target-options: AppState.snap-rtpc-send-target-options;
+        send-target-index <=> AppState.snap-rtpc-send-target-index;
+        smoothing <=> AppState.snap-rtpc-smoothing;
+        preset-type-index <=> AppState.snap-rtpc-preset-type-index;
+        preset-min-x <=> AppState.snap-rtpc-preset-min-x;
+        preset-max-x <=> AppState.snap-rtpc-preset-max-x;
+        preset-min-y <=> AppState.snap-rtpc-preset-min-y;
+        preset-max-y <=> AppState.snap-rtpc-preset-max-y;
+        target-selected(idx) => { AppActions.rtpc-select-target(1, idx); }
+        binding-selected(idx) => { AppActions.rtpc-select-binding(1, idx); }
+        game-param-picked(val) => { AppActions.rtpc-pick-game-param(1, val); }
+        send-target-picked(val) => { AppActions.rtpc-pick-send-target(1, val); }
+        curve-mode-selected(mode) => { AppActions.rtpc-set-curve-mode(1, mode); }
+        preset-type-selected(preset) => { AppActions.rtpc-set-preset-type(1, preset); }
+        draft-edited => { AppActions.rtpc-draft-edited(1); }
+        point-x-edited(idx, val) => { AppActions.rtpc-point-x-edited(1, idx, val); }
+        point-y-edited(idx, val) => { AppActions.rtpc-point-y-edited(1, idx, val); }
+        add-point => { AppActions.rtpc-add-point(1); }
+        remove-point(idx) => { AppActions.rtpc-remove-point(1, idx); }
+        probe-moved(u) => { AppActions.rtpc-probe-moved(1, u); }
+        probe-cleared => { AppActions.rtpc-probe-cleared(1); }
+        canvas-resized(w, h) => { AppActions.rtpc-canvas-resized(1, w, h); }
+        save-binding => { AppActions.rtpc-save-binding(1); }
+        remove-binding(idx) => { AppActions.rtpc-remove-binding(1, idx); }
+    }
+
+    Text {
+        text: "Configured Snapshots";
+        color: Theme.text-secondary;
+        font-size: Theme.font-md;
+        font-weight: 600;
+    }
+
+    FilterBar {
+        placeholder: "Filter snapshots by ID or bus overrides...";
+        query <=> AppState.snapshot-filter;
+        shown-count: AppState.snapshots.length;
+        total-count: AppState.snapshot-count;
+        query-changed(value) => { AppActions.set-snapshot-filter(value); }
+        clear-clicked => { AppActions.clear-snapshot-filter(); }
+    }
+
+    if AppState.snapshot-filter != "" && AppState.snapshots.length == 0 : Text {
+        text: "No snapshots match '\{AppState.snapshot-filter}'.";
+        color: Theme.text-muted;
+        font-size: Theme.font-sm;
+        wrap: word-wrap;
+    }
+
+    for row in AppState.snapshots : Rectangle {
+        background: row.id == AppState.active-snapshot-id ? Theme.bg-selected : Theme.bg-surface-elevated;
+        border-color: row.id == AppState.active-snapshot-id ? Theme.accent-border : Theme.border-subtle;
+        border-width: 1px;
+        border-radius: Theme.radius-md;
+
+        HorizontalLayout {
+            padding: Theme.space-sm;
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+
+            Text {
+                text: "\{row.id} -> \{row.buses-summary}";
+                color: Theme.text-primary;
+                font-size: Theme.font-md;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            StudioButton {
+                label: "Edit";
+                icon: IconSet.Pencil;
+                compact: true;
+                clicked => { AppActions.select-snapshot(row.id); }
+            }
+            StudioButton {
+                label: "Remove";
+                icon: IconSet.Trash2;
+                variant: "danger";
+                compact: true;
+                clicked => { AppActions.remove-snapshot(row.id); }
+            }
+        }
+    }
+}

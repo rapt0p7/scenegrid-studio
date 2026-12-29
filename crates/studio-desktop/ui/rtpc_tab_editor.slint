@@ -1,0 +1,169 @@
+import { IconSet } from "icons.slint";
+import { Theme } from "theme.slint";
+import { AppState, AppActions } from "types.slint";
+import {
+    FieldLabel,
+    FilterBar,
+    RenameStrip,
+    SectionCard,
+    StudioButton,
+    StudioLineEdit,
+    WorkspaceHeader,
+} from "components.slint";
+
+export component RtpcTabEditor inherits SectionCard {
+    WorkspaceHeader {
+        title: "RTPC Parameter Editor";
+        subtitle: "Global rtpcManifest game parameter declarations (defaultValue, attack/release slew in ms).";
+        mode-badge: AppState.active-rtpc-id == "" ? "NEW" : "";
+        action-label: "New RTPC Param";
+        action-icon: IconSet.Plus;
+        action-clicked => { AppActions.explorer-new-entity(7); }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Param ID"; }
+        StudioLineEdit {
+            horizontal-stretch: 1;
+            min-width: 140px;
+            monospace: true;
+            read-only: AppState.active-rtpc-id != "";
+            placeholder-text: "e.g. intensity";
+            text <=> AppState.rtpc-form-id;
+        }
+    }
+
+    if AppState.active-rtpc-id != "" : RenameStrip {
+        label: "Rename RTPC";
+        new-id <=> AppState.rtpc-rename-input;
+        rename-requested(new-id) => { AppActions.rename-rtpc-param(new-id); }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Default Value (opt)"; }
+        StudioLineEdit {
+            width: 140px;
+            horizontal-stretch: 0;
+            monospace: true;
+            placeholder-text: "0.0 (opt)";
+            text <=> AppState.rtpc-form-default-value;
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Attack (ms, opt)"; }
+        StudioLineEdit {
+            width: 120px;
+            horizontal-stretch: 0;
+            monospace: true;
+            placeholder-text: "0 (opt)";
+            text <=> AppState.rtpc-form-attack;
+        }
+        FieldLabel { text: "Release (ms, opt)"; width: 112px; }
+        StudioLineEdit {
+            width: 120px;
+            horizontal-stretch: 0;
+            monospace: true;
+            placeholder-text: "0 (opt)";
+            text <=> AppState.rtpc-form-release;
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+
+    Text {
+        text: "All fields are optional (leave blank for Console defaults: defaultValue = 0, attack/release = 0 ms). SceneGrid rtpcManifest has no min/max bounds and a hard runtime cap of 1024 parameters.";
+        color: Theme.text-muted;
+        font-size: Theme.font-xs;
+        wrap: word-wrap;
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        Rectangle { horizontal-stretch: 1; }
+        StudioButton {
+            label: "Clear Form";
+            icon: IconSet.X;
+            variant: "ghost";
+            clicked => { AppActions.reset-rtpc-form(); }
+        }
+        StudioButton {
+            label: AppState.active-rtpc-id == "" ? "Create RTPC Param" : "Save RTPC Param";
+            icon: IconSet.Save;
+            variant: "primary";
+            clicked => { AppActions.save-rtpc-param(); }
+        }
+    }
+
+    Text {
+        text: "Configured RTPC Parameters";
+        color: Theme.text-secondary;
+        font-size: Theme.font-md;
+        font-weight: 600;
+    }
+
+    FilterBar {
+        placeholder: "Filter RTPC parameters by ID or value...";
+        query <=> AppState.rtpc-filter;
+        shown-count: AppState.rtpc-rows.length;
+        total-count: AppState.rtpc-count;
+        query-changed(value) => { AppActions.set-rtpc-filter(value); }
+        clear-clicked => { AppActions.clear-rtpc-filter(); }
+    }
+
+    if AppState.rtpc-filter == "" && AppState.rtpc-rows.length == 0 : Text {
+        text: "No global RTPC parameters configured yet. Enter a Param ID above and click Create RTPC Param.";
+        color: Theme.text-muted;
+        font-size: Theme.font-sm;
+        wrap: word-wrap;
+    }
+
+    if AppState.rtpc-filter != "" && AppState.rtpc-rows.length == 0 : Text {
+        text: "No RTPC parameters match '\{AppState.rtpc-filter}'.";
+        color: Theme.text-muted;
+        font-size: Theme.font-sm;
+        wrap: word-wrap;
+    }
+
+    for row in AppState.rtpc-rows : Rectangle {
+        background: row.id == AppState.active-rtpc-id ? Theme.bg-selected : Theme.bg-surface-elevated;
+        border-color: row.id == AppState.active-rtpc-id ? Theme.accent-border : Theme.border-subtle;
+        border-width: 1px;
+        border-radius: Theme.radius-md;
+
+        HorizontalLayout {
+            padding: Theme.space-sm;
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+
+            Text {
+                text: "\{row.id}   |   \{row.summary}";
+                color: Theme.text-primary;
+                font-size: Theme.font-md;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            StudioButton {
+                label: "Edit";
+                icon: IconSet.Pencil;
+                compact: true;
+                clicked => { AppActions.select-rtpc-param(row.id); }
+            }
+            StudioButton {
+                label: "Remove";
+                icon: IconSet.Trash2;
+                variant: "danger";
+                compact: true;
+                clicked => { AppActions.remove-rtpc-param(row.id); }
+            }
+        }
+    }
+}

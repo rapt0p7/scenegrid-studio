@@ -1,0 +1,813 @@
+import { IconSet, LucideIcon } from "icons.slint";
+import { Theme } from "theme.slint";
+import { AppState, AppActions } from "types.slint";
+import {
+    FieldLabel,
+    FilterBar,
+    ReferencePicker,
+    RenameStrip,
+    SectionCard,
+    StudioButton,
+    StudioCheckBox,
+    StudioComboBox,
+    StudioLineEdit,
+    SubPanel,
+    WorkspaceHeader,
+} from "components.slint";
+
+export component EventEditor inherits SectionCard {
+    WorkspaceHeader {
+        title: "Event Editor";
+        subtitle: "Ordered event actions, playback/mixer/bank/RTPC commands, conditions, delay, probability, and tags.";
+        mode-badge: AppState.active-event-id == "" ? "NEW" : "";
+        action-label: "New Event";
+        action-icon: IconSet.Plus;
+        action-clicked => { AppActions.explorer-new-entity(4); }
+    }
+
+    if AppState.event-form-deferred-notice != "" : Rectangle {
+        background: Theme.warning-subtle;
+        border-color: Theme.warning-border;
+        border-width: 1px;
+        border-radius: Theme.radius-sm;
+
+        HorizontalLayout {
+            padding: Theme.space-sm;
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+
+            LucideIcon {
+                icon: IconSet.TriangleAlert;
+                size: Theme.icon-sm;
+                stroke: Theme.warning;
+            }
+
+            Text {
+                text: AppState.event-form-deferred-notice;
+                color: Theme.warning;
+                font-size: Theme.font-sm;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Event ID"; }
+        StudioLineEdit {
+            horizontal-stretch: 1;
+            min-width: 120px;
+            read-only: AppState.active-event-id != "";
+            placeholder-text: "e.g. play_ping";
+            text <=> AppState.event-form-id;
+        }
+        FieldLabel { text: "Action Type"; width: 80px; }
+        StudioComboBox {
+            width: 195px;
+            model: [
+                "play",
+                "stop",
+                "pause",
+                "resume",
+                "set_mixer_state",
+                "add_mixer_modifier",
+                "remove_mixer_modifier",
+                "trigger_event",
+                "load_bank",
+                "unload_bank",
+                "cancel_pending",
+                "set_rtpc",
+                "start_loop",
+                "stop_loop",
+                "music_transition",
+                "play_stinger",
+            ];
+            current-index <=> AppState.event-form-action-index;
+            selected(_) => { AppActions.event-action-type-changed(self.current-index); }
+        }
+    }
+
+    if AppState.active-event-id != "" : RenameStrip {
+        label: "Rename Event";
+        new-id <=> AppState.event-rename-input;
+        rename-requested(new-id) => { AppActions.rename-event(new-id); }
+    }
+
+    if AppState.event-form-action-index == 0
+        || AppState.event-form-action-index == 2
+        || AppState.event-form-action-index == 3 : HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Target Sound ID"; }
+        ReferencePicker {
+            horizontal-stretch: 1;
+            options: AppState.event-target-options;
+            current-index <=> AppState.event-target-index;
+            is-missing: AppState.event-target-missing;
+            selected(value) => { AppActions.pick-event-target(value); }
+        }
+    }
+
+    if AppState.event-form-action-index == 1 : VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Target Sound ID"; }
+            ReferencePicker {
+                horizontal-stretch: 1;
+                options: AppState.event-target-options;
+                current-index <=> AppState.event-target-index;
+                is-missing: AppState.event-target-missing;
+                selected(value) => { AppActions.pick-event-target(value); }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Stop Options"; }
+            StudioCheckBox {
+                text: "Allow Tail";
+                checked <=> AppState.event-form-allow-tail;
+            }
+            FieldLabel { text: "Fade Out (ms)"; width: 96px; }
+            StudioLineEdit {
+                width: 116px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "250 (opt)";
+                text <=> AppState.event-form-fade-out;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+
+    if AppState.event-form-action-index == 4 : HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Snapshot Name"; }
+        ReferencePicker {
+            horizontal-stretch: 1;
+            options: AppState.event-snapshot-options;
+            current-index <=> AppState.event-snapshot-index;
+            is-missing: AppState.event-snapshot-missing;
+            selected(value) => { AppActions.pick-event-snapshot-name(value); }
+        }
+    }
+
+    if AppState.event-form-action-index == 5 : VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Snapshot Name"; }
+            ReferencePicker {
+                horizontal-stretch: 1;
+                min-width: 120px;
+                options: AppState.event-snapshot-options;
+                current-index <=> AppState.event-snapshot-index;
+                is-missing: AppState.event-snapshot-missing;
+                selected(value) => { AppActions.pick-event-snapshot-name(value); }
+            }
+            FieldLabel { text: "Modifier ID"; width: 80px; }
+            StudioLineEdit {
+                width: 195px;
+                horizontal-stretch: 0;
+                placeholder-text: "e.g. water_layer";
+                text <=> AppState.event-form-modifier-id;
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Priority (opt)"; }
+            StudioLineEdit {
+                width: 140px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "default 100";
+                text <=> AppState.event-form-priority;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+
+    if AppState.event-form-action-index == 6 : HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Modifier ID"; }
+        StudioLineEdit {
+            horizontal-stretch: 1;
+            placeholder-text: "e.g. water_layer";
+            text <=> AppState.event-form-modifier-id;
+        }
+    }
+
+    if AppState.event-form-action-index == 7 : HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Target Event ID"; }
+        ReferencePicker {
+            horizontal-stretch: 1;
+            options: AppState.event-target-options;
+            current-index <=> AppState.event-target-index;
+            is-missing: AppState.event-target-missing;
+            selected(value) => { AppActions.pick-event-target(value); }
+        }
+    }
+
+    if AppState.event-form-action-index == 8 || AppState.event-form-action-index == 9 : HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Target Bank ID"; }
+        ReferencePicker {
+            horizontal-stretch: 1;
+            options: AppState.event-target-options;
+            current-index <=> AppState.event-target-index;
+            is-missing: AppState.event-target-missing;
+            selected(value) => { AppActions.pick-event-target(value); }
+        }
+    }
+
+    if AppState.event-form-action-index == 10 : VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Target Tags"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "e.g. intro, dialogue";
+                text <=> AppState.event-form-target-tags;
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Stop Active Voices"; }
+            StudioComboBox {
+                width: 160px;
+                model: ["default (unset)", "true", "false"];
+                current-index <=> AppState.event-form-stop-active-voices-index;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+
+    if AppState.event-form-action-index == 11 : VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Param ID"; }
+            if AppState.available-rtpc-param-ids.length > 0 : ReferencePicker {
+                horizontal-stretch: 1;
+                min-width: 140px;
+                options: AppState.event-rtpc-param-options;
+                current-index <=> AppState.event-rtpc-param-index;
+                is-missing: AppState.event-rtpc-param-missing;
+                selected(value) => { AppActions.pick-event-rtpc-param(value); }
+            }
+            if AppState.available-rtpc-param-ids.length == 0 : StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 140px;
+                monospace: true;
+                placeholder-text: "e.g. intensity";
+                text <=> AppState.event-form-rtpc-param;
+            }
+            FieldLabel { text: "Value"; width: 52px; }
+            StudioLineEdit {
+                width: 116px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "e.g. 0.5";
+                text <=> AppState.event-form-rtpc-value;
+            }
+        }
+        Text {
+            text: "Sets the target RTPC parameter value immediately (no ramp/duration; smoothing uses the parameter's attack/release).";
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
+        }
+    }
+
+    // 12: start_loop
+    if AppState.event-form-action-index == 12 : VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "SmartLoop Track"; }
+            ReferencePicker {
+                horizontal-stretch: 1;
+                options: AppState.event-target-options;
+                current-index <=> AppState.event-target-index;
+                is-missing: AppState.event-target-missing;
+                selected(value) => { AppActions.pick-event-target(value); }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Start Region"; }
+            ReferencePicker {
+                horizontal-stretch: 1;
+                options: AppState.event-start-region-options;
+                current-index <=> AppState.event-start-region-index;
+                is-missing: AppState.event-start-region-missing;
+                selected(value) => { AppActions.pick-event-start-region(value); }
+            }
+        }
+        Text {
+            text: "Note: Console 0.4.0 (5792402d) ignores cancel_pending on already-running tagged start_loop tracks after 1 tick.";
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
+        }
+    }
+
+    // 13: stop_loop
+    if AppState.event-form-action-index == 13 : HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "SmartLoop Track"; }
+        ReferencePicker {
+            horizontal-stretch: 1;
+            options: AppState.event-target-options;
+            current-index <=> AppState.event-target-index;
+            is-missing: AppState.event-target-missing;
+            selected(value) => { AppActions.pick-event-target(value); }
+        }
+    }
+
+    // 14: music_transition
+    if AppState.event-form-action-index == 14 : VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "SmartLoop Track"; }
+            ReferencePicker {
+                horizontal-stretch: 1;
+                options: AppState.event-target-options;
+                current-index <=> AppState.event-target-index;
+                is-missing: AppState.event-target-missing;
+                selected(value) => { AppActions.pick-event-target(value); }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Target Region"; }
+            ReferencePicker {
+                horizontal-stretch: 1;
+                options: AppState.event-target-region-options;
+                current-index <=> AppState.event-target-region-index;
+                is-missing: AppState.event-target-region-missing;
+                selected(value) => { AppActions.pick-event-target-region(value); }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Transition Region"; }
+            ReferencePicker {
+                horizontal-stretch: 1;
+                options: AppState.event-transition-region-options;
+                current-index <=> AppState.event-transition-region-index;
+                is-missing: AppState.event-transition-region-missing;
+                selected(value) => { AppActions.pick-event-transition-region(value); }
+            }
+        }
+        if AppState.event-music-transition-no-transition-hint != "" : Text {
+            text: AppState.event-music-transition-no-transition-hint;
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Quantize (opt)"; }
+            StudioComboBox {
+                width: 165px;
+                model: ["(unset)", "Immediate", "NextBeat", "NextBar", "NextGridDivision", "ExactPulse"];
+                current-index <=> AppState.event-mt-quantize-index;
+            }
+            if AppState.event-mt-quantize-index == 4 : StudioComboBox {
+                width: 88px;
+                model: ["1/4", "1/8", "1/16", "1/32"];
+                current-index <=> AppState.event-mt-grid-division-index;
+            }
+            if AppState.event-mt-quantize-index == 5 : StudioLineEdit {
+                width: 96px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "pulse";
+                text <=> AppState.event-mt-pulse-offset;
+            }
+            FieldLabel { text: "Interval"; width: 56px; }
+            StudioLineEdit {
+                width: 68px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "opt";
+                text <=> AppState.event-mt-quantize-interval;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Crossfade (ms)"; }
+            StudioLineEdit {
+                width: 88px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "opt";
+                text <=> AppState.event-mt-crossfade-duration;
+            }
+            FieldLabel { text: "Tail (ms)"; width: 60px; }
+            StudioLineEdit {
+                width: 88px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "opt";
+                text <=> AppState.event-mt-tail-duration;
+            }
+            FieldLabel { text: "Interruptable"; width: 84px; }
+            StudioComboBox {
+                width: 112px;
+                model: ["(unset)", "true", "false"];
+                current-index <=> AppState.event-mt-interruptable-index;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Offset Mode"; }
+            StudioComboBox {
+                width: 132px;
+                model: ["(unset)", "None", "Relative", "Inverted"];
+                current-index <=> AppState.event-mt-offset-mode-index;
+            }
+            FieldLabel { text: "Blend Mode"; width: 80px; }
+            StudioComboBox {
+                width: 132px;
+                model: ["(unset)", "overlap", "crossfade"];
+                current-index <=> AppState.event-mt-blend-mode-index;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if AppState.event-mt-interruptable-quirk : Text {
+            text: "Quirk (Console 0.4.0 (5792402d)): passing options without explicit interruptable defaults it to false (omitting options entirely defaults to true). Set interruptable explicitly.";
+            color: Theme.warning;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
+        }
+        if AppState.event-mt-blend-mode-index != 0 : Text {
+            text: "Note: options.blendMode is a dead field with zero runtime consumers in Console 0.4.0 (5792402d).";
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
+        }
+    }
+
+    // 15: play_stinger
+    if AppState.event-form-action-index == 15 : VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Stinger Sound ID"; }
+            ReferencePicker {
+                horizontal-stretch: 1;
+                options: AppState.event-target-options;
+                current-index <=> AppState.event-target-index;
+                is-missing: AppState.event-target-missing;
+                selected(value) => { AppActions.pick-event-target(value); }
+            }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Quantize (opt)"; }
+            StudioComboBox {
+                width: 165px;
+                model: ["(unset -> NextBeat)", "Immediate", "NextBeat", "NextBar", "NextGridDivision", "ExactPulse"];
+                current-index <=> AppState.event-stinger-quantize-index;
+            }
+            if AppState.event-stinger-quantize-index == 4 : StudioComboBox {
+                width: 88px;
+                model: ["1/4", "1/8", "1/16", "1/32"];
+                current-index <=> AppState.event-stinger-grid-division-index;
+            }
+            if AppState.event-stinger-quantize-index == 5 : StudioLineEdit {
+                width: 96px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "pulse";
+                text <=> AppState.event-stinger-pulse-offset;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Ref Track (opt)"; }
+            ReferencePicker {
+                horizontal-stretch: 1;
+                options: AppState.event-stinger-ref-track-options;
+                current-index <=> AppState.event-stinger-ref-track-index;
+                is-missing: AppState.event-stinger-ref-track-missing;
+                selected(value) => { AppActions.pick-event-stinger-ref-track(value); }
+            }
+        }
+        if AppState.event-stinger-quantize-index != 1 : Text {
+            text: "Quirk (Console 0.4.0 (5792402d)): quantized play_stinger (including unset -> NextBeat) passes absolute targetTime into AudioRouter.play({ when }), double-adding currentTime. Use Immediate to avoid this.";
+            color: Theme.warning;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
+        }
+    }
+
+    SubPanel {
+        VerticalLayout {
+            padding: Theme.space-sm;
+            spacing: 6px;
+            alignment: start;
+
+            Text {
+                text: "Action Metadata (optional)";
+                color: Theme.text-primary;
+                font-size: Theme.font-md;
+                font-weight: 700;
+            }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                FieldLabel { text: "Delay (ms)"; }
+                StudioLineEdit {
+                    width: 116px;
+                    horizontal-stretch: 0;
+                    monospace: true;
+                    placeholder-text: "0 (opt)";
+                    text <=> AppState.event-form-delay;
+                }
+                FieldLabel { text: "Probability (0..1)"; width: 116px; }
+                StudioLineEdit {
+                    width: 116px;
+                    horizontal-stretch: 0;
+                    monospace: true;
+                    placeholder-text: "1.0 (opt)";
+                    text <=> AppState.event-form-probability;
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                FieldLabel { text: "Tags (opt)"; }
+                StudioLineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: "e.g. ui, combat";
+                    text <=> AppState.event-form-tags;
+                }
+            }
+        }
+    }
+
+    SubPanel {
+        VerticalLayout {
+            padding: Theme.space-sm;
+            spacing: 6px;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                Text {
+                    text: "Action Condition (optional)";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-md;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                StudioCheckBox {
+                    text: "Enable Condition";
+                    checked <=> AppState.event-form-condition-enabled;
+                }
+            }
+
+            if AppState.event-form-condition-enabled : VerticalLayout {
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "Param ID"; }
+                    if AppState.available-rtpc-param-ids.length > 0 : ReferencePicker {
+                        horizontal-stretch: 1;
+                        min-width: 140px;
+                        options: AppState.event-condition-param-options;
+                        current-index <=> AppState.event-condition-param-index;
+                        is-missing: AppState.event-condition-param-missing;
+                        selected(value) => { AppActions.pick-event-condition-param(value); }
+                    }
+                    if AppState.available-rtpc-param-ids.length == 0 : StudioLineEdit {
+                        horizontal-stretch: 1;
+                        min-width: 140px;
+                        monospace: true;
+                        placeholder-text: "e.g. intensity";
+                        text <=> AppState.event-form-condition-param;
+                    }
+                    FieldLabel { text: "Operator"; width: 64px; }
+                    StudioComboBox {
+                        width: 96px;
+                        model: ["==", "!=", ">", ">=", "<", "<="];
+                        current-index <=> AppState.event-form-condition-operator-index;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "Value"; }
+                    StudioLineEdit {
+                        width: 116px;
+                        horizontal-stretch: 0;
+                        monospace: true;
+                        placeholder-text: "e.g. 0.5";
+                        text <=> AppState.event-form-condition-value;
+                    }
+                    FieldLabel { text: "Hysteresis (opt)"; width: 116px; }
+                    StudioLineEdit {
+                        width: 116px;
+                        horizontal-stretch: 0;
+                        monospace: true;
+                        placeholder-text: ">= 0 (opt)";
+                        text <=> AppState.event-form-condition-hysteresis;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        Rectangle { horizontal-stretch: 1; }
+        StudioButton {
+            label: "Clear Form";
+            icon: IconSet.X;
+            variant: "ghost";
+            clicked => { AppActions.reset-event-form(); }
+        }
+        StudioButton {
+            label: AppState.event-form-selected-action-index >= 0
+                ? "Update Action #\{AppState.event-form-selected-action-index + 1}"
+                : (AppState.active-event-id == "" ? "Create Event" : "Save Action");
+            icon: IconSet.Save;
+            variant: "primary";
+            clicked => { AppActions.save-event-action(); }
+        }
+        StudioButton {
+            label: "Add Action";
+            icon: IconSet.Plus;
+            clicked => { AppActions.add-event-action(); }
+        }
+    }
+
+    if AppState.active-event-id != "" : SubPanel {
+        VerticalLayout {
+            padding: Theme.space-sm;
+            spacing: 6px;
+            alignment: start;
+
+            Text {
+                text: "Actions in '\{AppState.active-event-id}' (\{AppState.active-event-actions.length})";
+                color: Theme.text-primary;
+                font-size: Theme.font-md;
+                font-weight: 700;
+            }
+            if AppState.active-event-actions.length == 0 : Text {
+                text: "This event has no actions. Use Add Action above to append an action.";
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                wrap: word-wrap;
+            }
+            for act in AppState.active-event-actions : Rectangle {
+                background: act.selected ? Theme.bg-selected : Theme.bg-surface;
+                border-color: act.selected ? Theme.accent-border : Theme.border-subtle;
+                border-width: 1px;
+                border-radius: Theme.radius-sm;
+
+                HorizontalLayout {
+                    padding: 6px;
+                    spacing: Theme.space-xs;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        text: "\{act.label}: \{act.summary}";
+                        color: Theme.text-primary;
+                        font-size: Theme.font-md;
+                        font-weight: act.selected ? 700 : 400;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        wrap: word-wrap;
+                    }
+                    StudioButton {
+                        label: act.selected ? "Editing" : "Edit";
+                        icon: IconSet.Pencil;
+                        compact: true;
+                        clicked => { AppActions.select-event-action(act.index); }
+                    }
+                    StudioButton {
+                        label: "Up";
+                        icon: IconSet.ArrowUp;
+                        compact: true;
+                        enabled: act.can-move-up;
+                        clicked => { AppActions.move-event-action-up(act.index); }
+                    }
+                    StudioButton {
+                        label: "Down";
+                        icon: IconSet.ArrowDown;
+                        compact: true;
+                        enabled: act.can-move-down;
+                        clicked => { AppActions.move-event-action-down(act.index); }
+                    }
+                    StudioButton {
+                        label: "Remove";
+                        icon: IconSet.Trash2;
+                        variant: "danger";
+                        compact: true;
+                        clicked => { AppActions.remove-event-action(act.index); }
+                    }
+                }
+            }
+        }
+    }
+
+    Text {
+        text: "Configured Events";
+        color: Theme.text-secondary;
+        font-size: Theme.font-md;
+        font-weight: 600;
+    }
+
+    FilterBar {
+        placeholder: "Filter events by ID or action summary...";
+        query <=> AppState.event-filter;
+        shown-count: AppState.events.length;
+        total-count: AppState.event-count;
+        query-changed(value) => { AppActions.set-event-filter(value); }
+        clear-clicked => { AppActions.clear-event-filter(); }
+    }
+
+    if AppState.event-filter != "" && AppState.events.length == 0 : Text {
+        text: "No events match '\{AppState.event-filter}'.";
+        color: Theme.text-muted;
+        font-size: Theme.font-sm;
+        wrap: word-wrap;
+    }
+
+    for row in AppState.events : Rectangle {
+        background: row.id == AppState.active-event-id ? Theme.bg-selected : Theme.bg-surface-elevated;
+        border-color: row.id == AppState.active-event-id ? Theme.accent-border : Theme.border-subtle;
+        border-width: 1px;
+        border-radius: Theme.radius-md;
+
+        HorizontalLayout {
+            padding: Theme.space-sm;
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+
+            Text {
+                text: "\{row.id} -> \{row.actions-summary}";
+                color: Theme.text-primary;
+                font-size: Theme.font-md;
+                wrap: word-wrap;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            StudioButton {
+                label: "Edit";
+                icon: IconSet.Pencil;
+                compact: true;
+                clicked => { AppActions.select-event(row.id); }
+            }
+            StudioButton {
+                label: "Remove";
+                icon: IconSet.Trash2;
+                variant: "danger";
+                compact: true;
+                clicked => { AppActions.remove-event(row.id); }
+            }
+        }
+    }
+}

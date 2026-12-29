@@ -1,0 +1,1693 @@
+import { IconSet, LucideIcon } from "icons.slint";
+import { Theme } from "theme.slint";
+import { AppState, AppActions } from "types.slint";
+import {
+    BadgePill,
+    FieldLabel,
+    FilterBar,
+    IconButton,
+    ReferencePicker,
+    RenameStrip,
+    SectionCard,
+    StudioButton,
+    StudioCheckBox,
+    StudioComboBox,
+    StudioLineEdit,
+    SubPanel,
+    WorkspaceHeader,
+} from "components.slint";
+import { RtpcBindingsSection } from "rtpc_editor.slint";
+import { SmartLoopEditor } from "smart_loop_editor.slint";
+
+export component SoundEditor inherits SectionCard {
+    WorkspaceHeader {
+        title: "Sound Editor";
+        subtitle: "Author Leaf, Container, Layered, Switch, Scatterer, and SmartLoop sounds, routing, banks, ducking, and 3D spatial.";
+        mode-badge: AppState.active-sound-id == "" ? "NEW" : "";
+        action-label: "New Sound";
+        action-icon: IconSet.Plus;
+        action-clicked => { AppActions.explorer-new-entity(1); }
+    }
+
+    if AppState.sound-form-deferred-notice != "" : Rectangle {
+        background: Theme.warning-subtle;
+        border-color: Theme.warning-border;
+        border-width: 1px;
+        border-radius: Theme.radius-sm;
+
+        HorizontalLayout {
+            padding: Theme.space-sm;
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+
+            LucideIcon {
+                icon: IconSet.TriangleAlert;
+                size: Theme.icon-sm;
+                stroke: Theme.warning;
+            }
+
+            Text {
+                text: AppState.sound-form-deferred-notice;
+                color: Theme.warning;
+                font-size: Theme.font-sm;
+                font-weight: 600;
+                horizontal-stretch: 1;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Sound Kind"; }
+        if AppState.active-sound-id == "" : StudioComboBox {
+            width: 170px;
+            model: ["Leaf Sound", "Container", "Layered", "Switch", "Scatterer", "SmartLoop"];
+            current-index <=> AppState.sound-form-kind-index;
+            selected(_) => { AppActions.sound-kind-changed(self.current-index); }
+        }
+        if AppState.active-sound-id != "" : HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            horizontal-stretch: 0;
+
+            BadgePill {
+                label: AppState.sound-form-locked-kind-badge;
+                fg: AppState.sound-form-locked-kind-badge == "CNT"
+                    ? Theme.info
+                    : (AppState.sound-form-locked-kind-badge == "LYR"
+                        ? Theme.send-badge
+                        : (AppState.sound-form-locked-kind-badge == "SW"
+                            ? Theme.spatial
+                            : (AppState.sound-form-locked-kind-badge == "SCT"
+                                ? Theme.success
+                                : (AppState.sound-form-locked-kind-badge == "LOOP"
+                                    ? Theme.warning
+                                    : (AppState.sound-form-locked-kind-badge == "LEAF"
+                                        ? Theme.text-secondary
+                                        : Theme.warning)))));
+                bg: AppState.sound-form-locked-kind-badge == "CNT"
+                    ? Theme.info-subtle
+                    : (AppState.sound-form-locked-kind-badge == "LYR"
+                        ? Theme.send-badge-subtle
+                        : (AppState.sound-form-locked-kind-badge == "SW"
+                            ? Theme.spatial-subtle
+                            : (AppState.sound-form-locked-kind-badge == "SCT"
+                                ? Theme.success-subtle
+                                : (AppState.sound-form-locked-kind-badge == "LOOP"
+                                    ? Theme.warning-subtle
+                                    : (AppState.sound-form-locked-kind-badge == "LEAF"
+                                        ? Theme.bg-surface-elevated
+                                        : Theme.warning-subtle)))));
+                border: AppState.sound-form-locked-kind-badge == "CNT"
+                    ? Theme.info-border
+                    : (AppState.sound-form-locked-kind-badge == "LYR"
+                        ? Theme.send-badge-border
+                        : (AppState.sound-form-locked-kind-badge == "SW"
+                            ? Theme.spatial-border
+                            : (AppState.sound-form-locked-kind-badge == "SCT"
+                                ? Theme.success-border
+                                : (AppState.sound-form-locked-kind-badge == "LOOP"
+                                    ? Theme.warning-border
+                                    : (AppState.sound-form-locked-kind-badge == "LEAF"
+                                        ? Theme.border-default
+                                        : Theme.warning-border)))));
+            }
+
+            Text {
+                text: "\{AppState.sound-form-locked-kind-label} (locked on existing sounds)";
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                vertical-alignment: center;
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Sound ID"; }
+        StudioLineEdit {
+            horizontal-stretch: 1;
+            min-width: 140px;
+            read-only: AppState.active-sound-id != "";
+            placeholder-text: AppState.sound-form-kind-index == 1
+                ? "e.g. footsteps_rnd"
+                : (AppState.sound-form-kind-index == 2
+                    ? "e.g. impact_layered"
+                    : (AppState.sound-form-kind-index == 3
+                        ? "e.g. footstep_surface"
+                        : (AppState.sound-form-kind-index == 4
+                            ? "e.g. forest_birds"
+                            : (AppState.sound-form-kind-index == 5 ? "e.g. music_bed" : "e.g. ping"))));
+            text <=> AppState.sound-form-id;
+        }
+        if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index != 4 : FieldLabel {
+            text: (AppState.sound-form-kind-index == 1 || AppState.sound-form-kind-index == 3) ? "Bus ID (opt)" : "Bus ID";
+            width: (AppState.sound-form-kind-index == 1 || AppState.sound-form-kind-index == 3) ? 80px : 60px;
+        }
+        if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index != 4 : ReferencePicker {
+            width: 156px;
+            horizontal-stretch: 0;
+            options: AppState.sound-bus-id-options;
+            current-index <=> AppState.sound-bus-id-index;
+            is-missing: AppState.sound-bus-id-missing;
+            selected(value) => { AppActions.pick-sound-bus-id(value); }
+        }
+    }
+
+    if AppState.active-sound-id != "" && AppState.sound-form-deferred-notice == "" : RenameStrip {
+        label: "Rename Sound";
+        new-id <=> AppState.sound-rename-input;
+        rename-requested(new-id) => { AppActions.rename-sound(new-id); }
+    }
+
+    // LEAF SOUND FIELDS
+    if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index == 0 : VerticalLayout {
+        spacing: Theme.space-sm;
+        alignment: start;
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "WAV Source Path"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 160px;
+                monospace: true;
+                placeholder-text: "path/to/sound.wav";
+                text <=> AppState.sound-form-source-path;
+            }
+            StudioButton {
+                label: AppState.audition-is-playing
+                    && AppState.active-sound-id != ""
+                    && AppState.audition-sound-id == AppState.active-sound-id
+                    ? "Stop"
+                    : "Play WAV";
+                icon: AppState.audition-is-playing
+                    && AppState.active-sound-id != ""
+                    && AppState.audition-sound-id == AppState.active-sound-id
+                    ? IconSet.Square
+                    : IconSet.Play;
+                variant: AppState.audition-is-playing
+                    && AppState.active-sound-id != ""
+                    && AppState.audition-sound-id == AppState.active-sound-id
+                    ? "danger"
+                    : "default";
+                compact: true;
+                enabled: AppState.active-sound-id != "";
+                clicked => { AppActions.audition-toggle-sound(AppState.active-sound-id); }
+            }
+            StudioButton {
+                label: "Browse WAV...";
+                icon: IconSet.FolderOpen;
+                compact: true;
+                clicked => { AppActions.browse-wav-for-sound(); }
+            }
+        }
+
+        if AppState.audition-is-playing
+            && AppState.active-sound-id != ""
+            && AppState.audition-sound-id == AppState.active-sound-id : HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Audition"; }
+            Rectangle {
+                height: 6px;
+                horizontal-stretch: 1;
+                background: Theme.bg-input;
+                border-color: Theme.border-default;
+                border-width: 1px;
+                border-radius: 3px;
+                clip: true;
+
+                Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: max(0px, parent.width * clamp(AppState.audition-progress, 0.0, 1.0));
+                    height: parent.height;
+                    background: Theme.accent;
+                }
+            }
+            Text {
+                width: 48px;
+                text: AppState.audition-musical-position-text;
+                color: Theme.accent;
+                font-family: Theme.font-mono;
+                font-size: Theme.font-xs;
+                font-weight: 600;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Asset Stem"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 140px;
+                placeholder-text: "optional (default: ID)";
+                text <=> AppState.sound-form-stem;
+            }
+            FieldLabel { text: "Bank ID"; width: 60px; }
+            ReferencePicker {
+                width: 156px;
+                horizontal-stretch: 0;
+                options: AppState.sound-bank-id-options;
+                current-index <=> AppState.sound-bank-id-index;
+                is-missing: AppState.sound-bank-id-missing;
+                selected(value) => { AppActions.pick-sound-bank-id(value); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Manifest Priority"; }
+            StudioComboBox {
+                width: 112px;
+                model: ["low", "high"];
+                current-index <=> AppState.sound-form-priority-index;
+            }
+            FieldLabel { text: "Tail Sound ID"; width: 92px; }
+            ReferencePicker {
+                horizontal-stretch: 1;
+                min-width: 140px;
+                options: AppState.sound-tail-options;
+                current-index <=> AppState.sound-tail-index;
+                is-missing: AppState.sound-tail-missing;
+                selected(value) => { AppActions.pick-sound-tail(value); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Playback Flags"; }
+            StudioCheckBox {
+                text: "Sound isLoop";
+                checked <=> AppState.sound-form-is-loop;
+            }
+            StudioCheckBox {
+                text: "CLI Alias isLooping";
+                checked <=> AppState.sound-form-chunk-loop;
+            }
+            StudioCheckBox {
+                text: "Stereo Panner";
+                checked <=> AppState.sound-form-has-panner;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Variation (opt)"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 112px;
+                monospace: true;
+                placeholder-text: "pitchVar";
+                text <=> AppState.sound-form-pitch-var;
+            }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 112px;
+                monospace: true;
+                placeholder-text: "volumeVar";
+                text <=> AppState.sound-form-volume-var;
+            }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 112px;
+                monospace: true;
+                placeholder-text: "randomOffset";
+                text <=> AppState.sound-form-random-offset;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Voice (opt)"; }
+            StudioLineEdit {
+                width: 112px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "priority";
+                text <=> AppState.sound-form-voice-priority;
+            }
+            StudioComboBox {
+                width: 132px;
+                model: ["(none)", "kill", "virtualize"];
+                current-index <=> AppState.sound-form-voice-virt-index;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+    }
+
+    // CONTAINER SOUND FIELDS
+    if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index == 1 : VerticalLayout {
+        spacing: Theme.space-sm;
+        alignment: start;
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Container Mode"; }
+            StudioComboBox {
+                width: 185px;
+                model: ["random", "random_no_repeat", "sequence"];
+                current-index <=> AppState.sound-form-container-mode-index;
+            }
+            Text {
+                text: "Bank-exempt (no WAV file); omit Bus ID to inherit child bus.";
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+
+        SubPanel {
+            VerticalLayout {
+                padding: Theme.space-sm;
+                spacing: 6px;
+                alignment: start;
+
+                Text {
+                    text: "Container Sources (\{AppState.container-sources.length})";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-md;
+                    font-weight: 700;
+                }
+
+                if AppState.container-sources.length == 0 : Text {
+                    text: "No sources added yet. Choose a source sound below and click Add Source.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-sm;
+                    wrap: word-wrap;
+                }
+
+                for src in AppState.container-sources : Rectangle {
+                    background: src.selected ? Theme.bg-selected : Theme.bg-surface;
+                    border-color: src.selected ? Theme.accent-border : Theme.border-subtle;
+                    border-width: 1px;
+                    border-radius: Theme.radius-sm;
+
+                    HorizontalLayout {
+                        padding: 6px;
+                        spacing: Theme.space-xs;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: "\{src.label}  \{src.summary}";
+                            color: Theme.text-primary;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.font-sm;
+                            font-weight: src.selected ? 700 : 400;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                        }
+
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.Pencil;
+                            variant: src.selected ? "accent" : "default";
+                            accessible-text: "Edit source \{src.label}";
+                            clicked => { AppActions.select-container-source(src.index); }
+                        }
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.ArrowUp;
+                            variant: "default";
+                            enabled: src.can-move-up;
+                            accessible-text: "Move source \{src.label} up";
+                            clicked => { AppActions.move-container-source-up(src.index); }
+                        }
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.ArrowDown;
+                            variant: "default";
+                            enabled: src.can-move-down;
+                            accessible-text: "Move source \{src.label} down";
+                            clicked => { AppActions.move-container-source-down(src.index); }
+                        }
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.Trash2;
+                            variant: "danger";
+                            accessible-text: "Remove source \{src.label}";
+                            clicked => { AppActions.remove-container-source(src.index); }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "Source Sound"; }
+                    ReferencePicker {
+                        horizontal-stretch: 1;
+                        min-width: 120px;
+                        options: AppState.container-source-id-options;
+                        current-index <=> AppState.container-source-id-index;
+                        is-missing: AppState.container-source-id-missing;
+                        selected(value) => { AppActions.pick-container-source-id(value); }
+                    }
+                    FieldLabel { text: "Weight (opt)"; width: 84px; }
+                    StudioLineEdit {
+                        width: 96px;
+                        horizontal-stretch: 0;
+                        monospace: true;
+                        placeholder-text: "opt (> 0)";
+                        text <=> AppState.container-source-weight-draft;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    Rectangle { horizontal-stretch: 1; }
+                    if AppState.container-selected-source-index >= 0 : StudioButton {
+                        label: "Cancel Edit";
+                        icon: IconSet.X;
+                        variant: "ghost";
+                        compact: true;
+                        clicked => { AppActions.cancel-container-source-edit(); }
+                    }
+                    StudioButton {
+                        label: AppState.container-selected-source-index >= 0 ? "Update Source" : "Add Source";
+                        icon: AppState.container-selected-source-index >= 0 ? IconSet.Check : IconSet.Plus;
+                        variant: AppState.container-selected-source-index >= 0 ? "primary" : "default";
+                        compact: true;
+                        clicked => { AppActions.commit-container-source(); }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Volume Range"; }
+            StudioLineEdit {
+                width: 112px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "min (opt)";
+                text <=> AppState.sound-form-container-volume-min;
+            }
+            Text {
+                text: "to";
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                vertical-alignment: center;
+            }
+            StudioLineEdit {
+                width: 112px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "max (opt)";
+                text <=> AppState.sound-form-container-volume-max;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Pitch Range"; }
+            StudioLineEdit {
+                width: 112px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "min (opt)";
+                text <=> AppState.sound-form-container-pitch-min;
+            }
+            Text {
+                text: "to";
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                vertical-alignment: center;
+            }
+            StudioLineEdit {
+                width: 112px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "max (opt)";
+                text <=> AppState.sound-form-container-pitch-max;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        Text {
+            text: "Volume Range and Pitch Range are optional, exported for schema parity, and unread at runtime in SceneGrid Console 0.4.0 (5792402d).";
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Tail Sound ID"; }
+            ReferencePicker {
+                horizontal-stretch: 1;
+                min-width: 140px;
+                options: AppState.sound-tail-options;
+                current-index <=> AppState.sound-tail-index;
+                is-missing: AppState.sound-tail-missing;
+                selected(value) => { AppActions.pick-sound-tail(value); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Variation (opt)"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 112px;
+                monospace: true;
+                placeholder-text: "pitchVar";
+                text <=> AppState.sound-form-pitch-var;
+            }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 112px;
+                monospace: true;
+                placeholder-text: "volumeVar";
+                text <=> AppState.sound-form-volume-var;
+            }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 112px;
+                monospace: true;
+                placeholder-text: "randomOffset";
+                text <=> AppState.sound-form-random-offset;
+            }
+        }
+    }
+
+    // LAYERED SOUND FIELDS
+    if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index == 2 : VerticalLayout {
+        spacing: Theme.space-sm;
+        alignment: start;
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Bank ID"; }
+            ReferencePicker {
+                width: 180px;
+                horizontal-stretch: 0;
+                options: AppState.sound-bank-id-options;
+                current-index <=> AppState.sound-bank-id-index;
+                is-missing: AppState.sound-bank-id-missing;
+                selected(value) => { AppActions.pick-sound-bank-id(value); }
+            }
+            Text {
+                text: "Required (Layered sounds require 1 bank membership without a WAV file).";
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+
+        SubPanel {
+            VerticalLayout {
+                padding: Theme.space-sm;
+                spacing: 6px;
+                alignment: start;
+
+                Text {
+                    text: "Layers (\{AppState.layered-layers.length})";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-md;
+                    font-weight: 700;
+                }
+
+                if AppState.layered-layers.length == 0 : Text {
+                    text: "No layers added yet. Choose a Leaf sound below and click Add Layer.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-sm;
+                    wrap: word-wrap;
+                }
+
+                for lyr in AppState.layered-layers : Rectangle {
+                    background: lyr.selected ? Theme.bg-selected : Theme.bg-surface;
+                    border-color: lyr.selected ? Theme.accent-border : Theme.border-subtle;
+                    border-width: 1px;
+                    border-radius: Theme.radius-sm;
+
+                    HorizontalLayout {
+                        padding: 6px;
+                        spacing: Theme.space-xs;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: "\{lyr.label}  \{lyr.summary}";
+                            color: Theme.text-primary;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.font-sm;
+                            font-weight: lyr.selected ? 700 : 400;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                        }
+
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.Pencil;
+                            variant: lyr.selected ? "accent" : "default";
+                            accessible-text: "Edit layer \{lyr.label}";
+                            clicked => { AppActions.select-layered-layer(lyr.index); }
+                        }
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.ArrowUp;
+                            variant: "default";
+                            enabled: lyr.can-move-up;
+                            accessible-text: "Move layer \{lyr.label} up";
+                            clicked => { AppActions.move-layered-layer-up(lyr.index); }
+                        }
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.ArrowDown;
+                            variant: "default";
+                            enabled: lyr.can-move-down;
+                            accessible-text: "Move layer \{lyr.label} down";
+                            clicked => { AppActions.move-layered-layer-down(lyr.index); }
+                        }
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.Trash2;
+                            variant: "danger";
+                            accessible-text: "Remove layer \{lyr.label}";
+                            clicked => { AppActions.remove-layered-layer(lyr.index); }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "Layer Source"; }
+                    ReferencePicker {
+                        horizontal-stretch: 1;
+                        min-width: 160px;
+                        options: AppState.layered-src-options;
+                        current-index <=> AppState.layered-src-index;
+                        is-missing: AppState.layered-src-missing;
+                        selected(value) => { AppActions.pick-layered-layer-src(value); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "Delay (ms)"; }
+                    StudioLineEdit {
+                        width: 76px;
+                        horizontal-stretch: 0;
+                        monospace: true;
+                        placeholder-text: "0";
+                        text <=> AppState.layered-delay-draft;
+                    }
+                    FieldLabel { text: "Volume"; width: 52px; }
+                    StudioLineEdit {
+                        width: 72px;
+                        horizontal-stretch: 0;
+                        monospace: true;
+                        placeholder-text: "1.0";
+                        text <=> AppState.layered-volume-draft;
+                    }
+                    FieldLabel { text: "Rate"; width: 38px; }
+                    StudioLineEdit {
+                        width: 72px;
+                        horizontal-stretch: 0;
+                        monospace: true;
+                        placeholder-text: "1.0";
+                        text <=> AppState.layered-rate-draft;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    Text {
+                        text: "Layers target manifest-backed Leaf sounds (layer.volume is schema-required at 1.0 and unread at runtime in Console 0.4.0 (5792402d)).";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-xs;
+                        horizontal-stretch: 1;
+                        wrap: word-wrap;
+                    }
+                    if AppState.layered-selected-layer-index >= 0 : StudioButton {
+                        label: "Cancel Edit";
+                        icon: IconSet.X;
+                        variant: "ghost";
+                        compact: true;
+                        clicked => { AppActions.cancel-layered-layer-edit(); }
+                    }
+                    StudioButton {
+                        label: AppState.layered-selected-layer-index >= 0 ? "Update Layer" : "Add Layer";
+                        icon: AppState.layered-selected-layer-index >= 0 ? IconSet.Check : IconSet.Plus;
+                        variant: AppState.layered-selected-layer-index >= 0 ? "primary" : "default";
+                        compact: true;
+                        clicked => { AppActions.commit-layered-layer(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // SWITCH SOUND FIELDS
+    if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index == 3 : VerticalLayout {
+        spacing: Theme.space-sm;
+        alignment: start;
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Switch Group"; }
+            if AppState.available-rtpc-param-ids.length > 0 : ReferencePicker {
+                horizontal-stretch: 1;
+                min-width: 140px;
+                options: AppState.switch-group-options;
+                current-index <=> AppState.switch-group-index;
+                is-missing: AppState.switch-group-missing;
+                selected(value) => { AppActions.pick-switch-group(value); }
+            }
+            if AppState.available-rtpc-param-ids.length == 0 : StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 140px;
+                monospace: true;
+                placeholder-text: "e.g. surface";
+                text <=> AppState.sound-form-switch-group;
+            }
+            FieldLabel { text: "Hysteresis (opt)"; width: 104px; }
+            StudioLineEdit {
+                width: 96px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: ">= 0";
+                text <=> AppState.sound-form-switch-hysteresis;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Default Switch"; }
+            ReferencePicker {
+                horizontal-stretch: 1;
+                min-width: 140px;
+                options: AppState.switch-default-options;
+                current-index <=> AppState.switch-default-index;
+                is-missing: AppState.switch-default-missing;
+                selected(value) => { AppActions.pick-switch-default(value); }
+            }
+        }
+
+        Text {
+            text: "Bank-exempt (no WAV file); omit Bus ID to inherit child bus. Switch Group references an RTPC parameter when rtpcManifest is populated.";
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
+        }
+
+        SubPanel {
+            VerticalLayout {
+                padding: Theme.space-sm;
+                spacing: 6px;
+                alignment: start;
+
+                Text {
+                    text: "Switch Entries (\{AppState.switch-entries.length})";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-md;
+                    font-weight: 700;
+                }
+
+                if AppState.switch-entries.length == 0 : Text {
+                    text: "No switch entries added yet. Enter a Switch Key and choose a Target Sound below.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-sm;
+                    wrap: word-wrap;
+                }
+
+                for entry in AppState.switch-entries : Rectangle {
+                    background: entry.selected ? Theme.bg-selected : Theme.bg-surface;
+                    border-color: entry.selected ? Theme.accent-border : Theme.border-subtle;
+                    border-width: 1px;
+                    border-radius: Theme.radius-sm;
+
+                    HorizontalLayout {
+                        padding: 6px;
+                        spacing: Theme.space-xs;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: "\{entry.key} -> \{entry.target-sound-id}";
+                            color: Theme.text-primary;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.font-sm;
+                            font-weight: entry.selected ? 700 : 400;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                        }
+
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.Pencil;
+                            variant: entry.selected ? "accent" : "default";
+                            accessible-text: "Edit switch entry \{entry.key}";
+                            clicked => { AppActions.select-switch-entry(entry.key); }
+                        }
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.Trash2;
+                            variant: "danger";
+                            accessible-text: "Remove switch entry \{entry.key}";
+                            clicked => { AppActions.remove-switch-entry(entry.key); }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "Switch Key"; }
+                    StudioLineEdit {
+                        width: 128px;
+                        horizontal-stretch: 0;
+                        monospace: true;
+                        placeholder-text: "e.g. grass";
+                        text <=> AppState.switch-entry-key-draft;
+                    }
+                    FieldLabel { text: "Target Sound"; width: 88px; }
+                    ReferencePicker {
+                        horizontal-stretch: 1;
+                        min-width: 120px;
+                        options: AppState.switch-entry-target-options;
+                        current-index <=> AppState.switch-entry-target-index;
+                        is-missing: AppState.switch-entry-target-missing;
+                        selected(value) => { AppActions.pick-switch-entry-target(value); }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    Rectangle { horizontal-stretch: 1; }
+                    if AppState.switch-selected-entry-key != "" : StudioButton {
+                        label: "Cancel Edit";
+                        icon: IconSet.X;
+                        variant: "ghost";
+                        compact: true;
+                        clicked => { AppActions.cancel-switch-entry-edit(); }
+                    }
+                    StudioButton {
+                        label: AppState.switch-selected-entry-key != "" ? "Update Entry" : "Add Entry";
+                        icon: AppState.switch-selected-entry-key != "" ? IconSet.Check : IconSet.Plus;
+                        variant: AppState.switch-selected-entry-key != "" ? "primary" : "default";
+                        compact: true;
+                        clicked => { AppActions.commit-switch-entry(); }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Tail Sound ID"; }
+            ReferencePicker {
+                horizontal-stretch: 1;
+                min-width: 140px;
+                options: AppState.sound-tail-options;
+                current-index <=> AppState.sound-tail-index;
+                is-missing: AppState.sound-tail-missing;
+                selected(value) => { AppActions.pick-sound-tail(value); }
+            }
+        }
+
+        Text {
+            text: "Switch.tail is exported for schema parity but ignored at runtime in SceneGrid Console 0.4.0 (5792402d) (leaf child tail applies instead).";
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Variation (opt)"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 112px;
+                monospace: true;
+                placeholder-text: "pitchVar";
+                text <=> AppState.sound-form-pitch-var;
+            }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 112px;
+                monospace: true;
+                placeholder-text: "volumeVar";
+                text <=> AppState.sound-form-volume-var;
+            }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 112px;
+                monospace: true;
+                placeholder-text: "randomOffset";
+                text <=> AppState.sound-form-random-offset;
+            }
+        }
+    }
+
+    // SCATTERER SOUND FIELDS
+    if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index == 4 : VerticalLayout {
+        spacing: Theme.space-sm;
+        alignment: start;
+
+        Text {
+            text: "Scatterer spawns child sounds on their own buses (busId is forbidden by contract; bank-exempt, no WAV file; sync is deferred to M8).";
+            color: Theme.text-muted;
+            font-size: Theme.font-sm;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Spawn Rate (ms)"; }
+            StudioLineEdit {
+                width: 112px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "min (ms)";
+                text <=> AppState.sound-form-scatterer-spawn-min;
+            }
+            Text {
+                text: "to";
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                vertical-alignment: center;
+            }
+            StudioLineEdit {
+                width: 112px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "max (ms)";
+                text <=> AppState.sound-form-scatterer-spawn-max;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Scatter Distance"; }
+            StudioLineEdit {
+                width: 112px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "min (opt)";
+                text <=> AppState.sound-form-scatterer-dist-min;
+            }
+            Text {
+                text: "to";
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                vertical-alignment: center;
+            }
+            StudioLineEdit {
+                width: 112px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "max (opt)";
+                text <=> AppState.sound-form-scatterer-dist-max;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Max Polyphony"; }
+            StudioLineEdit {
+                width: 112px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "opt (> 0)";
+                text <=> AppState.sound-form-scatterer-max-polyphony;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        SubPanel {
+            VerticalLayout {
+                padding: Theme.space-sm;
+                spacing: 6px;
+                alignment: start;
+
+                Text {
+                    text: "Scatterer Sources (\{AppState.scatterer-sources.length})";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-md;
+                    font-weight: 700;
+                }
+
+                if AppState.scatterer-sources.length == 0 : Text {
+                    text: "No sources added yet. Choose a source sound below and click Add Source.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-sm;
+                    wrap: word-wrap;
+                }
+
+                for src in AppState.scatterer-sources : Rectangle {
+                    background: src.selected ? Theme.bg-selected : Theme.bg-surface;
+                    border-color: src.selected ? Theme.accent-border : Theme.border-subtle;
+                    border-width: 1px;
+                    border-radius: Theme.radius-sm;
+
+                    HorizontalLayout {
+                        padding: 6px;
+                        spacing: Theme.space-xs;
+                        cross-axis-alignment: center;
+
+                        Text {
+                            text: "\{src.label}  \{src.summary}";
+                            color: Theme.text-primary;
+                            font-family: Theme.font-mono;
+                            font-size: Theme.font-sm;
+                            font-weight: src.selected ? 700 : 400;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                        }
+
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.Pencil;
+                            variant: src.selected ? "accent" : "default";
+                            accessible-text: "Edit scatterer source \{src.label}";
+                            clicked => { AppActions.select-scatterer-source(src.index); }
+                        }
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.ArrowUp;
+                            variant: "default";
+                            enabled: src.can-move-up;
+                            accessible-text: "Move scatterer source \{src.label} up";
+                            clicked => { AppActions.move-scatterer-source-up(src.index); }
+                        }
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.ArrowDown;
+                            variant: "default";
+                            enabled: src.can-move-down;
+                            accessible-text: "Move scatterer source \{src.label} down";
+                            clicked => { AppActions.move-scatterer-source-down(src.index); }
+                        }
+                        IconButton {
+                            box-size: 24px;
+                            icon-size: Theme.icon-xs;
+                            icon: IconSet.Trash2;
+                            variant: "danger";
+                            accessible-text: "Remove scatterer source \{src.label}";
+                            clicked => { AppActions.remove-scatterer-source(src.index); }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "Source Sound"; }
+                    ReferencePicker {
+                        horizontal-stretch: 1;
+                        min-width: 120px;
+                        options: AppState.scatterer-source-id-options;
+                        current-index <=> AppState.scatterer-source-id-index;
+                        is-missing: AppState.scatterer-source-id-missing;
+                        selected(value) => { AppActions.pick-scatterer-source-id(value); }
+                    }
+                    FieldLabel { text: "Weight (opt)"; width: 84px; }
+                    StudioLineEdit {
+                        width: 96px;
+                        horizontal-stretch: 0;
+                        monospace: true;
+                        placeholder-text: "opt (> 0)";
+                        text <=> AppState.scatterer-source-weight-draft;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    Rectangle { horizontal-stretch: 1; }
+                    if AppState.scatterer-selected-source-index >= 0 : StudioButton {
+                        label: "Cancel Edit";
+                        icon: IconSet.X;
+                        variant: "ghost";
+                        compact: true;
+                        clicked => { AppActions.cancel-scatterer-source-edit(); }
+                    }
+                    StudioButton {
+                        label: AppState.scatterer-selected-source-index >= 0 ? "Update Source" : "Add Source";
+                        icon: AppState.scatterer-selected-source-index >= 0 ? IconSet.Check : IconSet.Plus;
+                        variant: AppState.scatterer-selected-source-index >= 0 ? "primary" : "default";
+                        compact: true;
+                        clicked => { AppActions.commit-scatterer-source(); }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Tail Sound ID"; }
+            ReferencePicker {
+                horizontal-stretch: 1;
+                min-width: 140px;
+                options: AppState.sound-tail-options;
+                current-index <=> AppState.sound-tail-index;
+                is-missing: AppState.sound-tail-missing;
+                selected(value) => { AppActions.pick-sound-tail(value); }
+            }
+        }
+
+        Text {
+            text: "Tail fires when the Scatterer virtual voice stops with allowTail: true.";
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Variation (opt)"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 112px;
+                monospace: true;
+                placeholder-text: "pitchVar";
+                text <=> AppState.sound-form-pitch-var;
+            }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 112px;
+                monospace: true;
+                placeholder-text: "volumeVar";
+                text <=> AppState.sound-form-volume-var;
+            }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 112px;
+                monospace: true;
+                placeholder-text: "randomOffset";
+                text <=> AppState.sound-form-random-offset;
+            }
+        }
+
+        Text {
+            text: "Scatterer-level Variation and Ducking are exported for schema parity but unused at runtime in SceneGrid Console 0.4.0 (5792402d) (configure on child sounds instead).";
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            wrap: word-wrap;
+        }
+
+        SubPanel {
+            VerticalLayout {
+                padding: Theme.space-sm;
+                spacing: 6px;
+                alignment: start;
+
+                HorizontalLayout {
+                    spacing: Theme.space-md;
+                    cross-axis-alignment: center;
+                    LucideIcon {
+                        icon: IconSet.Link2;
+                        size: Theme.icon-sm;
+                        stroke: AppState.sound-form-scatterer-sync-enabled ? Theme.warning : Theme.text-muted;
+                    }
+                    Text {
+                        text: "Musical Sync (optional)";
+                        color: Theme.text-primary;
+                        font-size: Theme.font-md;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    StudioCheckBox {
+                        text: "Enable Musical Sync";
+                        checked <=> AppState.sound-form-scatterer-sync-enabled;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                if AppState.sound-form-scatterer-sync-enabled : VerticalLayout {
+                    spacing: 6px;
+                    alignment: start;
+
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        cross-axis-alignment: center;
+                        FieldLabel { text: "Reference Track"; }
+                        ReferencePicker {
+                            horizontal-stretch: 1;
+                            min-width: 140px;
+                            options: AppState.scatterer-sync-ref-options;
+                            current-index <=> AppState.scatterer-sync-ref-index;
+                            is-missing: AppState.scatterer-sync-ref-missing;
+                            selected(value) => { AppActions.pick-scatterer-sync-ref(value); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Theme.space-sm;
+                        cross-axis-alignment: center;
+                        FieldLabel { text: "Quantize"; }
+                        StudioComboBox {
+                            width: 165px;
+                            model: ["Immediate", "NextBeat", "NextBar", "NextGridDivision", "ExactPulse"];
+                            current-index <=> AppState.sound-form-scatterer-sync-quantize-index;
+                        }
+                        if AppState.sound-form-scatterer-sync-quantize-index == 3 : FieldLabel {
+                            text: "Division";
+                            width: 60px;
+                        }
+                        if AppState.sound-form-scatterer-sync-quantize-index == 3 : StudioComboBox {
+                            width: 100px;
+                            model: ["1/4", "1/8", "1/16", "1/32"];
+                            current-index <=> AppState.sound-form-scatterer-sync-grid-division-index;
+                        }
+                        if AppState.sound-form-scatterer-sync-quantize-index == 4 : FieldLabel {
+                            text: "Pulse Offset";
+                            width: 82px;
+                        }
+                        if AppState.sound-form-scatterer-sync-quantize-index == 4 : StudioLineEdit {
+                            width: 104px;
+                            horizontal-stretch: 0;
+                            monospace: true;
+                            placeholder-text: "0";
+                            text <=> AppState.sound-form-scatterer-sync-pulse-offset;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+            }
+        }
+    }
+
+    // SMARTLOOP SOUND FIELDS
+    if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index == 5 : SmartLoopEditor {}
+
+    if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index != 5 : SubPanel {
+        VerticalLayout {
+            padding: Theme.space-sm;
+            spacing: 6px;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: Theme.space-md;
+                cross-axis-alignment: center;
+                Text {
+                    text: "Ducking";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-md;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                StudioCheckBox {
+                    text: "Enable Ducking";
+                    checked <=> AppState.sound-form-ducking-enabled;
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            if AppState.sound-form-ducking-enabled : VerticalLayout {
+                spacing: 6px;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "Target Bus(es) (opt)"; width: 136px; }
+                    StudioLineEdit {
+                        horizontal-stretch: 1;
+                        min-width: 120px;
+                        placeholder-text: "e.g. music, ambience (optional)";
+                        text <=> AppState.sound-form-ducking-targets;
+                    }
+                    StudioComboBox {
+                        width: 144px;
+                        model: AppState.sound-ducking-bus-picker-options;
+                        current-index <=> AppState.sound-ducking-bus-picker-index;
+                        enabled: AppState.sound-ducking-bus-picker-options.length > 0;
+                    }
+                    IconButton {
+                        box-size: Theme.control-height;
+                        icon-size: Theme.icon-sm;
+                        icon: IconSet.Plus;
+                        variant: "accent";
+                        enabled: AppState.sound-ducking-bus-picker-options.length > 0;
+                        accessible-text: "Append ducking target bus";
+                        clicked => {
+                            if AppState.sound-ducking-bus-picker-index >= 0 && AppState.sound-ducking-bus-picker-index < AppState.sound-ducking-bus-picker-options.length {
+                                AppActions.append-sound-ducking-bus(AppState.sound-ducking-bus-picker-options[AppState.sound-ducking-bus-picker-index]);
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "Intensity (opt)"; width: 136px; }
+                    StudioLineEdit {
+                        width: 160px;
+                        horizontal-stretch: 0;
+                        monospace: true;
+                        placeholder-text: "1.0 (>= 0)";
+                        text <=> AppState.sound-form-ducking-intensity;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if AppState.sound-form-kind-index == 4 : Text {
+                    text: "Note: Scatterer-level ducking is unused at runtime in SceneGrid Console 0.4.0 (5792402d); configure ducking on spawned child sounds.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-xs;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    if AppState.sound-form-deferred-notice == "" && AppState.sound-form-kind-index == 0 : SubPanel {
+        VerticalLayout {
+            padding: Theme.space-sm;
+            spacing: 6px;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                Text {
+                    text: "Spatial";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-md;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                FieldLabel { text: "Spatial Mode"; width: 85px; }
+                StudioComboBox {
+                    width: 170px;
+                    model: ["none", "disabled (false)", "enabled (true)", "custom config"];
+                    current-index <=> AppState.sound-form-spatial-mode-index;
+                    selected(_) => { AppActions.sound-spatial-mode-changed(self.current-index); }
+                }
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            if AppState.sound-form-spatial-mode-index == 3 : VerticalLayout {
+                spacing: 6px;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "Distance Model"; width: 116px; }
+                    StudioComboBox {
+                        width: 150px;
+                        model: ["default (unset)", "linear", "inverse", "exponential"];
+                        current-index <=> AppState.sound-form-spatial-distance-model-index;
+                    }
+                    FieldLabel { text: "Panning Model"; width: 104px; }
+                    StudioComboBox {
+                        width: 150px;
+                        model: ["default (unset)", "HRTF", "equalpower"];
+                        current-index <=> AppState.sound-form-spatial-panning-model-index;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "Ref Distance"; width: 116px; }
+                    StudioLineEdit {
+                        width: 150px;
+                        horizontal-stretch: 0;
+                        monospace: true;
+                        placeholder-text: "1 (0.1..10000)";
+                        text <=> AppState.sound-form-spatial-ref-distance;
+                    }
+                    FieldLabel { text: "Max Distance"; width: 104px; }
+                    StudioLineEdit {
+                        width: 150px;
+                        horizontal-stretch: 0;
+                        monospace: true;
+                        placeholder-text: "default 10000";
+                        text <=> AppState.sound-form-spatial-max-distance;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "Rolloff Factor"; width: 116px; }
+                    StudioLineEdit {
+                        width: 150px;
+                        horizontal-stretch: 0;
+                        monospace: true;
+                        placeholder-text: "1 (0..10)";
+                        text <=> AppState.sound-form-spatial-rolloff-factor;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+    }
+
+    if AppState.sound-form-deferred-notice == "" : HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        Rectangle { horizontal-stretch: 1; }
+        StudioButton {
+            label: "Clear Form";
+            icon: IconSet.X;
+            variant: "ghost";
+            clicked => { AppActions.reset-sound-form(); }
+        }
+        StudioButton {
+            label: AppState.sound-form-kind-index == 1
+                ? (AppState.active-sound-id == "" ? "Create Container" : "Save Container")
+                : (AppState.sound-form-kind-index == 2
+                    ? (AppState.active-sound-id == "" ? "Create Layered Sound" : "Save Layered Sound")
+                    : (AppState.sound-form-kind-index == 3
+                        ? (AppState.active-sound-id == "" ? "Create Switch" : "Save Switch")
+                        : (AppState.sound-form-kind-index == 4
+                            ? (AppState.active-sound-id == "" ? "Create Scatterer" : "Save Scatterer")
+                            : (AppState.sound-form-kind-index == 5
+                                ? (AppState.active-sound-id == "" ? "Create SmartLoop" : "Save SmartLoop")
+                                : (AppState.active-sound-id == "" ? "Create Leaf Sound" : "Save Leaf Sound")))));
+            icon: IconSet.Save;
+            variant: "primary";
+            clicked => { AppActions.save-sound(); }
+        }
+    }
+
+    if AppState.sound-form-deferred-notice == "" : RtpcBindingsSection {
+        meta: AppState.sound-rtpc-meta;
+        bindings: AppState.sound-rtpc-bindings;
+        preview: AppState.sound-rtpc-preview;
+        curve-image: AppState.sound-rtpc-curve-image;
+        layout-sync-tick: AppState.rtpc-layout-sync-tick;
+        preview-markers: AppState.sound-rtpc-preview-markers;
+        points: AppState.sound-rtpc-points;
+        has-rtpc-manifest: AppState.available-rtpc-param-ids.length > 0;
+        target-index <=> AppState.sound-rtpc-target-index;
+        game-param <=> AppState.sound-rtpc-game-param;
+        game-param-options: AppState.sound-rtpc-game-param-options;
+        game-param-index <=> AppState.sound-rtpc-game-param-index;
+        send-target-options: AppState.sound-rtpc-send-target-options;
+        send-target-index <=> AppState.sound-rtpc-send-target-index;
+        smoothing <=> AppState.sound-rtpc-smoothing;
+        preset-type-index <=> AppState.sound-rtpc-preset-type-index;
+        preset-min-x <=> AppState.sound-rtpc-preset-min-x;
+        preset-max-x <=> AppState.sound-rtpc-preset-max-x;
+        preset-min-y <=> AppState.sound-rtpc-preset-min-y;
+        preset-max-y <=> AppState.sound-rtpc-preset-max-y;
+        target-selected(idx) => { AppActions.rtpc-select-target(2, idx); }
+        binding-selected(idx) => { AppActions.rtpc-select-binding(2, idx); }
+        game-param-picked(val) => { AppActions.rtpc-pick-game-param(2, val); }
+        send-target-picked(val) => { AppActions.rtpc-pick-send-target(2, val); }
+        curve-mode-selected(mode) => { AppActions.rtpc-set-curve-mode(2, mode); }
+        preset-type-selected(preset) => { AppActions.rtpc-set-preset-type(2, preset); }
+        draft-edited => { AppActions.rtpc-draft-edited(2); }
+        point-x-edited(idx, val) => { AppActions.rtpc-point-x-edited(2, idx, val); }
+        point-y-edited(idx, val) => { AppActions.rtpc-point-y-edited(2, idx, val); }
+        add-point => { AppActions.rtpc-add-point(2); }
+        remove-point(idx) => { AppActions.rtpc-remove-point(2, idx); }
+        probe-moved(u) => { AppActions.rtpc-probe-moved(2, u); }
+        probe-cleared => { AppActions.rtpc-probe-cleared(2); }
+        canvas-resized(w, h) => { AppActions.rtpc-canvas-resized(2, w, h); }
+        save-binding => { AppActions.rtpc-save-binding(2); }
+        remove-binding(idx) => { AppActions.rtpc-remove-binding(2, idx); }
+    }
+
+    Text {
+        text: "Configured Sounds";
+        color: Theme.text-secondary;
+        font-size: Theme.font-md;
+        font-weight: 600;
+    }
+
+    FilterBar {
+        placeholder: "Filter sounds by ID, kind, bus, bank, stem, switches/sources/layers, or summary...";
+        query <=> AppState.sound-filter;
+        shown-count: AppState.sounds.length;
+        total-count: AppState.sound-count;
+        query-changed(value) => { AppActions.set-sound-filter(value); }
+        clear-clicked => { AppActions.clear-sound-filter(); }
+    }
+
+    if AppState.sound-filter != "" && AppState.sounds.length == 0 : Text {
+        text: "No sounds match '\{AppState.sound-filter}'.";
+        color: Theme.text-muted;
+        font-size: Theme.font-sm;
+        wrap: word-wrap;
+    }
+
+    for row in AppState.sounds : Rectangle {
+        background: row.id == AppState.active-sound-id ? Theme.bg-selected : Theme.bg-surface-elevated;
+        border-color: row.id == AppState.active-sound-id ? Theme.accent-border : Theme.border-subtle;
+        border-width: 1px;
+        border-radius: Theme.radius-md;
+
+        HorizontalLayout {
+            padding: Theme.space-sm;
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+
+            if row.kind-badge != "" : BadgePill {
+                label: row.kind-badge;
+                fg: row.kind-badge == "CNT"
+                    ? Theme.info
+                    : (row.kind-badge == "LYR"
+                        ? Theme.send-badge
+                        : (row.kind-badge == "SW"
+                            ? Theme.spatial
+                            : (row.kind-badge == "SCT"
+                                ? Theme.success
+                                : (row.kind-badge == "LOOP" ? Theme.warning : Theme.warning))));
+                bg: row.kind-badge == "CNT"
+                    ? Theme.info-subtle
+                    : (row.kind-badge == "LYR"
+                        ? Theme.send-badge-subtle
+                        : (row.kind-badge == "SW"
+                            ? Theme.spatial-subtle
+                            : (row.kind-badge == "SCT"
+                                ? Theme.success-subtle
+                                : (row.kind-badge == "LOOP" ? Theme.warning-subtle : Theme.warning-subtle))));
+                border: row.kind-badge == "CNT"
+                    ? Theme.info-border
+                    : (row.kind-badge == "LYR"
+                        ? Theme.send-badge-border
+                        : (row.kind-badge == "SW"
+                            ? Theme.spatial-border
+                            : (row.kind-badge == "SCT"
+                                ? Theme.success-border
+                                : (row.kind-badge == "LOOP" ? Theme.warning-border : Theme.warning-border))));
+            }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 3px;
+                horizontal-stretch: 1;
+
+                Text {
+                    text: row.kind-badge == ""
+                        ? "\{row.id} -> bus:\{row.bus-id}, stem:\{row.stem}, bank:\{row.bank-id}, prio:\{row.priority}, src:\{row.source-path}"
+                        : (row.kind-badge == "LYR"
+                            ? "\{row.id} -> bus:\{row.bus-id}, bank:\{row.bank-id}, \{row.stem}"
+                            : (row.kind-badge == "LOOP"
+                                ? "\{row.id} -> bus:\{row.bus-id}, stem:\{row.stem}, bank:\{row.bank-id}, prio:\{row.priority}, src:\{row.source-path}"
+                                : (row.kind-badge == "SCT"
+                                    ? "\{row.id} -> \{row.stem} (inherits child buses)"
+                                    : "\{row.id} -> bus:\{row.bus-id}, \{row.stem}")));
+                    color: Theme.text-primary;
+                    font-size: Theme.font-md;
+                    wrap: word-wrap;
+                }
+                if row.m3-summary != "" : Text {
+                    text: row.m3-summary;
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-sm;
+                    wrap: word-wrap;
+                }
+            }
+
+            if row.has-rtpc : BadgePill {
+                label: "RTPC";
+                fg: Theme.info;
+                bg: Theme.info-subtle;
+                border: Theme.info-border;
+            }
+
+            if row.owns-wav : IconButton {
+                box-size: Theme.button-sm-height;
+                icon-size: Theme.icon-xs;
+                icon: AppState.audition-is-playing && AppState.audition-sound-id == row.id
+                    ? IconSet.Square
+                    : IconSet.Play;
+                variant: AppState.audition-is-playing && AppState.audition-sound-id == row.id
+                    ? "danger"
+                    : "accent";
+                accessible-text: AppState.audition-is-playing && AppState.audition-sound-id == row.id
+                    ? "Stop \{row.id}"
+                    : "Play \{row.id}";
+                clicked => { AppActions.audition-toggle-sound(row.id); }
+            }
+
+            StudioButton {
+                label: "Edit";
+                icon: IconSet.Pencil;
+                compact: true;
+                clicked => { AppActions.select-sound(row.id); }
+            }
+            StudioButton {
+                label: "Remove";
+                icon: IconSet.Trash2;
+                variant: "danger";
+                compact: true;
+                clicked => { AppActions.remove-sound(row.id); }
+            }
+        }
+    }
+}

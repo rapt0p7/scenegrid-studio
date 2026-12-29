@@ -1,0 +1,210 @@
+import { IconSet } from "icons.slint";
+import { Theme } from "theme.slint";
+import { AppState, AppActions } from "types.slint";
+import {
+    FieldLabel,
+    FilterBar,
+    ReferencePicker,
+    SectionCard,
+    StudioButton,
+    StudioCheckBox,
+    StudioLineEdit,
+    SubPanel,
+    WorkspaceHeader,
+} from "components.slint";
+
+export component AssetEditor inherits SectionCard {
+    WorkspaceHeader {
+        title: "WAV Assets & Manifest Preview";
+        subtitle: "PCM .wav references, float32 PCM MiB footprints, manifest priority, and CLI alias entries.";
+    }
+
+    SubPanel {
+        VerticalLayout {
+            padding: Theme.space-sm;
+            spacing: 6px;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+
+                StudioButton {
+                    label: "Import WAVs...";
+                    icon: IconSet.FolderPlus;
+                    variant: "primary";
+                    compact: true;
+                    clicked => { AppActions.batch-import-wavs(); }
+                }
+
+                StudioCheckBox {
+                    text: "Auto-create Leaf Sounds";
+                    checked <=> AppState.batch-import-auto-create-sounds;
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+            }
+
+            if AppState.batch-import-auto-create-sounds : HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+
+                FieldLabel { text: "Target Bus"; width: 82px; }
+                ReferencePicker {
+                    horizontal-stretch: 1;
+                    min-width: 112px;
+                    options: AppState.batch-import-bus-id-options;
+                    current-index <=> AppState.batch-import-bus-id-index;
+                    is-missing: AppState.batch-import-bus-id-missing;
+                    selected(value) => { AppActions.pick-batch-import-bus-id(value); }
+                }
+
+                FieldLabel { text: "Bank (opt)"; width: 72px; }
+                ReferencePicker {
+                    horizontal-stretch: 1;
+                    min-width: 112px;
+                    options: AppState.batch-import-bank-id-options;
+                    current-index <=> AppState.batch-import-bank-id-index;
+                    is-missing: AppState.batch-import-bank-id-missing;
+                    selected(value) => { AppActions.pick-batch-import-bank-id(value); }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "Asset Stem"; }
+        StudioLineEdit {
+            horizontal-stretch: 1;
+            min-width: 160px;
+            placeholder-text: "e.g. ping";
+            text <=> AppState.asset-form-stem;
+        }
+        HorizontalLayout {
+            width: 124px;
+            horizontal-stretch: 0;
+            alignment: end;
+            cross-axis-alignment: center;
+            StudioButton {
+                label: "Save WAV Ref";
+                icon: IconSet.Save;
+                variant: "primary";
+                clicked => { AppActions.save-asset(); }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+        FieldLabel { text: "WAV Source Path"; }
+        StudioLineEdit {
+            horizontal-stretch: 1;
+            min-width: 160px;
+            monospace: true;
+            placeholder-text: "e.g. raw/ping.wav";
+            text <=> AppState.asset-form-source-path;
+        }
+        HorizontalLayout {
+            width: 124px;
+            horizontal-stretch: 0;
+            alignment: end;
+            cross-axis-alignment: center;
+            StudioButton {
+                label: "Browse WAV...";
+                icon: IconSet.FolderOpen;
+                compact: true;
+                clicked => { AppActions.browse-wav-for-asset(); }
+            }
+        }
+    }
+
+    Text {
+        text: "Configured WAV Assets";
+        color: Theme.text-secondary;
+        font-size: Theme.font-md;
+        font-weight: 600;
+    }
+
+    FilterBar {
+        placeholder: "Filter assets by stem or WAV path...";
+        query <=> AppState.asset-filter;
+        shown-count: AppState.assets.length;
+        total-count: AppState.asset-count;
+        query-changed(value) => { AppActions.set-asset-filter(value); }
+        clear-clicked => { AppActions.clear-asset-filter(); }
+    }
+
+    if AppState.asset-filter != "" && AppState.assets.length == 0 : Text {
+        text: "No WAV assets match '\{AppState.asset-filter}'.";
+        color: Theme.text-muted;
+        font-size: Theme.font-sm;
+        wrap: word-wrap;
+    }
+
+    for row in AppState.assets : Rectangle {
+        background: row.stem == AppState.asset-form-stem ? Theme.bg-selected : Theme.bg-surface-elevated;
+        border-color: row.stem == AppState.asset-form-stem ? Theme.accent-border : Theme.border-subtle;
+        border-width: 1px;
+        border-radius: Theme.radius-md;
+
+        VerticalLayout {
+            padding: Theme.space-sm;
+            spacing: 4px;
+
+            HorizontalLayout {
+                spacing: Theme.space-sm;
+                cross-axis-alignment: center;
+                Text {
+                    text: "Sound: \{row.sound-id} | Stem: \{row.stem} | Export: \{row.export-asset-path}";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-md;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                StudioButton {
+                    label: "Validate WAV";
+                    icon: IconSet.ShieldCheck;
+                    compact: true;
+                    clicked => { AppActions.validate-asset(row.stem); }
+                }
+                StudioButton {
+                    label: "Edit";
+                    icon: IconSet.Pencil;
+                    compact: true;
+                    clicked => { AppActions.select-asset(row.stem); }
+                }
+                StudioButton {
+                    label: "Remove";
+                    icon: IconSet.Trash2;
+                    variant: "danger";
+                    compact: true;
+                    clicked => { AppActions.remove-asset(row.stem); }
+                }
+            }
+            Text {
+                text: "Source: \{row.source-path} | Resolved: \{row.resolved-path}";
+                color: Theme.text-secondary;
+                font-size: Theme.font-sm;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "PCM: \{row.pcm-mib-display} | Loop: \{row.loop-metadata}";
+                color: Theme.text-secondary;
+                font-size: Theme.font-sm;
+                wrap: word-wrap;
+            }
+            Text {
+                text: "Manifest: \{row.manifest-entry} | Alias: \{row.alias-entry}";
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                font-family: Theme.font-mono;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

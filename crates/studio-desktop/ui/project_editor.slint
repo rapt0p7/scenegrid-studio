@@ -1,0 +1,496 @@
+import { IconSet, LucideIcon } from "icons.slint";
+import { Theme } from "theme.slint";
+import { AppState, AppActions } from "types.slint";
+import {
+    BadgePill,
+    FieldLabel,
+    SectionCard,
+    StudioButton,
+    StudioCheckBox,
+    StudioComboBox,
+    StudioLineEdit,
+    SubPanel,
+    WorkspaceHeader,
+} from "components.slint";
+
+export component ProjectEditor inherits VerticalLayout {
+    spacing: Theme.space-md;
+    alignment: start;
+    vertical-stretch: 0;
+
+    SectionCard {
+        WorkspaceHeader {
+            title: "Project Metadata & Paths";
+            subtitle: "Studio-only metadata saved in .studio.json (never emitted into runtime packages).";
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Project File"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 160px;
+                monospace: true;
+                placeholder-text: "e.g. my.studio.json";
+                text <=> AppState.project-path-input;
+            }
+            HorizontalLayout {
+                width: 240px;
+                horizontal-stretch: 0;
+                spacing: Theme.space-sm;
+                alignment: end;
+                cross-axis-alignment: center;
+                StudioButton {
+                    label: "Browse...";
+                    icon: IconSet.FolderOpen;
+                    compact: true;
+                    clicked => { AppActions.browse-project(); }
+                }
+                StudioButton {
+                    label: "Open .studio.json";
+                    icon: IconSet.FolderOpen;
+                    compact: true;
+                    clicked => { AppActions.open-project(); }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Project Name"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "e.g. My Audio Project";
+                text <=> AppState.project-name;
+            }
+            BadgePill {
+                label: "Format v\{AppState.studio-format-version}";
+                fg: Theme.text-secondary;
+                bg: Theme.bg-surface-elevated;
+                border: Theme.border-default;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Target Console"; }
+            StudioLineEdit {
+                width: 96px;
+                horizontal-stretch: 0;
+                monospace: true;
+                placeholder-text: "0.4.0";
+                text <=> AppState.target-console-version;
+            }
+            FieldLabel { text: "Pinned Commit"; width: 96px; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                monospace: true;
+                placeholder-text: "commit SHA (optional)";
+                text <=> AppState.target-console-commit;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Source WAV Dir"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 160px;
+                monospace: true;
+                placeholder-text: "e.g. raw (optional)";
+                text <=> AppState.source-wav-dir;
+            }
+            HorizontalLayout {
+                width: 240px;
+                horizontal-stretch: 0;
+                spacing: Theme.space-sm;
+                alignment: end;
+                cross-axis-alignment: center;
+                StudioButton {
+                    label: "Browse...";
+                    icon: IconSet.FolderOpen;
+                    compact: true;
+                    clicked => { AppActions.browse-source-wav-dir(); }
+                }
+                StudioButton {
+                    label: "Apply Metadata";
+                    icon: IconSet.Check;
+                    variant: "primary";
+                    compact: true;
+                    clicked => { AppActions.apply-metadata(); }
+                }
+            }
+        }
+
+        SubPanel {
+            VerticalLayout {
+                padding: Theme.space-sm;
+                spacing: 6px;
+                alignment: start;
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+
+                    LucideIcon {
+                        icon: IconSet.Terminal;
+                        size: Theme.icon-sm;
+                        stroke: Theme.accent;
+                    }
+
+                    Text {
+                        text: "MCP Client Config (studio-mcp)";
+                        color: Theme.text-primary;
+                        font-size: Theme.font-md;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    BadgePill {
+                        label: AppState.project-file-path != "" ? "ACTIVE DIR" : "UNSAVED";
+                        fg: AppState.project-file-path != "" ? Theme.success : Theme.warning;
+                        bg: AppState.project-file-path != "" ? Theme.success-subtle : Theme.warning-subtle;
+                        border: AppState.project-file-path != "" ? Theme.success-border : Theme.warning-border;
+                    }
+
+                    BadgePill {
+                        label: AppState.mcp-binary-resolved ? "BINARY FOUND" : "BINARY NOT FOUND";
+                        fg: AppState.mcp-binary-resolved ? Theme.success : Theme.warning;
+                        bg: AppState.mcp-binary-resolved ? Theme.success-subtle : Theme.warning-subtle;
+                        border: AppState.mcp-binary-resolved ? Theme.success-border : Theme.warning-border;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    StudioButton {
+                        label: "Copy JSON";
+                        icon: IconSet.Copy;
+                        compact: true;
+                        enabled: AppState.mcp-config-snippet != "";
+                        clicked => {
+                            mcp-snippet-input.select-all();
+                            mcp-snippet-input.copy();
+                            AppActions.notify-mcp-snippet-copied();
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Point an external MCP client at this workspace; press Reload (Ctrl+R) to refresh external disk edits.";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-sm;
+                    wrap: word-wrap;
+                }
+
+                if !AppState.mcp-binary-resolved : Rectangle {
+                    background: Theme.warning-subtle;
+                    border-color: Theme.warning-border;
+                    border-width: 1px;
+                    border-radius: Theme.radius-sm;
+
+                    HorizontalLayout {
+                        padding-left: Theme.space-sm;
+                        padding-right: Theme.space-sm;
+                        padding-top: Theme.space-xs;
+                        padding-bottom: Theme.space-xs;
+                        spacing: Theme.space-xs;
+                        cross-axis-alignment: center;
+
+                        LucideIcon {
+                            icon: IconSet.TriangleAlert;
+                            size: Theme.icon-xs;
+                            stroke: Theme.warning;
+                        }
+
+                        Text {
+                            text: "Sibling studio-mcp binary not found — run 'cargo build -p studio-mcp' or set 'command' to its full path.";
+                            color: Theme.warning;
+                            font-size: Theme.font-sm;
+                            wrap: word-wrap;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: mcp-snippet-input.preferred-height + Theme.space-sm * 2;
+                    background: Theme.bg-input;
+                    border-color: Theme.border-subtle;
+                    border-width: 1px;
+                    border-radius: Theme.radius-sm;
+
+                    ContextMenuArea {
+                        Menu {
+                            MenuItem {
+                                title: "Copy";
+                                enabled: mcp-snippet-input.has-selection;
+                                activated => { mcp-snippet-input.copy(); }
+                            }
+                            MenuItem {
+                                title: "Select All";
+                                enabled: !AppState.mcp-config-snippet.is-empty;
+                                activated => { mcp-snippet-input.select-all(); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding: Theme.space-sm;
+
+                            mcp-snippet-input := TextInput {
+                                width: 100%;
+                                text: AppState.mcp-config-snippet;
+                                read-only: true;
+                                single-line: false;
+                                wrap: word-wrap;
+                                color: Theme.text-secondary;
+                                font-family: Theme.font-mono;
+                                font-size: Theme.font-sm;
+                                selection-background-color: Theme.accent;
+                                selection-foreground-color: Theme.text-on-accent;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    SectionCard {
+        WorkspaceHeader {
+            title: "SceneGrid WAV Package Export";
+            subtitle: "Validate, dry-run plan, and export Combined JSON, Split JSON, or TypeScript Barrel packages.";
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Packaging Mode"; }
+            StudioComboBox {
+                width: 205px;
+                model: ["Combined JSON", "Split JSON", "ES / TypeScript Barrel"];
+                current-index <=> AppState.packaging-mode-index;
+            }
+            FieldLabel { text: "Base URL"; width: 64px; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 100px;
+                monospace: true;
+                placeholder-text: "assets";
+                text <=> AppState.asset-base-url;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "Export Destination"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 160px;
+                monospace: true;
+                placeholder-text: "path/to/export_out";
+                text <=> AppState.export-output-dir;
+            }
+            StudioButton {
+                label: "Browse...";
+                icon: IconSet.FolderOpen;
+                compact: true;
+                clicked => { AppActions.browse-export-output-dir(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-lg;
+            cross-axis-alignment: center;
+            StudioCheckBox {
+                text: "Emit CLI hand-off (aliases.json)";
+                checked <=> AppState.emit-cli-handoff;
+            }
+            StudioCheckBox {
+                text: "Emit optional bank.id";
+                checked <=> AppState.emit-bank-id;
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        StudioCheckBox {
+            text: "Emit SceneGridRegistry augmentation (TS Barrel; requires @scene-grid/engine)";
+            checked <=> AppState.emit-registry-augmentation;
+        }
+
+        if AppState.emit-registry-augmentation : Rectangle {
+            background: AppState.packaging-mode-index == 2 ? Theme.bg-surface-elevated : Theme.warning-subtle;
+            border-color: AppState.packaging-mode-index == 2 ? Theme.border-subtle : Theme.warning-border;
+            border-width: 1px;
+            border-radius: Theme.radius-sm;
+
+            HorizontalLayout {
+                padding: Theme.space-sm;
+                Text {
+                    text: AppState.packaging-mode-index == 2
+                        ? "Registry augmentation note: index.ts will emit declare module '@scene-grid/engine' (SoundIds, EventIds, BankIds, SnapshotIds); TypeScript compilation requires @scene-grid/engine."
+                        : "Registry augmentation note: SceneGridRegistry augmentation applies only to ES / TypeScript Barrel exports (Combined JSON and Split JSON outputs are unchanged; TypeScript compilation requires @scene-grid/engine).";
+                    color: AppState.packaging-mode-index == 2 ? Theme.text-secondary : Theme.warning;
+                    font-size: Theme.font-sm;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            FieldLabel { text: "RAM Quota (MiB)"; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 84px;
+                monospace: true;
+                placeholder-text: "50 (def)";
+                text <=> AppState.export-ram-quota-mb;
+            }
+            FieldLabel { text: "Voice Limit"; width: 70px; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 84px;
+                monospace: true;
+                placeholder-text: "32 (def)";
+                text <=> AppState.export-global-voice-limit;
+            }
+            FieldLabel { text: "PRNG Seed"; width: 68px; }
+            StudioLineEdit {
+                horizontal-stretch: 1;
+                min-width: 84px;
+                monospace: true;
+                placeholder-text: "optional";
+                text <=> AppState.export-seed;
+            }
+        }
+
+        Rectangle {
+            background: AppState.packaging-mode-index == 0 ? Theme.bg-surface-elevated : Theme.warning-subtle;
+            border-color: AppState.packaging-mode-index == 0 ? Theme.border-subtle : Theme.warning-border;
+            border-width: 1px;
+            border-radius: Theme.radius-sm;
+
+            HorizontalLayout {
+                padding: Theme.space-sm;
+                Text {
+                    text: AppState.packaging-mode-index == 0
+                        ? "Combined JSON emits configured ramQuotaMb, globalVoiceLimit, and seed into scenegrid.config.json (leave blank for Console defaults; RAM Quota also governs Studio preflight checks)."
+                        : "Format note: Split JSON and ES / TypeScript Barrel do not emit ramQuotaMb, globalVoiceLimit, or seed into exported files; host code must pass them to new AudioEngine(config). (RAM Quota still applies to Studio preflight checks.)";
+                    color: AppState.packaging-mode-index == 0 ? Theme.text-secondary : Theme.warning;
+                    font-size: Theme.font-sm;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Theme.space-sm;
+            cross-axis-alignment: center;
+            StudioButton {
+                label: "Apply Export Options";
+                icon: IconSet.Check;
+                clicked => { AppActions.apply-export-settings(); }
+            }
+            StudioButton {
+                label: "Plan Export (Dry Run)";
+                icon: IconSet.Play;
+                clicked => { AppActions.plan-export(); }
+            }
+            StudioButton {
+                label: "Export Package";
+                icon: IconSet.FolderOutput;
+                variant: "primary";
+                clicked => { AppActions.export-package(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+
+        SubPanel {
+            VerticalLayout {
+                padding: Theme.space-sm;
+                spacing: 6px;
+                alignment: start;
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    LucideIcon {
+                        icon: IconSet.Clock;
+                        size: Theme.icon-sm;
+                        stroke: AppState.sequencer-is-configured ? Theme.warning : Theme.text-muted;
+                    }
+                    Text {
+                        text: "Musical Sequencer (optional)";
+                        color: Theme.text-primary;
+                        font-size: Theme.font-md;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.space-sm;
+                    cross-axis-alignment: center;
+                    FieldLabel { text: "Sequencer PPQN"; }
+                    StudioComboBox {
+                        width: 190px;
+                        model: ["Unset (Default 960)", "96", "192", "480", "960"];
+                        current-index <=> AppState.sequencer-ppqn-index;
+                    }
+                    StudioButton {
+                        label: "Apply PPQN";
+                        icon: IconSet.Check;
+                        compact: true;
+                        clicked => { AppActions.apply-sequencer-config(); }
+                    }
+                    StudioButton {
+                        label: "Clear";
+                        icon: IconSet.X;
+                        variant: "ghost";
+                        compact: true;
+                        enabled: AppState.sequencer-is-configured;
+                        clicked => { AppActions.clear-sequencer-config(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                Text {
+                    text: "sequencer.ppqn is exported in Combined JSON only (omitted from Split JSON and ES / TypeScript Barrel).";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-xs;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        SubPanel {
+            VerticalLayout {
+                padding: Theme.space-sm;
+                spacing: 4px;
+                alignment: start;
+
+                Text {
+                    text: AppState.export-preview-title;
+                    color: Theme.text-primary;
+                    font-size: Theme.font-md;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                }
+                for line in AppState.export-preview-lines : Text {
+                    text: line;
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-sm;
+                    font-family: Theme.font-mono;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}

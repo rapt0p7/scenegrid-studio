@@ -1,0 +1,191 @@
+import { IconSet, LucideIcon } from "icons.slint";
+import { Theme } from "theme.slint";
+import { AppState, AppActions } from "types.slint";
+import { BadgePill, IconButton, StudioButton } from "components.slint";
+
+export component AuditionTransportBar inherits HorizontalLayout {
+    spacing: Theme.space-sm;
+    cross-axis-alignment: center;
+
+    StudioButton {
+        label: AppState.audition-is-playing ? "Stop" : "Play";
+        icon: AppState.audition-is-playing ? IconSet.Square : IconSet.Play;
+        variant: AppState.audition-is-playing
+            ? "danger"
+            : (AppState.audition-can-play-current ? "primary" : "default");
+        compact: true;
+        enabled: AppState.audition-is-playing || AppState.audition-can-play-current;
+        clicked => { AppActions.audition-toggle-transport(); }
+    }
+
+    HorizontalLayout {
+        horizontal-stretch: 1;
+        min-width: 120px;
+        spacing: Theme.space-xs;
+        cross-axis-alignment: center;
+
+        Text {
+            text: !AppState.audition-is-playing
+                ? "Idle"
+                : (AppState.audition-active-region-id != ""
+                    ? "\{AppState.audition-sound-id} · \{AppState.audition-active-region-id}"
+                    : AppState.audition-sound-id);
+            color: AppState.audition-is-playing ? Theme.text-primary : Theme.text-muted;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-sm;
+            font-weight: AppState.audition-is-playing ? 700 : 400;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if AppState.audition-is-playing && AppState.audition-queued-region-id != "" : BadgePill {
+            label: "→ \{AppState.audition-queued-region-id}";
+            fg: Theme.warning;
+            bg: Theme.warning-subtle;
+            border: Theme.warning-border;
+        }
+    }
+
+    if AppState.audition-last-error != "" : Rectangle {
+        height: Theme.button-sm-height;
+        max-width: 260px;
+        background: Theme.error-subtle;
+        border-color: Theme.error-border;
+        border-width: 1px;
+        border-radius: Theme.radius-sm;
+
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 3px;
+            spacing: 4px;
+            cross-axis-alignment: center;
+
+            LucideIcon {
+                icon: IconSet.TriangleAlert;
+                size: Theme.icon-xs;
+                stroke: Theme.error;
+            }
+
+            Text {
+                text: AppState.audition-last-error;
+                color: Theme.error;
+                font-size: Theme.font-xs;
+                font-weight: 600;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+
+            IconButton {
+                box-size: 18px;
+                icon-size: 10px;
+                icon: IconSet.X;
+                accessible-text: "Dismiss audition error";
+                clicked => { AppActions.clear-audition-error(); }
+            }
+        }
+    }
+
+    Rectangle {
+        width: 120px;
+        height: Theme.button-sm-height;
+        horizontal-stretch: 0;
+        background: Theme.bg-input;
+        border-color: AppState.audition-is-playing ? Theme.accent-border : Theme.border-subtle;
+        border-width: 1px;
+        border-radius: Theme.radius-sm;
+
+        Text {
+            width: 100%;
+            height: 100%;
+            text: AppState.audition-musical-position-text;
+            color: AppState.audition-is-playing ? Theme.accent : Theme.text-muted;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-sm;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 6px;
+        horizontal-stretch: 0;
+        cross-axis-alignment: center;
+
+        LucideIcon {
+            icon: AppState.audition-volume <= 0.001
+                ? IconSet.VolumeX
+                : (AppState.audition-volume < 0.5 ? IconSet.Volume1 : IconSet.Volume2);
+            size: Theme.icon-sm;
+            stroke: AppState.audition-volume <= 0.001 ? Theme.text-muted : Theme.text-secondary;
+        }
+
+        vol-slider := Rectangle {
+            width: 96px;
+            height: 20px;
+            horizontal-stretch: 0;
+
+            Rectangle {
+                x: 0px;
+                y: 8px;
+                width: parent.width;
+                height: 4px;
+                background: Theme.bg-input;
+                border-color: Theme.border-default;
+                border-width: 1px;
+                border-radius: 2px;
+            }
+
+            Rectangle {
+                x: 0px;
+                y: 8px;
+                width: max(0px, parent.width * clamp(AppState.audition-volume, 0.0, 1.0));
+                height: 4px;
+                background: Theme.accent;
+                border-radius: 2px;
+            }
+
+            Rectangle {
+                x: clamp((parent.width - 10px) * clamp(AppState.audition-volume, 0.0, 1.0), 0px, parent.width - 10px);
+                y: 3px;
+                width: 10px;
+                height: 14px;
+                background: vol-touch.pressed || vol-touch.has-hover ? Theme.accent : Theme.text-primary;
+                border-color: Theme.border-strong;
+                border-width: 1px;
+                border-radius: 2px;
+            }
+
+            vol-touch := TouchArea {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                mouse-cursor: pointer;
+
+                pointer-event(ev) => {
+                    if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                        AppActions.set-audition-volume(clamp(self.mouse-x / parent.width, 0.0, 1.0));
+                    }
+                }
+
+                moved => {
+                    if self.pressed {
+                        AppActions.set-audition-volume(clamp(self.mouse-x / parent.width, 0.0, 1.0));
+                    }
+                }
+            }
+        }
+
+        Text {
+            width: 34px;
+            text: "\{Math.round(clamp(AppState.audition-volume, 0.0, 1.0) * 100.0)}%";
+            color: Theme.text-secondary;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-xs;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
