@@ -5,6 +5,7 @@ mod audio;
 mod canvas;
 mod controller;
 mod dialogs;
+mod fsm_graph;
 mod ui_bridge;
 
 use std::cell::RefCell;

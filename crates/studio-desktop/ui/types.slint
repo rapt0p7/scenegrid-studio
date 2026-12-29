@@ -148,6 +148,45 @@ export struct MusicFsmConditionRow {
     selected: bool,
 }
 
+export struct FsmGraphNodeItem {
+    state-id: string,
+    sound-id: string,
+    sequencer-region: string,
+    active-snapshot: string,
+    outgoing-edge-count: int,
+    world-x: float,
+    world-y: float,
+    world-w: float,
+    world-h: float,
+    is-initial: bool,
+    is-unreachable: bool,
+    is-selected: bool,
+    is-global-target: bool,
+}
+
+export struct FsmGraphEdgeChipItem {
+    source-state-id: string,
+    target-state-id: string,
+    edge-index: int,
+    kind: int,
+    has-transition-region: bool,
+    has-stinger: bool,
+    condition-count: int,
+    chip-label: string,
+    world-label-x: float,
+    world-label-y: float,
+    is-selected: bool,
+    is-connected-to-selected-state: bool,
+}
+
+export struct FsmGraphGlobalEdgeItem {
+    index: int,
+    target-state: string,
+    chip-label: string,
+    has-transition-region: bool,
+    selected: bool,
+}
+
 export struct SmartLoopMagnetRow {
     index: int,
     label: string,
@@ -677,7 +716,26 @@ export global AppState {
 
     // Interactive Music FSM editor state (TAB_MUSIC_FSM = 8)
     in property <bool> music-fsm-enabled: false;
+    in property <int> music-fsm-view-mode: 0;
     in property <int> music-fsm-global-edge-count: 0;
+    in property <int> music-fsm-state-edge-count: 0;
+    in property <int> music-fsm-unreachable-count: 0;
+    in property <bool> music-fsm-graph-has-back-edge: false;
+    in property <bool> music-fsm-graph-has-bridge-edge: false;
+    in property <float> music-fsm-graph-width: 560.0;
+    in property <float> music-fsm-graph-height: 240.0;
+    in property <float> music-fsm-graph-pan-x: 0.0;
+    in property <float> music-fsm-graph-pan-y: 0.0;
+    in property <float> music-fsm-graph-overscan: 128.0;
+    in property <float> music-fsm-graph-tile-size: 24.0;
+    in property <int> music-fsm-graph-layout-sync-tick: 0;
+    in property <float> music-fsm-graph-zoom: 1.0;
+    in property <string> music-fsm-graph-zoom-label: "100%";
+    in property <image> music-fsm-graph-dot-tile;
+    in property <image> music-fsm-graph-image;
+    in property <[FsmGraphNodeItem]> music-fsm-graph-nodes: [];
+    in property <[FsmGraphEdgeChipItem]> music-fsm-graph-edges: [];
+    in property <[FsmGraphGlobalEdgeItem]> music-fsm-graph-global-edges: [];
     in property <[string]> music-fsm-initial-state-options: [];
     in-out property <int> music-fsm-initial-state-index: 0;
     in property <bool> music-fsm-initial-state-missing: false;
@@ -983,6 +1041,19 @@ export global AppActions {
     // Interactive Music FSM actions (TAB_MUSIC_FSM = 8)
     callback enable-music-fsm();
     callback clear-music-fsm();
+    callback set-music-fsm-view-mode(int);
+    callback music-fsm-graph-select-node(string);
+    callback music-fsm-graph-select-edge(string, int);
+    callback music-fsm-graph-select-global-edge(int);
+    callback music-fsm-graph-clear-edge-focus();
+    callback music-fsm-graph-sync-dpr();
+    callback music-fsm-graph-viewport-resized(int, int);
+    callback music-fsm-graph-zoom-in();
+    callback music-fsm-graph-zoom-out();
+    callback music-fsm-graph-reset-zoom();
+    callback music-fsm-graph-fit();
+    callback music-fsm-graph-wheel-zoom(float, float, float);
+    callback music-fsm-graph-pan-by(float, float);
     callback pick-music-fsm-initial-state(string);
     callback start-new-music-state();
     callback select-music-state(string);

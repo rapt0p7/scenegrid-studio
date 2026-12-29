@@ -25,6 +25,9 @@ pub(crate) const TAB_MUSIC_FSM: i32 = 8;
 pub(crate) const MUSIC_FSM_EDGE_SCOPE_STATE: i32 = 0;
 pub(crate) const MUSIC_FSM_EDGE_SCOPE_GLOBAL: i32 = 1;
 
+pub(crate) const MUSIC_FSM_VIEW_GRAPH: i32 = 0;
+pub(crate) const MUSIC_FSM_VIEW_CARDS: i32 = 1;
+
 pub(crate) const MIXER_SUBVIEW_CONSOLE: i32 = 0;
 pub(crate) const MIXER_SUBVIEW_INSPECTOR: i32 = 1;
 pub(crate) const MIXER_PREVIEW_BASE_LABEL: &str = "Base Mix (none)";

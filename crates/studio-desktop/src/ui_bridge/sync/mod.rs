@@ -14,6 +14,7 @@ use crate::ui_bridge::{UiStructuralFocusState, should_restore_shortcut_focus};
 use crate::{AppState, MainWindow};
 
 pub(super) use lists::sync_filtered_lists_to_ui;
+pub(super) use music_events::sync_music_fsm_graph_camera_only_to_ui;
 pub(super) use pull_forms::{
     pull_forms_from_ui, pull_rtpc_context_scalars, pull_smart_loop_timing_fields_from_ui,
 };
@@ -37,7 +38,7 @@ pub(crate) fn sync_state_to_ui(ui: &MainWindow, ctrl: &mut DesktopController) {
     mixer_sounds::sync_smart_loop_state(&state, ctrl);
     mixer_sounds::sync_bank_and_snapshot_forms(&state, ctrl);
     music_events::sync_event_form(&state, ctrl);
-    music_events::sync_music_fsm_state(&state, ctrl);
+    music_events::sync_music_fsm_state(ui, &state, ctrl);
     music_events::sync_rtpc_and_asset_forms(ui, &state, ctrl);
     music_events::sync_reference_pickers(&state, ctrl, avail_sounds_len);
     music_events::sync_export_and_sequencer_state(&state, ctrl);

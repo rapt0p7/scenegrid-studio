@@ -796,3 +796,399 @@ fn desktop_controller_m8_2b_diagnostics_navigation_and_cross_rename_sync() {
     ctrl.navigate_to_diagnostic(proj_idx);
     assert_eq!(ctrl.active_tab, TAB_MUSIC_FSM);
 }
+
+#[test]
+fn desktop_controller_m13_2_fsm_graph_navigation_toggle_rename_undo_and_zero_dirty_impact() {
+    let mut ctrl = DesktopController::new();
+    ctrl.core
+        .upsert_smart_loop_sound_from_input(SmartLoopSoundInput {
+            id: "score".to_string(),
+            bus_id: "master".to_string(),
+            asset_stem: Some("score".to_string()),
+            source_path: None,
+            bank_id: Some("music_bank".to_string()),
+            manifest_priority_high: true,
+            chunk_is_looping: true,
+            regions: BTreeMap::from([
+                (
+                    "explore".to_string(),
+                    SmartLoopRegionInput::new(0.0, 44_100.0, 0.0, 0.0),
+                ),
+                (
+                    "combat".to_string(),
+                    SmartLoopRegionInput::new(44_100.0, 88_200.0, 0.0, 0.0),
+                ),
+                (
+                    "bridge".to_string(),
+                    SmartLoopRegionInput::new(22_050.0, 44_100.0, 0.0, 0.0)
+                        .with_is_transition(true),
+                ),
+            ]),
+            bpm: Some(120.0),
+            beats_per_bar: Some(4.0),
+            crossfade: None,
+            magnets: Vec::new(),
+        })
+        .unwrap();
+    ctrl.core
+        .set_music_fsm(MusicFsmInput {
+            initial_state: "explore".to_string(),
+            global_edges: vec![MusicTransitionEdge {
+                target_state: "combat".to_string(),
+                conditions: Vec::new(),
+                sync_rule: QuantizeType::Immediate,
+                interruptable: true,
+                crossfade_duration: None,
+                transition_region_name: Some("bridge".to_string()),
+                stinger_id: None,
+            }],
+            states: BTreeMap::from([
+                (
+                    "explore".to_string(),
+                    MusicStateNode {
+                        id: "explore".to_string(),
+                        sound_id: "score".to_string(),
+                        sequencer_region: "explore".to_string(),
+                        active_snapshot: None,
+                        edges: vec![MusicTransitionEdge {
+                            target_state: "combat".to_string(),
+                            conditions: Vec::new(),
+                            sync_rule: QuantizeType::NextBar,
+                            interruptable: true,
+                            crossfade_duration: None,
+                            transition_region_name: Some("bridge".to_string()),
+                            stinger_id: None,
+                        }],
+                    },
+                ),
+                (
+                    "combat".to_string(),
+                    MusicStateNode {
+                        id: "combat".to_string(),
+                        sound_id: "score".to_string(),
+                        sequencer_region: "combat".to_string(),
+                        active_snapshot: None,
+                        edges: vec![MusicTransitionEdge {
+                            target_state: "explore".to_string(),
+                            conditions: Vec::new(),
+                            sync_rule: QuantizeType::NextBeat,
+                            interruptable: true,
+                            crossfade_duration: None,
+                            transition_region_name: None,
+                            stinger_id: None,
+                        }],
+                    },
+                ),
+            ]),
+        })
+        .unwrap();
+    ctrl.refresh_snapshot("loaded", false);
+    ctrl.sync_dirty_from_core();
+
+    // Mark baseline history revision and simulate a clean saved state.
+    let baseline_rev = ctrl.history_state().current_revision;
+    ctrl.has_unsaved_changes = false;
+
+    // Default mode is Graph.
+    assert_eq!(ctrl.music_fsm_view_mode, MUSIC_FSM_VIEW_GRAPH);
+
+    // Toggle Graph <-> Cards with zero dirty or history impact.
+    ctrl.set_music_fsm_view_mode(MUSIC_FSM_VIEW_CARDS);
+    assert_eq!(ctrl.music_fsm_view_mode, MUSIC_FSM_VIEW_CARDS);
+    ctrl.set_music_fsm_view_mode(MUSIC_FSM_VIEW_GRAPH);
+    assert_eq!(ctrl.music_fsm_view_mode, MUSIC_FSM_VIEW_GRAPH);
+
+    // Click node on graph -> selects state.
+    ctrl.select_music_fsm_graph_node("combat");
+    assert_eq!(ctrl.active_music_state_id(), Some("combat"));
+
+    // Click edge chip on graph -> selects source state, switches to State Edges scope & exact index.
+    ctrl.select_music_fsm_edge_scope(MUSIC_FSM_EDGE_SCOPE_GLOBAL);
+    ctrl.select_music_fsm_graph_edge("explore", 0);
+    assert_eq!(ctrl.active_music_state_id(), Some("explore"));
+    assert_eq!(ctrl.music_fsm_form.edge_scope, MUSIC_FSM_EDGE_SCOPE_STATE);
+    assert_eq!(ctrl.music_fsm_form.selected_edge_index, Some(0));
+
+    let proj = ctrl.music_fsm_graph_projection(1.5);
+    assert_eq!(proj.layout.state_count, 2);
+    assert_eq!(proj.layout.state_edge_count, 2);
+    assert_eq!(proj.layout.global_edge_count, 1);
+    assert!(
+        proj.layout
+            .edges
+            .iter()
+            .any(|e| e.source_state_id == "explore" && e.edge_index == 0 && e.is_selected)
+    );
+    assert_eq!(
+        proj.image.width,
+        ((proj.camera.viewport_w + 2.0 * crate::fsm_graph::EDGE_CANVAS_OVERSCAN_PX) * 1.5).round()
+            as u32
+    );
+    assert_eq!(
+        proj.image.height,
+        ((proj.camera.viewport_h + 2.0 * crate::fsm_graph::EDGE_CANVAS_OVERSCAN_PX) * 1.5).round()
+            as u32
+    );
+
+    // Click global edge chip -> switches to Global Edges scope & highlights target node.
+    ctrl.select_music_fsm_graph_global_edge(0);
+    assert_eq!(ctrl.music_fsm_form.edge_scope, MUSIC_FSM_EDGE_SCOPE_GLOBAL);
+    assert_eq!(ctrl.music_fsm_form.selected_edge_index, Some(0));
+    let gproj = ctrl.music_fsm_graph_projection(1.0);
+    assert!(
+        gproj
+            .layout
+            .nodes
+            .iter()
+            .any(|n| n.state_id == "combat" && n.is_global_target)
+    );
+    assert!(gproj.layout.global_edges[0].selected);
+
+    // Clear edge focus -> leaves node selected, clears edge index.
+    ctrl.clear_music_fsm_edge_focus();
+    assert_eq!(ctrl.music_fsm_form.selected_edge_index, None);
+
+    // All graph view navigation must have ZERO dirty or Undo/Redo impact.
+    assert!(!ctrl.has_unsaved_changes);
+    assert_eq!(ctrl.history_state().current_revision, baseline_rev);
+
+    // Live sync after rename_music_state + Undo/Redo.
+    ctrl.select_music_fsm_graph_node("combat");
+    ctrl.rename_selected_music_state("battle");
+    assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+    let renamed_proj = ctrl.music_fsm_graph_projection(1.0);
+    assert!(
+        renamed_proj
+            .layout
+            .nodes
+            .iter()
+            .any(|n| n.state_id == "battle")
+    );
+    assert!(
+        !renamed_proj
+            .layout
+            .nodes
+            .iter()
+            .any(|n| n.state_id == "combat")
+    );
+    assert!(
+        renamed_proj
+            .layout
+            .edges
+            .iter()
+            .any(|e| e.source_state_id == "explore" && e.target_state_id == "battle")
+    );
+    assert_eq!(renamed_proj.layout.global_edges[0].target_state, "battle");
+
+    ctrl.undo();
+    let undone_proj = ctrl.music_fsm_graph_projection(1.0);
+    assert!(
+        undone_proj
+            .layout
+            .nodes
+            .iter()
+            .any(|n| n.state_id == "combat")
+    );
+    assert!(
+        !undone_proj
+            .layout
+            .nodes
+            .iter()
+            .any(|n| n.state_id == "battle")
+    );
+
+    ctrl.redo();
+    let redone_proj = ctrl.music_fsm_graph_projection(1.0);
+    assert!(
+        redone_proj
+            .layout
+            .nodes
+            .iter()
+            .any(|n| n.state_id == "battle")
+    );
+}
+
+#[test]
+fn desktop_controller_m13_2b_camera_fit_zoom_wheel_cursor_pan_and_zero_dirty_impact() {
+    let mut ctrl = DesktopController::new();
+    ctrl.core
+        .upsert_smart_loop_sound_from_input(SmartLoopSoundInput {
+            id: "score".to_string(),
+            bus_id: "master".to_string(),
+            asset_stem: Some("score".to_string()),
+            source_path: None,
+            bank_id: Some("music_bank".to_string()),
+            manifest_priority_high: true,
+            chunk_is_looping: true,
+            regions: BTreeMap::from([
+                (
+                    "explore".to_string(),
+                    SmartLoopRegionInput::new(0.0, 44_100.0, 0.0, 0.0),
+                ),
+                (
+                    "combat".to_string(),
+                    SmartLoopRegionInput::new(44_100.0, 88_200.0, 0.0, 0.0),
+                ),
+            ]),
+            bpm: Some(120.0),
+            beats_per_bar: Some(4.0),
+            crossfade: None,
+            magnets: Vec::new(),
+        })
+        .unwrap();
+    ctrl.core
+        .set_music_fsm(MusicFsmInput {
+            initial_state: "explore".to_string(),
+            global_edges: Vec::new(),
+            states: BTreeMap::from([
+                (
+                    "explore".to_string(),
+                    MusicStateNode {
+                        id: "explore".to_string(),
+                        sound_id: "score".to_string(),
+                        sequencer_region: "explore".to_string(),
+                        active_snapshot: None,
+                        edges: vec![MusicTransitionEdge {
+                            target_state: "combat".to_string(),
+                            conditions: Vec::new(),
+                            sync_rule: QuantizeType::NextBar,
+                            interruptable: true,
+                            crossfade_duration: None,
+                            transition_region_name: None,
+                            stinger_id: None,
+                        }],
+                    },
+                ),
+                (
+                    "combat".to_string(),
+                    MusicStateNode {
+                        id: "combat".to_string(),
+                        sound_id: "score".to_string(),
+                        sequencer_region: "combat".to_string(),
+                        active_snapshot: None,
+                        edges: Vec::new(),
+                    },
+                ),
+            ]),
+        })
+        .unwrap();
+    ctrl.refresh_snapshot("loaded", false);
+    let baseline_rev = ctrl.history_state().current_revision;
+    ctrl.has_unsaved_changes = false;
+
+    // Viewport resize auto-fits while !has_user_camera.
+    assert!(ctrl.set_music_fsm_graph_viewport(960.0, 420.0, 1.5));
+    let proj_fit = ctrl.music_fsm_graph_projection(1.5);
+    assert_eq!(
+        proj_fit.image.width,
+        ((960.0 + 2.0 * crate::fsm_graph::EDGE_CANVAS_OVERSCAN_PX) * 1.5_f64).round() as u32
+    );
+    assert_eq!(
+        proj_fit.image.height,
+        ((420.0 + 2.0 * crate::fsm_graph::EDGE_CANVAS_OVERSCAN_PX) * 1.5_f64).round() as u32
+    );
+    assert!((proj_fit.camera.viewport_w - 960.0).abs() < 1e-3);
+    assert!((proj_fit.camera.viewport_h - 420.0).abs() < 1e-3);
+    let rebuilds_after_fit = ctrl.music_fsm_graph_layout_cache_rebuilds();
+
+    // Wheel zoom around cursor keeps the world point beneath the cursor stationary.
+    let pivot_x = 320.0_f32;
+    let pivot_y = 180.0_f32;
+    let world_x_before = (f64::from(pivot_x) - proj_fit.camera.pan_x) / proj_fit.camera.zoom;
+    let world_y_before = (f64::from(pivot_y) - proj_fit.camera.pan_y) / proj_fit.camera.zoom;
+    assert!(ctrl.wheel_zoom_music_fsm_graph(120.0, pivot_x, pivot_y));
+    let proj_zoom = ctrl.music_fsm_graph_projection(1.5);
+    assert!(proj_zoom.camera.zoom > proj_fit.camera.zoom);
+    let world_x_after = (f64::from(pivot_x) - proj_zoom.camera.pan_x) / proj_zoom.camera.zoom;
+    let world_y_after = (f64::from(pivot_y) - proj_zoom.camera.pan_y) / proj_zoom.camera.zoom;
+    assert_eq!(proj_zoom.camera.pan_x.fract(), 0.0);
+    assert_eq!(proj_zoom.camera.pan_y.fract(), 0.0);
+    assert!(
+        ((world_x_before - world_x_after) * proj_zoom.camera.zoom).abs() <= 0.5 + 1e-3,
+        "world X drifted more than integer pan rounding: {world_x_before} vs {world_x_after}"
+    );
+    assert!(
+        ((world_y_before - world_y_after) * proj_zoom.camera.zoom).abs() <= 0.5 + 1e-3,
+        "world Y drifted more than integer pan rounding: {world_y_before} vs {world_y_after}"
+    );
+
+    // Zoom in / out / reset 100% / pan / fit all work cleanly.
+    let z0 = ctrl.music_fsm_graph_zoom;
+    assert!(ctrl.zoom_in_music_fsm_graph());
+    assert!(ctrl.music_fsm_graph_zoom > z0);
+    assert!(ctrl.zoom_out_music_fsm_graph());
+    assert!((ctrl.music_fsm_graph_zoom - z0).abs() < 1e-3);
+
+    assert!(ctrl.reset_music_fsm_graph_zoom());
+    assert!((ctrl.music_fsm_graph_zoom - 1.0).abs() < 1e-4);
+
+    // Exact 0.00 px release continuity on integer pan deltas + untouched world layout cache.
+    let px0 = ctrl.music_fsm_graph_pan_x;
+    let py0 = ctrl.music_fsm_graph_pan_y;
+    let proj_before_pan = ctrl.music_fsm_graph_projection(1.5);
+    let dx = 42.0_f32;
+    let dy = -18.0_f32;
+    assert!(ctrl.pan_music_fsm_graph_by(dx, dy));
+    assert_eq!(ctrl.music_fsm_graph_pan_x, px0 + dx);
+    assert_eq!(ctrl.music_fsm_graph_pan_y, py0 + dy);
+    assert_eq!(ctrl.music_fsm_graph_pan_x.fract(), 0.0);
+    assert_eq!(ctrl.music_fsm_graph_pan_y.fract(), 0.0);
+    let proj_after_pan = ctrl.music_fsm_graph_projection(1.5);
+    assert_eq!(proj_before_pan.layout.nodes, proj_after_pan.layout.nodes);
+    assert_eq!(proj_before_pan.layout.edges, proj_after_pan.layout.edges);
+    for (nb, na) in proj_before_pan
+        .layout
+        .nodes
+        .iter()
+        .zip(&proj_after_pan.layout.nodes)
+    {
+        let sb = proj_before_pan.camera.slint_node_screen_rect(nb);
+        let sa = proj_after_pan.camera.slint_node_screen_rect(na);
+        assert_eq!(sa.0 - sb.0, f64::from(dx));
+        assert_eq!(sa.1 - sb.1, f64::from(dy));
+    }
+    for (eb, ea) in proj_before_pan
+        .layout
+        .edges
+        .iter()
+        .zip(&proj_after_pan.layout.edges)
+    {
+        let sb = proj_before_pan.camera.slint_chip_screen_center(eb);
+        let sa = proj_after_pan.camera.slint_chip_screen_center(ea);
+        assert_eq!(sa.0 - sb.0, f64::from(dx));
+        assert_eq!(sa.1 - sb.1, f64::from(dy));
+    }
+
+    // Fit restores auto-fit mode.
+    ctrl.fit_music_fsm_graph_to_viewport();
+    assert!(!ctrl.music_fsm_graph_has_user_camera);
+    let _ = ctrl.set_music_fsm_graph_viewport(1100.0, 440.0, 1.5);
+    let _ = ctrl.music_fsm_graph_projection(1.5);
+
+    // Cached world-space layout MUST NOT rebuild across pan, zoom, fit, or viewport resize.
+    assert_eq!(
+        ctrl.music_fsm_graph_layout_cache_rebuilds(),
+        rebuilds_after_fit
+    );
+
+    // Zero dirty-state or Undo/Redo impact from any camera action.
+    assert!(!ctrl.has_unsaved_changes);
+    assert_eq!(ctrl.history_state().current_revision, baseline_rev);
+
+    // Rename, Undo, and Redo MUST invalidate and rebuild the layout cache.
+    ctrl.select_music_fsm_graph_node("combat");
+    ctrl.rename_selected_music_state("battle");
+    assert!(!ctrl.status_is_error, "{}", ctrl.status_banner);
+    let _ = ctrl.music_fsm_graph_projection(1.5);
+    let rebuilds_after_rename = ctrl.music_fsm_graph_layout_cache_rebuilds();
+    assert!(rebuilds_after_rename > rebuilds_after_fit);
+
+    ctrl.undo();
+    let _ = ctrl.music_fsm_graph_projection(1.5);
+    let rebuilds_after_undo = ctrl.music_fsm_graph_layout_cache_rebuilds();
+    assert!(rebuilds_after_undo > rebuilds_after_rename);
+
+    ctrl.redo();
+    let _ = ctrl.music_fsm_graph_projection(1.5);
+    assert!(ctrl.music_fsm_graph_layout_cache_rebuilds() > rebuilds_after_undo);
+}

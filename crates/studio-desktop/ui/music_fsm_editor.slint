@@ -16,6 +16,7 @@ import {
     SubPanel,
     WorkspaceHeader,
 } from "components.slint";
+import { FsmGraphHeaderBar, FsmGraphView } from "fsm_graph_view.slint";
 
 export component MusicFsmEditor inherits SectionCard {
     callback request-scroll-to(length);
@@ -121,185 +122,169 @@ export component MusicFsmEditor inherits SectionCard {
             }
         }
 
-        // VISUAL STATE-TRANSITION OVERVIEW PANEL
+        // VISUAL STATE-TRANSITION OVERVIEW PANEL (Graph | Cards)
         SubPanel {
             VerticalLayout {
                 padding: Theme.space-sm;
                 spacing: Theme.space-sm;
                 alignment: start;
 
-                HorizontalLayout {
-                    spacing: Theme.space-xs;
-                    cross-axis-alignment: center;
+                FsmGraphHeaderBar {}
 
-                    LucideIcon {
-                        icon: IconSet.Workflow;
-                        size: Theme.icon-sm;
-                        stroke: Theme.accent;
-                    }
-                    Text {
-                        text: "State Graph Overview";
-                        color: Theme.text-primary;
-                        font-size: Theme.font-md;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    Text {
-                        text: "Click a state card to inspect & edit its edges";
+                if AppState.music-fsm-view-mode == 0 : FsmGraphView {}
+
+                if AppState.music-fsm-view-mode == 1 : VerticalLayout {
+                    spacing: Theme.space-sm;
+                    alignment: start;
+
+                    if AppState.music-fsm-state-cards.length == 0 : Text {
+                        text: "No states declared yet. Create a state node below to populate the FSM graph.";
                         color: Theme.text-muted;
-                        font-size: Theme.font-xs;
-                        vertical-alignment: center;
-                    }
-                }
-
-                if AppState.music-fsm-state-cards.length == 0 : Text {
-                    text: "No states declared yet. Create a state node below to populate the FSM graph.";
-                    color: Theme.text-muted;
-                    font-size: Theme.font-sm;
-                    wrap: word-wrap;
-                }
-
-                for card in AppState.music-fsm-state-cards : Rectangle {
-                    background: card.selected
-                        ? Theme.bg-selected
-                        : (card-touch.has-hover ? Theme.bg-hover : Theme.bg-surface);
-                    border-color: card.selected
-                        ? Theme.accent
-                        : (card.is-initial ? Theme.accent-border : Theme.border-default);
-                    border-width: card.selected ? 2px : 1px;
-                    border-radius: Theme.radius-md;
-
-                    card-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { AppActions.select-music-state(card.id); }
+                        font-size: Theme.font-sm;
+                        wrap: word-wrap;
                     }
 
-                    VerticalLayout {
-                        padding: Theme.space-sm;
-                        spacing: Theme.space-xs;
+                    for card in AppState.music-fsm-state-cards : Rectangle {
+                        background: card.selected
+                            ? Theme.bg-selected
+                            : (card-touch.has-hover ? Theme.bg-hover : Theme.bg-surface);
+                        border-color: card.selected
+                            ? Theme.accent
+                            : (card.is-initial ? Theme.accent-border : Theme.border-default);
+                        border-width: card.selected ? 2px : 1px;
+                        border-radius: Theme.radius-md;
+
+                        card-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { AppActions.select-music-state(card.id); }
+                        }
+
+                        VerticalLayout {
+                            padding: Theme.space-sm;
+                            spacing: Theme.space-xs;
+
+                            HorizontalLayout {
+                                spacing: Theme.space-xs;
+                                cross-axis-alignment: center;
+
+                                Text {
+                                    text: card.id;
+                                    color: Theme.text-primary;
+                                    font-family: Theme.font-mono;
+                                    font-size: Theme.font-md;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                if card.is-initial : BadgePill {
+                                    label: "INIT";
+                                    fg: Theme.accent;
+                                    bg: Theme.accent-subtle;
+                                    border: Theme.accent-border;
+                                }
+
+                                BadgePill {
+                                    label: card.sound-id == "" ? "(no loop)" : card.sound-id;
+                                    fg: Theme.warning;
+                                    bg: Theme.warning-subtle;
+                                    border: Theme.warning-border;
+                                }
+
+                                BadgePill {
+                                    label: card.sequencer-region == "" ? "(no region)" : card.sequencer-region;
+                                    fg: Theme.spatial;
+                                    bg: Theme.spatial-subtle;
+                                    border: Theme.spatial-border;
+                                }
+
+                                if card.active-snapshot != "" : BadgePill {
+                                    label: "snap: \{card.active-snapshot}";
+                                    fg: Theme.override;
+                                    bg: Theme.override-subtle;
+                                    border: Theme.override-border;
+                                }
+
+                                Rectangle { horizontal-stretch: 1; }
+
+                                IconButton {
+                                    box-size: 22px;
+                                    icon-size: Theme.icon-xs;
+                                    icon: IconSet.Trash2;
+                                    variant: "danger";
+                                    accessible-text: "Remove state \{card.id}";
+                                    clicked => { AppActions.remove-music-state(card.id); }
+                                }
+                            }
+
+                            Text {
+                                text: card.edges-summary;
+                                color: card.edge-count > 0 ? Theme.text-secondary : Theme.text-muted;
+                                font-family: Theme.font-mono;
+                                font-size: Theme.font-xs;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    // COMPACT GLOBAL EDGES STRIP
+                    Rectangle {
+                        background: Theme.bg-board;
+                        border-color: Theme.send-badge-border;
+                        border-width: 1px;
+                        border-radius: Theme.radius-sm;
 
                         HorizontalLayout {
+                            padding-left: Theme.space-sm;
+                            padding-right: Theme.space-sm;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
                             spacing: Theme.space-xs;
                             cross-axis-alignment: center;
 
-                            Text {
-                                text: card.id;
-                                color: Theme.text-primary;
-                                font-family: Theme.font-mono;
-                                font-size: Theme.font-md;
-                                font-weight: 700;
-                                vertical-alignment: center;
+                            BadgePill {
+                                label: "GLOBAL EDGES";
+                                fg: Theme.send-badge;
+                                bg: Theme.send-badge-subtle;
+                                border: Theme.send-badge-border;
+                            }
+
+                            if AppState.music-fsm-global-edge-chips.length == 0 : Text {
+                                text: "None (any-state transitions evaluated before state edges)";
+                                color: Theme.text-muted;
+                                font-size: Theme.font-xs;
+                                horizontal-stretch: 1;
                                 overflow: elide;
                             }
 
-                            if card.is-initial : BadgePill {
-                                label: "INIT";
-                                fg: Theme.accent;
-                                bg: Theme.accent-subtle;
-                                border: Theme.accent-border;
+                            if AppState.music-fsm-global-edge-chips.length > 0 : Text {
+                                text: "\{AppState.music-fsm-global-edge-count} wildcard edge(s)";
+                                color: Theme.text-secondary;
+                                font-family: Theme.font-mono;
+                                font-size: Theme.font-xs;
+                                horizontal-stretch: 1;
+                                overflow: elide;
                             }
 
-                            BadgePill {
-                                label: card.sound-id == "" ? "(no loop)" : card.sound-id;
-                                fg: Theme.warning;
-                                bg: Theme.warning-subtle;
-                                border: Theme.warning-border;
-                            }
-
-                            BadgePill {
-                                label: card.sequencer-region == "" ? "(no region)" : card.sequencer-region;
-                                fg: Theme.spatial;
-                                bg: Theme.spatial-subtle;
-                                border: Theme.spatial-border;
-                            }
-
-                            if card.active-snapshot != "" : BadgePill {
-                                label: "snap: \{card.active-snapshot}";
-                                fg: Theme.override;
-                                bg: Theme.override-subtle;
-                                border: Theme.override-border;
-                            }
-
-                            Rectangle { horizontal-stretch: 1; }
-
-                            IconButton {
-                                box-size: 22px;
-                                icon-size: Theme.icon-xs;
-                                icon: IconSet.Trash2;
-                                variant: "danger";
-                                accessible-text: "Remove state \{card.id}";
-                                clicked => { AppActions.remove-music-state(card.id); }
+                            StudioButton {
+                                label: AppState.music-fsm-edge-scope == 1 ? "Editing Global" : "Edit Global Edges";
+                                icon: IconSet.Pencil;
+                                compact: true;
+                                variant: AppState.music-fsm-edge-scope == 1 ? "primary" : "default";
+                                clicked => { AppActions.select-music-fsm-edge-scope(1); }
                             }
                         }
+                    }
 
-                        Text {
-                            text: card.edges-summary;
-                            color: card.edge-count > 0 ? Theme.text-secondary : Theme.text-muted;
+                    if AppState.music-fsm-global-edge-chips.length > 0 : VerticalLayout {
+                        spacing: 2px;
+                        for chip in AppState.music-fsm-global-edge-chips : Text {
+                            text: chip;
+                            color: Theme.text-secondary;
                             font-family: Theme.font-mono;
                             font-size: Theme.font-xs;
                             wrap: word-wrap;
                         }
-                    }
-                }
-
-                // COMPACT GLOBAL EDGES STRIP
-                Rectangle {
-                    background: Theme.bg-board;
-                    border-color: Theme.send-badge-border;
-                    border-width: 1px;
-                    border-radius: Theme.radius-sm;
-
-                    HorizontalLayout {
-                        padding-left: Theme.space-sm;
-                        padding-right: Theme.space-sm;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
-                        spacing: Theme.space-xs;
-                        cross-axis-alignment: center;
-
-                        BadgePill {
-                            label: "GLOBAL EDGES";
-                            fg: Theme.send-badge;
-                            bg: Theme.send-badge-subtle;
-                            border: Theme.send-badge-border;
-                        }
-
-                        if AppState.music-fsm-global-edge-chips.length == 0 : Text {
-                            text: "None (any-state transitions evaluated before state edges)";
-                            color: Theme.text-muted;
-                            font-size: Theme.font-xs;
-                            horizontal-stretch: 1;
-                            overflow: elide;
-                        }
-
-                        if AppState.music-fsm-global-edge-chips.length > 0 : Text {
-                            text: "\{AppState.music-fsm-global-edge-count} wildcard edge(s)";
-                            color: Theme.text-secondary;
-                            font-family: Theme.font-mono;
-                            font-size: Theme.font-xs;
-                            horizontal-stretch: 1;
-                            overflow: elide;
-                        }
-
-                        StudioButton {
-                            label: AppState.music-fsm-edge-scope == 1 ? "Editing Global" : "Edit Global Edges";
-                            icon: IconSet.Pencil;
-                            compact: true;
-                            variant: AppState.music-fsm-edge-scope == 1 ? "primary" : "default";
-                            clicked => { AppActions.select-music-fsm-edge-scope(1); }
-                        }
-                    }
-                }
-
-                if AppState.music-fsm-global-edge-chips.length > 0 : VerticalLayout {
-                    spacing: 2px;
-                    for chip in AppState.music-fsm-global-edge-chips : Text {
-                        text: chip;
-                        color: Theme.text-secondary;
-                        font-family: Theme.font-mono;
-                        font-size: Theme.font-xs;
-                        wrap: word-wrap;
                     }
                 }
             }

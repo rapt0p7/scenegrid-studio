@@ -100,6 +100,10 @@ fn bind_window_close_and_initial_layout_sync(
             if let Some(ui) = ui_weak.upgrade() {
                 let state = ui.global::<AppState>();
                 state.set_rtpc_layout_sync_tick(state.get_rtpc_layout_sync_tick().wrapping_add(1));
+                state.set_music_fsm_graph_layout_sync_tick(
+                    state.get_music_fsm_graph_layout_sync_tick().wrapping_add(1),
+                );
+                ui.global::<AppActions>().invoke_music_fsm_graph_sync_dpr();
             }
         });
     }

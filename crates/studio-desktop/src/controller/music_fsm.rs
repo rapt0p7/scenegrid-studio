@@ -3,14 +3,14 @@
 //! Clean extension seam for M13.2 (Visual Music FSM Node Graph).
 
 use studio_core::operations::{
-    EventActionCondition, MusicFsmInput, MusicStateNode, MusicTransitionEdge,
+    EventActionCondition, MusicFsmInput, MusicFsmView, MusicStateNode, MusicTransitionEdge,
 };
 
 use super::DesktopController;
 use super::forms::{
     CONDITION_OP_GTE_INDEX, GRID_DIVISION_QUARTER_INDEX, MUSIC_FSM_EDGE_SCOPE_GLOBAL,
-    MUSIC_FSM_EDGE_SCOPE_STATE, MusicFsmFormState, QUANTIZE_NEXT_BAR_INDEX, RegionPickerRole,
-    TAB_MUSIC_FSM,
+    MUSIC_FSM_EDGE_SCOPE_STATE, MUSIC_FSM_VIEW_CARDS, MUSIC_FSM_VIEW_GRAPH, MusicFsmFormState,
+    QUANTIZE_NEXT_BAR_INDEX, RegionPickerRole, TAB_MUSIC_FSM,
 };
 use super::helpers::{
     build_reference_picker_options, build_role_filtered_region_picker_options,
@@ -24,6 +24,15 @@ use super::helpers::{
 use super::views::{
     MusicFsmConditionRowView, MusicFsmEdgeRowView, MusicFsmStateCardView, ReferencePickerOptions,
 };
+
+/// Cached world-space Music FSM graph layout invalidated only when FSM data or selection changes.
+pub(crate) struct CachedFsmGraphLayout {
+    fsm: Option<MusicFsmView>,
+    selected_state_id: Option<String>,
+    selected_edge_key: Option<(String, usize)>,
+    selected_global_edge_index: Option<usize>,
+    layout: crate::fsm_graph::FsmGraphLayout,
+}
 
 impl DesktopController {
     pub(crate) fn music_fsm_enabled(&self) -> bool {
@@ -114,6 +123,7 @@ impl DesktopController {
         }
         match self.core.set_music_fsm(MusicFsmInput::default()) {
             Ok(()) => {
+                self.music_fsm_graph_has_user_camera = false;
                 self.finish_mutation("Enabled Interactive Music FSM.");
                 self.start_new_music_state();
             }
@@ -128,6 +138,7 @@ impl DesktopController {
         }
         match self.core.clear_music_fsm() {
             Ok(()) => {
+                self.music_fsm_graph_has_user_camera = false;
                 self.reset_music_fsm_form();
                 self.finish_mutation(
                     "Cleared Interactive Music FSM (music-fsm.json / MusicFSM.ts will be omitted on export).",
@@ -923,5 +934,383 @@ impl DesktopController {
                 selected: self.music_fsm_form.selected_condition_index == Some(idx),
             })
             .collect()
+    }
+
+    /// Switches between the visual Node Graph (`0`) and legacy State Cards (`1`) view.
+    /// Pure UI view state — never mutates project dirty state or Undo/Redo history.
+    pub(crate) fn set_music_fsm_view_mode(&mut self, mode: i32) {
+        self.music_fsm_view_mode = if mode == MUSIC_FSM_VIEW_CARDS {
+            MUSIC_FSM_VIEW_CARDS
+        } else {
+            MUSIC_FSM_VIEW_GRAPH
+        };
+    }
+
+    /// Updates cached HiDPI scale factor for the Music FSM graph rasterizer.
+    /// Returns `true` when the clamped scale factor changed materially.
+    pub(crate) fn set_music_fsm_graph_dpr(&mut self, dpr: f64) -> bool {
+        let clamped = if dpr.is_finite() {
+            dpr.clamp(1.0, 3.0)
+        } else {
+            1.0
+        };
+        if (clamped - self.music_fsm_graph_dpr).abs() > 1e-3 {
+            self.music_fsm_graph_dpr = clamped;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Selects a node from the visual graph without affecting dirty state or Undo/Redo.
+    pub(crate) fn select_music_fsm_graph_node(&mut self, state_id: &str) {
+        let trimmed = state_id.trim();
+        if self
+            .snapshot
+            .music_fsm
+            .as_ref()
+            .is_some_and(|fsm| fsm.states.contains_key(trimmed))
+        {
+            self.select_music_state(trimmed);
+            self.set_status_info(format!("Selected Music FSM state '{trimmed}'."));
+        }
+    }
+
+    /// Selects a state edge chip from the visual graph: selects its source state,
+    /// switches to `State Edges` scope, and focuses that edge in the Edge Editor.
+    pub(crate) fn select_music_fsm_graph_edge(&mut self, source_state_id: &str, edge_index: i32) {
+        let Ok(idx) = usize::try_from(edge_index) else {
+            self.set_error_banner(format!("Invalid Music FSM edge index {edge_index}."));
+            return;
+        };
+        let trimmed = source_state_id.trim();
+        let exists = self
+            .snapshot
+            .music_fsm
+            .as_ref()
+            .and_then(|fsm| fsm.states.get(trimmed))
+            .is_some_and(|node| idx < node.edges.len());
+        if !exists {
+            self.set_error_banner(format!(
+                "Music FSM edge '{trimmed}' #{} was not found.",
+                idx + 1
+            ));
+            return;
+        }
+        self.select_music_state(trimmed);
+        self.music_fsm_form.edge_scope = MUSIC_FSM_EDGE_SCOPE_STATE;
+        if self.load_music_fsm_edge_into_draft(MUSIC_FSM_EDGE_SCOPE_STATE, idx) {
+            self.set_status_info(format!(
+                "Focused edge #{} from Music FSM state '{trimmed}'.",
+                idx + 1
+            ));
+        }
+    }
+
+    /// Selects a wildcard global edge chip: switches to `Global Edges` scope
+    /// and highlights its target state node on the graph.
+    pub(crate) fn select_music_fsm_graph_global_edge(&mut self, edge_index: i32) {
+        let Ok(idx) = usize::try_from(edge_index) else {
+            self.set_error_banner(format!("Invalid Music FSM global edge index {edge_index}."));
+            return;
+        };
+        let target_state = self
+            .snapshot
+            .music_fsm
+            .as_ref()
+            .and_then(|fsm| fsm.global_edges.get(idx))
+            .map(|edge| edge.target_state.clone());
+        let Some(target_state) = target_state else {
+            self.set_error_banner(format!("Music FSM global edge #{} was not found.", idx + 1));
+            return;
+        };
+        self.music_fsm_form.edge_scope = MUSIC_FSM_EDGE_SCOPE_GLOBAL;
+        if self.load_music_fsm_edge_into_draft(MUSIC_FSM_EDGE_SCOPE_GLOBAL, idx) {
+            self.set_status_info(format!(
+                "Focused global edge #{} (* → '{target_state}').",
+                idx + 1
+            ));
+        }
+    }
+
+    /// Clears active edge focus without modifying project dirty state or Undo/Redo.
+    pub(crate) fn clear_music_fsm_edge_focus(&mut self) {
+        self.clear_music_fsm_edge_draft();
+        self.set_status_info("Cleared Music FSM edge focus.");
+    }
+
+    fn current_music_fsm_selection(
+        &self,
+    ) -> (Option<String>, Option<(String, usize)>, Option<usize>) {
+        let selected_state_id = self.active_music_state_id().map(ToString::to_string);
+        let selected_edge_key = if self.music_fsm_form.edge_scope == MUSIC_FSM_EDGE_SCOPE_STATE {
+            selected_state_id
+                .clone()
+                .zip(self.music_fsm_form.selected_edge_index)
+        } else {
+            None
+        };
+        let selected_global_edge_index =
+            if self.music_fsm_form.edge_scope == MUSIC_FSM_EDGE_SCOPE_GLOBAL {
+                self.music_fsm_form.selected_edge_index
+            } else {
+                None
+            };
+        (
+            selected_state_id,
+            selected_edge_key,
+            selected_global_edge_index,
+        )
+    }
+
+    fn cached_music_fsm_graph_layout(&self) -> crate::fsm_graph::FsmGraphLayout {
+        let (sel_state, sel_edge, sel_global) = self.current_music_fsm_selection();
+        if let Some(ref cached) = *self.music_fsm_graph_layout_cache.borrow()
+            && cached.fsm == self.snapshot.music_fsm
+            && cached.selected_state_id == sel_state
+            && cached.selected_edge_key == sel_edge
+            && cached.selected_global_edge_index == sel_global
+        {
+            return cached.layout.clone();
+        }
+        let empty = MusicFsmView::default();
+        let target = self.snapshot.music_fsm.as_ref().unwrap_or(&empty);
+        let sel_edge_ref = sel_edge.as_ref().map(|(s, i)| (s.as_str(), *i));
+        let layout = crate::fsm_graph::compute_fsm_graph_layout(
+            target,
+            sel_state.as_deref(),
+            sel_edge_ref,
+            sel_global,
+        );
+        *self.music_fsm_graph_layout_cache.borrow_mut() = Some(CachedFsmGraphLayout {
+            fsm: self.snapshot.music_fsm.clone(),
+            selected_state_id: sel_state,
+            selected_edge_key: sel_edge,
+            selected_global_edge_index: sel_global,
+            layout: layout.clone(),
+        });
+        #[cfg(test)]
+        self.music_fsm_graph_layout_rebuilds.update(|v| v + 1);
+        layout
+    }
+
+    #[cfg(test)]
+    pub(crate) fn music_fsm_graph_layout_cache_rebuilds(&self) -> usize {
+        self.music_fsm_graph_layout_rebuilds.get()
+    }
+
+    fn current_music_fsm_world_size(&self) -> (f64, f64) {
+        if self.snapshot.music_fsm.is_none() {
+            return (
+                crate::fsm_graph::MIN_CANVAS_W,
+                crate::fsm_graph::MIN_CANVAS_H,
+            );
+        }
+        let layout = self.cached_music_fsm_graph_layout();
+        (layout.canvas_width, layout.canvas_height)
+    }
+
+    pub(crate) fn effective_music_fsm_graph_camera(
+        &self,
+        world_w: f64,
+        world_h: f64,
+    ) -> crate::fsm_graph::FsmGraphCamera {
+        if !self.music_fsm_graph_has_user_camera {
+            return crate::fsm_graph::compute_fit_camera(
+                world_w,
+                world_h,
+                f64::from(self.music_fsm_graph_viewport_w),
+                f64::from(self.music_fsm_graph_viewport_h),
+            );
+        }
+        crate::fsm_graph::FsmGraphCamera {
+            zoom: f64::from(self.music_fsm_graph_zoom)
+                .clamp(crate::fsm_graph::MIN_ZOOM, crate::fsm_graph::MAX_ZOOM),
+            pan_x: f64::from(self.music_fsm_graph_pan_x).round(),
+            pan_y: f64::from(self.music_fsm_graph_pan_y).round(),
+            viewport_w: f64::from(self.music_fsm_graph_viewport_w).clamp(
+                crate::fsm_graph::MIN_VIEWPORT_W,
+                crate::fsm_graph::MAX_VIEWPORT_W,
+            ),
+            viewport_h: f64::from(self.music_fsm_graph_viewport_h).clamp(
+                crate::fsm_graph::MIN_VIEWPORT_H,
+                crate::fsm_graph::MAX_VIEWPORT_H,
+            ),
+        }
+    }
+
+    /// Fits and centers the entire Music FSM graph inside the visible viewport.
+    /// Pure UI camera operation — zero dirty-state or Undo/Redo impact.
+    pub(crate) fn fit_music_fsm_graph_to_viewport(&mut self) {
+        let (world_w, world_h) = self.current_music_fsm_world_size();
+        let cam = crate::fsm_graph::compute_fit_camera(
+            world_w,
+            world_h,
+            f64::from(self.music_fsm_graph_viewport_w),
+            f64::from(self.music_fsm_graph_viewport_h),
+        );
+        self.music_fsm_graph_zoom = cam.zoom as f32;
+        self.music_fsm_graph_pan_x = cam.pan_x.round() as f32;
+        self.music_fsm_graph_pan_y = cam.pan_y.round() as f32;
+        self.music_fsm_graph_has_user_camera = false;
+    }
+
+    /// Updates visible graph viewport logical dimensions and HiDPI scale factor.
+    /// Returns `true` when size changed by >= 1px or DPR shifted materially.
+    pub(crate) fn set_music_fsm_graph_viewport(
+        &mut self,
+        width: f32,
+        height: f32,
+        dpr: f64,
+    ) -> bool {
+        let next_w = if width.is_finite() {
+            width.clamp(
+                crate::fsm_graph::MIN_VIEWPORT_W as f32,
+                crate::fsm_graph::MAX_VIEWPORT_W as f32,
+            )
+        } else {
+            self.music_fsm_graph_viewport_w
+        };
+        let next_h = if height.is_finite() {
+            height.clamp(
+                crate::fsm_graph::MIN_VIEWPORT_H as f32,
+                crate::fsm_graph::MAX_VIEWPORT_H as f32,
+            )
+        } else {
+            self.music_fsm_graph_viewport_h
+        };
+        let dpr_changed = self.set_music_fsm_graph_dpr(dpr);
+        let size_changed = (next_w - self.music_fsm_graph_viewport_w).abs() >= 1.0
+            || (next_h - self.music_fsm_graph_viewport_h).abs() >= 1.0;
+        if size_changed {
+            self.music_fsm_graph_viewport_w = next_w;
+            self.music_fsm_graph_viewport_h = next_h;
+            if !self.music_fsm_graph_has_user_camera {
+                self.fit_music_fsm_graph_to_viewport();
+            }
+        }
+        size_changed || dpr_changed
+    }
+
+    /// Zooms the graph camera around `(pivot_x, pivot_y)` so the world point under
+    /// the pivot stays stationary.
+    pub(crate) fn zoom_music_fsm_graph_around(
+        &mut self,
+        target_zoom: f32,
+        pivot_x: f32,
+        pivot_y: f32,
+    ) -> bool {
+        if !target_zoom.is_finite() || !pivot_x.is_finite() || !pivot_y.is_finite() {
+            return false;
+        }
+        let (world_w, world_h) = self.current_music_fsm_world_size();
+        let cur = self.effective_music_fsm_graph_camera(world_w, world_h);
+        let old_zoom = cur.zoom;
+        let new_zoom =
+            f64::from(target_zoom).clamp(crate::fsm_graph::MIN_ZOOM, crate::fsm_graph::MAX_ZOOM);
+        if self.music_fsm_graph_has_user_camera && (new_zoom - old_zoom).abs() < 1e-4 {
+            return false;
+        }
+        let px = f64::from(pivot_x);
+        let py = f64::from(pivot_y);
+        let world_pivot_x = (px - cur.pan_x) / old_zoom;
+        let world_pivot_y = (py - cur.pan_y) / old_zoom;
+        self.music_fsm_graph_zoom = new_zoom as f32;
+        self.music_fsm_graph_pan_x = (px - world_pivot_x * new_zoom).round() as f32;
+        self.music_fsm_graph_pan_y = (py - world_pivot_y * new_zoom).round() as f32;
+        self.music_fsm_graph_has_user_camera = true;
+        true
+    }
+
+    pub(crate) fn zoom_in_music_fsm_graph(&mut self) -> bool {
+        let (world_w, world_h) = self.current_music_fsm_world_size();
+        let cur = self.effective_music_fsm_graph_camera(world_w, world_h);
+        let next = (cur.zoom * crate::fsm_graph::ZOOM_STEP) as f32;
+        self.zoom_music_fsm_graph_around(
+            next,
+            self.music_fsm_graph_viewport_w * 0.5,
+            self.music_fsm_graph_viewport_h * 0.5,
+        )
+    }
+
+    pub(crate) fn zoom_out_music_fsm_graph(&mut self) -> bool {
+        let (world_w, world_h) = self.current_music_fsm_world_size();
+        let cur = self.effective_music_fsm_graph_camera(world_w, world_h);
+        let next = (cur.zoom / crate::fsm_graph::ZOOM_STEP) as f32;
+        self.zoom_music_fsm_graph_around(
+            next,
+            self.music_fsm_graph_viewport_w * 0.5,
+            self.music_fsm_graph_viewport_h * 0.5,
+        )
+    }
+
+    pub(crate) fn reset_music_fsm_graph_zoom(&mut self) -> bool {
+        let (world_w, world_h) = self.current_music_fsm_world_size();
+        let vw = f64::from(self.music_fsm_graph_viewport_w);
+        let vh = f64::from(self.music_fsm_graph_viewport_h);
+        self.music_fsm_graph_zoom = 1.0;
+        self.music_fsm_graph_pan_x = ((vw - world_w) * 0.5).round() as f32;
+        self.music_fsm_graph_pan_y = ((vh - world_h) * 0.5).round() as f32;
+        self.music_fsm_graph_has_user_camera = true;
+        true
+    }
+
+    pub(crate) fn wheel_zoom_music_fsm_graph(
+        &mut self,
+        delta_y: f32,
+        mouse_x: f32,
+        mouse_y: f32,
+    ) -> bool {
+        if !delta_y.is_finite() || delta_y.abs() <= 1e-3 {
+            return false;
+        }
+        let (world_w, world_h) = self.current_music_fsm_world_size();
+        let cur = self.effective_music_fsm_graph_camera(world_w, world_h);
+        let steps = (delta_y / 60.0).clamp(-2.0, 2.0);
+        let factor = (crate::fsm_graph::ZOOM_STEP as f32).powf(steps);
+        let next = cur.zoom as f32 * factor;
+        self.zoom_music_fsm_graph_around(next, mouse_x, mouse_y)
+    }
+
+    pub(crate) fn pan_music_fsm_graph_by(&mut self, dx: f32, dy: f32) -> bool {
+        if !dx.is_finite() || !dy.is_finite() {
+            return false;
+        }
+        let snapped_dx = dx.round();
+        let snapped_dy = dy.round();
+        if snapped_dx.abs() < 1.0 && snapped_dy.abs() < 1.0 {
+            return false;
+        }
+        if !self.music_fsm_graph_has_user_camera {
+            let (world_w, world_h) = self.current_music_fsm_world_size();
+            let cur = self.effective_music_fsm_graph_camera(world_w, world_h);
+            self.music_fsm_graph_zoom = cur.zoom as f32;
+            self.music_fsm_graph_pan_x = cur.pan_x.round() as f32;
+            self.music_fsm_graph_pan_y = cur.pan_y.round() as f32;
+            self.music_fsm_graph_has_user_camera = true;
+        }
+        self.music_fsm_graph_pan_x = (self.music_fsm_graph_pan_x + snapped_dx).round();
+        self.music_fsm_graph_pan_y = (self.music_fsm_graph_pan_y + snapped_dy).round();
+        true
+    }
+
+    /// Projects the cached world-space layout and renders overscanned transparent edges + dot tile.
+    pub(crate) fn music_fsm_graph_projection(
+        &self,
+        dpr: f32,
+    ) -> crate::fsm_graph::FsmGraphProjectionView {
+        let layout = self.cached_music_fsm_graph_layout();
+        let camera_override = self.music_fsm_graph_has_user_camera.then(|| {
+            self.effective_music_fsm_graph_camera(layout.canvas_width, layout.canvas_height)
+        });
+        crate::fsm_graph::build_fsm_graph_projection_from_layout(
+            layout,
+            camera_override,
+            (
+                f64::from(self.music_fsm_graph_viewport_w),
+                f64::from(self.music_fsm_graph_viewport_h),
+            ),
+            f64::from(dpr),
+        )
     }
 }

@@ -95,6 +95,7 @@ pub(super) struct UiStructuralFocusState {
     active_tab: i32,
     mixer_subview_mode: i32,
     music_fsm_enabled: bool,
+    music_fsm_view_mode: i32,
     music_fsm_edge_scope: i32,
     sound_kind_index: i32,
     event_action_index: i32,
@@ -140,6 +141,7 @@ impl UiStructuralFocusState {
             active_tab: state.get_active_tab(),
             mixer_subview_mode: state.get_mixer_subview_mode(),
             music_fsm_enabled: state.get_music_fsm_enabled(),
+            music_fsm_view_mode: state.get_music_fsm_view_mode(),
             music_fsm_edge_scope: state.get_music_fsm_edge_scope(),
             sound_kind_index: state.get_sound_form_kind_index(),
             event_action_index: state.get_event_form_action_index(),
@@ -202,11 +204,27 @@ impl UiStructuralFocusState {
         }
     }
 
-    fn branch_key(&self) -> (i32, i32, bool, i32, i32, i32, i32, i32, i32, bool, bool) {
+    fn branch_key(
+        &self,
+    ) -> (
+        i32,
+        i32,
+        bool,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        i32,
+        bool,
+        bool,
+    ) {
         (
             self.active_tab,
             self.mixer_subview_mode,
             self.music_fsm_enabled,
+            self.music_fsm_view_mode,
             self.music_fsm_edge_scope,
             self.sound_kind_index,
             self.event_action_index,
@@ -288,6 +306,7 @@ mod tests {
             active_tab: 8,
             mixer_subview_mode: 0,
             music_fsm_enabled: true,
+            music_fsm_view_mode: 0,
             music_fsm_edge_scope: 0,
             sound_kind_index: 0,
             event_action_index: 0,
@@ -334,6 +353,11 @@ mod tests {
         cleared.music_fsm_enabled = false;
         assert!(should_restore_shortcut_focus(&active, &cleared));
         assert!(should_restore_shortcut_focus(&cleared, &active));
+
+        let mut cards = active.clone();
+        cards.music_fsm_view_mode = 1;
+        assert!(should_restore_shortcut_focus(&active, &cards));
+        assert!(should_restore_shortcut_focus(&cards, &active));
     }
 
     #[test]

@@ -1,0 +1,760 @@
+import { IconSet, LucideIcon } from "icons.slint";
+import { Theme } from "theme.slint";
+import {
+    AppActions,
+    AppState,
+    FsmGraphEdgeChipItem,
+    FsmGraphGlobalEdgeItem,
+    FsmGraphNodeItem,
+} from "types.slint";
+import { BadgePill, StudioButton } from "components.slint";
+
+component FsmViewModeToggle inherits Rectangle {
+    in property <int> active-mode: 0;
+    callback mode-selected(int);
+
+    height: Theme.button-sm-height;
+    preferred-width: toggle-layout.preferred-width;
+    min-width: toggle-layout.min-width;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    background: Theme.bg-input;
+    border-color: Theme.border-default;
+    border-width: 1px;
+    border-radius: Theme.radius-sm;
+
+    toggle-layout := HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        cross-axis-alignment: center;
+
+        graph-btn := Rectangle {
+            height: Theme.button-sm-height - 4px;
+            preferred-width: graph-label.preferred-width + 14px;
+            min-width: graph-label.min-width + 14px;
+            border-radius: Theme.radius-badge;
+            background: root.active-mode == 0
+                ? Theme.accent
+                : (graph-touch.has-hover ? Theme.bg-hover : transparent);
+
+            graph-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.mode-selected(0); }
+            }
+
+            HorizontalLayout {
+                padding-left: 7px;
+                padding-right: 7px;
+                alignment: center;
+                cross-axis-alignment: center;
+
+                graph-label := Text {
+                    text: "Graph";
+                    color: root.active-mode == 0
+                        ? Theme.text-on-accent
+                        : (graph-touch.has-hover ? Theme.text-primary : Theme.text-secondary);
+                    font-size: Theme.font-sm;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        cards-btn := Rectangle {
+            height: Theme.button-sm-height - 4px;
+            preferred-width: cards-label.preferred-width + 14px;
+            min-width: cards-label.min-width + 14px;
+            border-radius: Theme.radius-badge;
+            background: root.active-mode == 1
+                ? Theme.accent
+                : (cards-touch.has-hover ? Theme.bg-hover : transparent);
+
+            cards-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.mode-selected(1); }
+            }
+
+            HorizontalLayout {
+                padding-left: 7px;
+                padding-right: 7px;
+                alignment: center;
+                cross-axis-alignment: center;
+
+                cards-label := Text {
+                    text: "Cards";
+                    color: root.active-mode == 1
+                        ? Theme.text-on-accent
+                        : (cards-touch.has-hover ? Theme.text-primary : Theme.text-secondary);
+                    font-size: Theme.font-sm;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+component FsmZoomButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> monospace: false;
+    callback clicked();
+
+    height: Theme.button-sm-height - 4px;
+    preferred-width: max(22px, lbl.preferred-width + 10px);
+    min-width: 22px;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: Theme.radius-badge;
+    background: ztouch.pressed
+        ? Theme.bg-active
+        : (ztouch.has-hover ? Theme.bg-hover : transparent);
+
+    ztouch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+        alignment: center;
+        cross-axis-alignment: center;
+
+        lbl := Text {
+            text: root.label;
+            color: ztouch.has-hover ? Theme.text-primary : Theme.text-secondary;
+            font-family: root.monospace ? Theme.font-mono : Theme.font-sans;
+            font-size: Theme.font-xs;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component FsmZoomBar inherits Rectangle {
+    height: Theme.button-sm-height;
+    preferred-width: zoom-layout.preferred-width;
+    min-width: zoom-layout.min-width;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    background: Theme.bg-input;
+    border-color: Theme.border-default;
+    border-width: 1px;
+    border-radius: Theme.radius-sm;
+
+    zoom-layout := HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        cross-axis-alignment: center;
+
+        FsmZoomButton {
+            label: "-";
+            monospace: true;
+            clicked => { AppActions.music-fsm-graph-zoom-out(); }
+        }
+
+        FsmZoomButton {
+            label: AppState.music-fsm-graph-zoom-label;
+            monospace: true;
+            clicked => { AppActions.music-fsm-graph-reset-zoom(); }
+        }
+
+        FsmZoomButton {
+            label: "+";
+            monospace: true;
+            clicked => { AppActions.music-fsm-graph-zoom-in(); }
+        }
+
+        Rectangle {
+            width: 1px;
+            height: 12px;
+            background: Theme.border-default;
+            horizontal-stretch: 0;
+            vertical-stretch: 0;
+        }
+
+        FsmZoomButton {
+            label: "Fit";
+            clicked => { AppActions.music-fsm-graph-fit(); }
+        }
+    }
+}
+
+component FsmLegendSwatch inherits HorizontalLayout {
+    in property <string> label;
+    in property <color> swatch-color;
+
+    spacing: 4px;
+    horizontal-stretch: 0;
+    cross-axis-alignment: center;
+
+    Rectangle {
+        width: 8px;
+        height: 8px;
+        border-radius: 2px;
+        background: root.swatch-color;
+        horizontal-stretch: 0;
+        vertical-stretch: 0;
+    }
+
+    Text {
+        text: root.label;
+        color: Theme.text-muted;
+        font-family: Theme.font-mono;
+        font-size: Theme.font-xs;
+        vertical-alignment: center;
+        horizontal-stretch: 0;
+    }
+}
+
+export component FsmGraphHeaderBar inherits VerticalLayout {
+    spacing: Theme.space-xs;
+    alignment: start;
+
+    HorizontalLayout {
+        spacing: Theme.space-xs;
+        cross-axis-alignment: center;
+
+        LucideIcon {
+            icon: IconSet.Workflow;
+            size: Theme.icon-sm;
+            stroke: Theme.accent;
+        }
+
+        Text {
+            text: "State Graph";
+            color: Theme.text-primary;
+            font-size: Theme.font-md;
+            font-weight: 700;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
+
+        Text {
+            text: "\{AppState.music-fsm-state-count} states · \{AppState.music-fsm-state-edge-count} edges · \{AppState.music-fsm-global-edge-count} global";
+            color: Theme.text-muted;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-xs;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+
+        if AppState.music-fsm-selected-edge-index >= 0 : StudioButton {
+            label: "Reset Edge Focus";
+            icon: IconSet.X;
+            variant: "ghost";
+            compact: true;
+            clicked => { AppActions.music-fsm-graph-clear-edge-focus(); }
+        }
+
+        FsmViewModeToggle {
+            active-mode: AppState.music-fsm-view-mode;
+            mode-selected(mode) => { AppActions.set-music-fsm-view-mode(mode); }
+        }
+    }
+
+    if AppState.music-fsm-view-mode == 0 : HorizontalLayout {
+        spacing: Theme.space-sm;
+        cross-axis-alignment: center;
+
+        FsmLegendSwatch {
+            label: "INIT";
+            swatch-color: Theme.accent;
+        }
+
+        FsmLegendSwatch {
+            label: "Bridge";
+            swatch-color: Theme.info;
+        }
+
+        FsmLegendSwatch {
+            label: "Back-edge";
+            swatch-color: Theme.info;
+        }
+
+        if AppState.music-fsm-unreachable-count > 0 : FsmLegendSwatch {
+            label: "Unreach (\{AppState.music-fsm-unreachable-count})";
+            swatch-color: Theme.warning;
+        }
+
+        Rectangle { horizontal-stretch: 1; }
+
+        FsmZoomBar {}
+    }
+}
+
+component FsmGraphNodeCard inherits Rectangle {
+    in property <FsmGraphNodeItem> node;
+    in property <float> zoom: 1.0;
+    in property <length> pan-x: 0px;
+    in property <length> pan-y: 0px;
+    callback clicked(string);
+    callback wheel-zoom(float, float, float);
+
+    x: Math.round(root.node.world-x * root.zoom) * 1px + root.pan-x;
+    y: Math.round(root.node.world-y * root.zoom) * 1px + root.pan-y;
+    width: Math.round(root.node.world-w * root.zoom) * 1px;
+    height: Math.round(root.node.world-h * root.zoom) * 1px;
+    clip: true;
+    background: root.node.is-selected
+        ? Theme.bg-selected
+        : (node-touch.has-hover ? Theme.bg-hover : Theme.bg-surface);
+    border-color: root.node.is-selected
+        ? Theme.accent
+        : (root.node.is-global-target
+            ? Theme.info
+            : (root.node.is-unreachable
+                ? Theme.warning-border
+                : (node-touch.has-hover
+                    ? Theme.border-strong
+                    : (root.node.is-initial ? Theme.accent-border : Theme.border-default))));
+    border-width: (root.node.is-selected || root.node.is-global-target) ? 2px : 1px;
+    border-radius: Theme.radius-md;
+
+    node-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.node.state-id); }
+        scroll-event(ev) => {
+            if ev.delta-y != 0px {
+                root.wheel-zoom(ev.delta-y / 1px, (root.x + self.mouse-x) / 1px, (root.y + self.mouse-y) / 1px);
+            }
+            return accept;
+        }
+    }
+
+    VerticalLayout {
+        padding-left: root.zoom >= 0.72 ? Theme.space-sm : 5px;
+        padding-right: root.zoom >= 0.72 ? Theme.space-sm : 5px;
+        padding-top: root.zoom >= 0.72 ? 6px : 4px;
+        padding-bottom: root.zoom >= 0.72 ? 6px : 4px;
+        spacing: root.zoom >= 0.72 ? 3px : 2px;
+        alignment: root.zoom >= 0.65 ? start : center;
+
+        // Top row: state ID + INIT / UNREACHABLE badge
+        HorizontalLayout {
+            spacing: 4px;
+            cross-axis-alignment: center;
+
+            Text {
+                text: root.node.state-id;
+                color: Theme.text-primary;
+                font-family: Theme.font-mono;
+                font-size: root.zoom >= 0.75 ? Theme.font-sm : Theme.font-xs;
+                font-weight: 700;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            if root.node.is-initial && root.zoom >= 0.68 : BadgePill {
+                label: "INIT";
+                fg: Theme.accent;
+                bg: Theme.accent-subtle;
+                border: Theme.accent-border;
+            }
+
+            if root.node.is-unreachable && root.zoom >= 0.68 : BadgePill {
+                label: "UNREACH";
+                fg: Theme.warning;
+                bg: Theme.warning-subtle;
+                border: Theme.warning-border;
+            }
+        }
+
+        // Subtitle: SmartLoop track · sequencerRegion (hidden below 0.65 zoom to avoid clipping)
+        if root.zoom >= 0.65 : Text {
+            text: (root.node.sound-id == "" ? "(no loop)" : root.node.sound-id)
+                + " · "
+                + (root.node.sequencer-region == "" ? "(no region)" : root.node.sequencer-region);
+            color: Theme.text-secondary;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-xs;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        // Footer row: optional snapshot pill + outgoing edge count
+        if root.zoom >= 0.72 : HorizontalLayout {
+            spacing: 4px;
+            cross-axis-alignment: center;
+
+            if root.node.active-snapshot != "" : BadgePill {
+                label: root.node.active-snapshot;
+                fg: Theme.override;
+                bg: Theme.override-subtle;
+                border: Theme.override-border;
+            }
+
+            Rectangle { horizontal-stretch: 1; }
+
+            BadgePill {
+                label: root.node.outgoing-edge-count == 1
+                    ? "1 edge"
+                    : "\{root.node.outgoing-edge-count} edges";
+                fg: root.node.outgoing-edge-count > 0 ? Theme.text-secondary : Theme.text-muted;
+                bg: Theme.bg-board;
+                border: Theme.border-subtle;
+            }
+        }
+    }
+}
+
+component FsmGraphEdgeChip inherits Rectangle {
+    in property <FsmGraphEdgeChipItem> edge;
+    in property <float> zoom: 1.0;
+    in property <length> pan-x: 0px;
+    in property <length> pan-y: 0px;
+    callback clicked(string, int);
+    callback wheel-zoom(float, float, float);
+
+    private property <length> chip-w: Math.ceil(clamp(chip-row.preferred-width, 36px, 116px) / 1px) * 1px;
+    private property <length> chip-h: 20px;
+
+    x: Math.round(root.edge.world-label-x * root.zoom) * 1px + root.pan-x - Math.round(self.chip-w / 2px) * 1px;
+    y: Math.round(root.edge.world-label-y * root.zoom) * 1px + root.pan-y - 10px;
+    width: self.chip-w;
+    height: self.chip-h;
+    clip: true;
+    border-radius: Theme.radius-badge;
+    background: root.edge.is-selected
+        ? Theme.accent-subtle
+        : (chip-touch.has-hover
+            ? Theme.bg-hover
+            : (root.edge.is-connected-to-selected-state ? Theme.bg-surface-elevated : Theme.bg-board));
+    border-color: root.edge.is-selected
+        ? Theme.accent
+        : (chip-touch.has-hover
+            ? Theme.border-strong
+            : (root.edge.has-transition-region || root.edge.kind == 2 || root.edge.kind == 3
+                ? Theme.info-border
+                : (root.edge.is-connected-to-selected-state ? Theme.border-wire : Theme.border-default)));
+    border-width: 1px;
+
+    chip-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.edge.source-state-id, root.edge.edge-index); }
+        scroll-event(ev) => {
+            if ev.delta-y != 0px {
+                root.wheel-zoom(ev.delta-y / 1px, (root.x + self.mouse-x) / 1px, (root.y + self.mouse-y) / 1px);
+            }
+            return accept;
+        }
+    }
+
+    chip-row := HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+        spacing: 3px;
+        alignment: center;
+        cross-axis-alignment: center;
+
+        Text {
+            text: root.edge.chip-label;
+            color: root.edge.is-selected
+                ? Theme.text-primary
+                : (chip-touch.has-hover || root.edge.is-connected-to-selected-state
+                    ? Theme.text-primary
+                    : (root.edge.has-transition-region ? Theme.info : Theme.text-secondary));
+            font-family: Theme.font-mono;
+            font-size: Theme.font-xs;
+            font-weight: root.edge.is-selected ? 700 : 400;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+    }
+}
+
+component FsmGlobalEdgeChip inherits Rectangle {
+    in property <FsmGraphGlobalEdgeItem> edge;
+    callback clicked(int);
+
+    height: Theme.badge-height + 4px;
+    preferred-width: gchip-row.preferred-width;
+    min-width: gchip-row.min-width;
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    border-radius: Theme.radius-badge;
+    background: root.edge.selected
+        ? Theme.accent-subtle
+        : (gtouch.has-hover ? Theme.bg-hover : Theme.send-badge-subtle);
+    border-color: root.edge.selected
+        ? Theme.accent
+        : (gtouch.has-hover ? Theme.border-strong : Theme.send-badge-border);
+    border-width: 1px;
+
+    gtouch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(root.edge.index); }
+    }
+
+    gchip-row := HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 4px;
+        alignment: center;
+        cross-axis-alignment: center;
+
+        if root.edge.has-transition-region : Text {
+            text: "TRN";
+            color: root.edge.selected ? Theme.accent : Theme.info;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-xs;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.edge.chip-label;
+            color: root.edge.selected ? Theme.text-primary : Theme.text-secondary;
+            font-family: Theme.font-mono;
+            font-size: Theme.font-xs;
+            font-weight: root.edge.selected ? 700 : 400;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component FsmGraphView inherits VerticalLayout {
+    spacing: Theme.space-sm;
+    alignment: start;
+
+    if AppState.music-fsm-graph-nodes.length == 0 : Rectangle {
+        background: Theme.bg-input;
+        border-color: Theme.border-subtle;
+        border-width: 1px;
+        border-radius: Theme.radius-sm;
+
+        HorizontalLayout {
+            padding: Theme.space-md;
+            alignment: center;
+
+            Text {
+                text: "No states declared yet. Create a state node below to populate the FSM graph.";
+                color: Theme.text-muted;
+                font-size: Theme.font-sm;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    if AppState.music-fsm-graph-nodes.length > 0 : Rectangle {
+        width: 100%;
+        min-height: 300px;
+        preferred-height: 360px;
+        background: Theme.bg-input;
+        border-color: Theme.border-default;
+        border-width: 1px;
+        border-radius: Theme.radius-sm;
+        clip: true;
+
+        canvas-box := Rectangle {
+            x: 1px;
+            y: 1px;
+            width: parent.width - 2px;
+            height: parent.height - 2px;
+            clip: true;
+
+            property <int> sync-tick: AppState.music-fsm-graph-layout-sync-tick;
+            property <bool> is-panning: false;
+            property <length> drag-start-x: 0px;
+            property <length> drag-start-y: 0px;
+            property <length> drag-dx: 0px;
+            property <length> drag-dy: 0px;
+            property <length> effective-pan-x: AppState.music-fsm-graph-pan-x * 1px + self.drag-dx;
+            property <length> effective-pan-y: AppState.music-fsm-graph-pan-y * 1px + self.drag-dy;
+            property <length> tile-size: max(8px, AppState.music-fsm-graph-tile-size * 1px);
+            property <length> edge-pad: AppState.music-fsm-graph-overscan * 1px;
+
+            init => {
+                if self.width >= 32px && self.height >= 32px {
+                    AppActions.music-fsm-graph-viewport-resized(
+                        Math.round(self.width / 1px),
+                        Math.round(self.height / 1px),
+                    );
+                }
+            }
+
+            changed width => {
+                if self.width >= 32px && self.height >= 32px {
+                    AppActions.music-fsm-graph-viewport-resized(
+                        Math.round(self.width / 1px),
+                        Math.round(self.height / 1px),
+                    );
+                }
+            }
+
+            changed height => {
+                if self.width >= 32px && self.height >= 32px {
+                    AppActions.music-fsm-graph-viewport-resized(
+                        Math.round(self.width / 1px),
+                        Math.round(self.height / 1px),
+                    );
+                }
+            }
+
+            changed sync-tick => {
+                if self.width >= 32px && self.height >= 32px {
+                    AppActions.music-fsm-graph-viewport-resized(
+                        Math.round(self.width / 1px),
+                        Math.round(self.height / 1px),
+                    );
+                }
+            }
+
+            canvas-touch := TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: canvas-box.is-panning ? MouseCursor.grabbing : MouseCursor.grab;
+
+                pointer-event(ev) => {
+                    if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                        canvas-box.drag-start-x = self.mouse-x;
+                        canvas-box.drag-start-y = self.mouse-y;
+                        canvas-box.drag-dx = 0px;
+                        canvas-box.drag-dy = 0px;
+                        canvas-box.is-panning = true;
+                    } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                        if canvas-box.is-panning {
+                            canvas-box.is-panning = false;
+                            if abs(canvas-box.drag-dx) >= 1px || abs(canvas-box.drag-dy) >= 1px {
+                                AppActions.music-fsm-graph-pan-by(
+                                    canvas-box.drag-dx / 1px,
+                                    canvas-box.drag-dy / 1px,
+                                );
+                            }
+                            canvas-box.drag-dx = 0px;
+                            canvas-box.drag-dy = 0px;
+                        }
+                    }
+                }
+
+                moved => {
+                    if canvas-box.is-panning {
+                        canvas-box.drag-dx = Math.round((self.mouse-x - canvas-box.drag-start-x) / 1px) * 1px;
+                        canvas-box.drag-dy = Math.round((self.mouse-y - canvas-box.drag-start-y) / 1px) * 1px;
+                    }
+                }
+
+                scroll-event(ev) => {
+                    if ev.delta-y != 0px {
+                        AppActions.music-fsm-graph-wheel-zoom(
+                            ev.delta-y / 1px,
+                            self.mouse-x / 1px,
+                            self.mouse-y / 1px,
+                        );
+                    }
+                    return accept;
+                }
+
+                // GPU-tiled seamless dot-grid background (zero blank margins while dragging)
+                Image {
+                    x: Math.mod(canvas-box.effective-pan-x, canvas-box.tile-size) - canvas-box.tile-size;
+                    y: Math.mod(canvas-box.effective-pan-y, canvas-box.tile-size) - canvas-box.tile-size;
+                    width: parent.width + 2 * canvas-box.tile-size;
+                    height: parent.height + 2 * canvas-box.tile-size;
+                    source: AppState.music-fsm-graph-dot-tile;
+                    horizontal-tiling: repeat;
+                    vertical-tiling: repeat;
+                    horizontal-alignment: left;
+                    vertical-alignment: top;
+                    accessible-role: none;
+                }
+
+                // Overscanned transparent AA Bezier edges & arrowheads (GPU-shifted during drag)
+                Image {
+                    x: -canvas-box.edge-pad + canvas-box.drag-dx;
+                    y: -canvas-box.edge-pad + canvas-box.drag-dy;
+                    width: parent.width + 2 * canvas-box.edge-pad;
+                    height: parent.height + 2 * canvas-box.edge-pad;
+                    source: AppState.music-fsm-graph-image;
+                    image-fit: fill;
+                    image-rendering: smooth;
+                    accessible-role: none;
+                }
+
+                for node in AppState.music-fsm-graph-nodes : FsmGraphNodeCard {
+                    node: node;
+                    zoom: AppState.music-fsm-graph-zoom;
+                    pan-x: canvas-box.effective-pan-x;
+                    pan-y: canvas-box.effective-pan-y;
+                    clicked(state-id) => { AppActions.music-fsm-graph-select-node(state-id); }
+                    wheel-zoom(dy, mx, my) => { AppActions.music-fsm-graph-wheel-zoom(dy, mx, my); }
+                }
+
+                for edge in AppState.music-fsm-graph-edges : FsmGraphEdgeChip {
+                    edge: edge;
+                    zoom: AppState.music-fsm-graph-zoom;
+                    pan-x: canvas-box.effective-pan-x;
+                    pan-y: canvas-box.effective-pan-y;
+                    clicked(src, idx) => { AppActions.music-fsm-graph-select-edge(src, idx); }
+                    wheel-zoom(dy, mx, my) => { AppActions.music-fsm-graph-wheel-zoom(dy, mx, my); }
+                }
+            }
+        }
+    }
+
+    // Compact Global Edges strip directly beneath the graph viewport
+    Rectangle {
+        background: Theme.bg-board;
+        border-color: Theme.send-badge-border;
+        border-width: 1px;
+        border-radius: Theme.radius-sm;
+
+        VerticalLayout {
+            padding-left: Theme.space-sm;
+            padding-right: Theme.space-sm;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 6px;
+
+            HorizontalLayout {
+                spacing: Theme.space-xs;
+                cross-axis-alignment: center;
+
+                BadgePill {
+                    label: "GLOBAL EDGES";
+                    fg: Theme.send-badge;
+                    bg: Theme.send-badge-subtle;
+                    border: Theme.send-badge-border;
+                }
+
+                if AppState.music-fsm-graph-global-edges.length == 0 : Text {
+                    text: "None (any-state transitions evaluated before state edges)";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-xs;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+
+                if AppState.music-fsm-graph-global-edges.length > 0 : Text {
+                    text: "Scroll to zoom · Drag canvas to pan · Click chip to focus";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-xs;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+
+                StudioButton {
+                    label: AppState.music-fsm-edge-scope == 1 ? "Editing Global" : "Edit Global Edges";
+                    icon: IconSet.Pencil;
+                    compact: true;
+                    variant: AppState.music-fsm-edge-scope == 1 ? "primary" : "default";
+                    clicked => { AppActions.select-music-fsm-edge-scope(1); }
+                }
+            }
+
+            if AppState.music-fsm-graph-global-edges.length > 0 : FlexboxLayout {
+                spacing: 6px;
+                alignment: start;
+
+                for g in AppState.music-fsm-graph-global-edges : FsmGlobalEdgeChip {
+                    edge: g;
+                    clicked(idx) => { AppActions.music-fsm-graph-select-global-edge(idx); }
+                }
+            }
+        }
+    }
+}

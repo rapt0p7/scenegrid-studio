@@ -1,13 +1,13 @@
 //! Events, Music FSM, diagnostics, RTPC/asset forms, reference pickers, and export state sync.
 
-use slint::SharedString;
+use slint::{ComponentHandle, Model, SharedString};
 
 use crate::controller::{DesktopController, RtpcEditorContext, format_event_action_summary};
 use crate::ui_bridge::sync::rtpc_audition::sync_rtpc_context_to_ui;
-use crate::ui_bridge::{string_model, to_model};
+use crate::ui_bridge::{string_model, to_model, window_scale_factor};
 use crate::{
-    AppState, DiagnosticRow, EventActionRow, MainWindow, MusicFsmConditionRow, MusicFsmEdgeRow,
-    MusicFsmStateCard,
+    AppState, DiagnosticRow, EventActionRow, FsmGraphEdgeChipItem, FsmGraphGlobalEdgeItem,
+    FsmGraphNodeItem, MainWindow, MusicFsmConditionRow, MusicFsmEdgeRow, MusicFsmStateCard,
 };
 
 pub(super) fn sync_event_state(state: &AppState<'_>, ctrl: &DesktopController) {
@@ -98,7 +98,183 @@ pub(super) fn sync_event_form(state: &AppState<'_>, ctrl: &DesktopController) {
     state.set_event_stinger_pulse_offset(ctrl.event_form.stinger_pulse_offset.clone().into());
 }
 
-pub(super) fn sync_music_fsm_state(state: &AppState<'_>, ctrl: &DesktopController) {
+pub(in crate::ui_bridge) fn sync_music_fsm_graph_only_to_ui(
+    ui: &MainWindow,
+    ctrl: &mut DesktopController,
+) {
+    let state = ui.global::<AppState>();
+    let dpr = window_scale_factor(ui);
+    let _ = ctrl.set_music_fsm_graph_dpr(dpr);
+    state.set_music_fsm_view_mode(ctrl.music_fsm_view_mode);
+
+    if !ctrl.music_fsm_enabled() {
+        state.set_music_fsm_state_edge_count(0);
+        state.set_music_fsm_unreachable_count(0);
+        state.set_music_fsm_graph_has_back_edge(false);
+        state.set_music_fsm_graph_has_bridge_edge(false);
+        state.set_music_fsm_graph_width(crate::fsm_graph::DEFAULT_VIEWPORT_W as f32);
+        state.set_music_fsm_graph_height(crate::fsm_graph::DEFAULT_VIEWPORT_H as f32);
+        state.set_music_fsm_graph_pan_x(0.0);
+        state.set_music_fsm_graph_pan_y(0.0);
+        state.set_music_fsm_graph_overscan(crate::fsm_graph::EDGE_CANVAS_OVERSCAN_PX as f32);
+        state.set_music_fsm_graph_tile_size(24.0);
+        state.set_music_fsm_graph_zoom(1.0);
+        state.set_music_fsm_graph_zoom_label("100%".into());
+        state.set_music_fsm_graph_dot_tile(slint::Image::default());
+        state.set_music_fsm_graph_image(slint::Image::default());
+        state.set_music_fsm_graph_nodes(to_model(Vec::new()));
+        state.set_music_fsm_graph_edges(to_model(Vec::new()));
+        state.set_music_fsm_graph_global_edges(to_model(Vec::new()));
+        return;
+    }
+
+    let proj = ctrl.music_fsm_graph_projection(dpr as f32);
+    let cam = proj.camera;
+    let graph_image = slint::Image::from_rgba8(
+        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+            &proj.image.rgba,
+            proj.image.width,
+            proj.image.height,
+        ),
+    );
+    let dot_tile_image = slint::Image::from_rgba8(
+        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+            &proj.dot_grid_tile.rgba,
+            proj.dot_grid_tile.width,
+            proj.dot_grid_tile.height,
+        ),
+    );
+    let nodes: Vec<FsmGraphNodeItem> = proj
+        .layout
+        .nodes
+        .iter()
+        .map(|n| FsmGraphNodeItem {
+            state_id: n.state_id.clone().into(),
+            sound_id: n.sound_id.clone().into(),
+            sequencer_region: n.sequencer_region.clone().into(),
+            active_snapshot: n.active_snapshot.clone().into(),
+            outgoing_edge_count: n.outgoing_edge_count as i32,
+            world_x: n.x as f32,
+            world_y: n.y as f32,
+            world_w: n.width as f32,
+            world_h: n.height as f32,
+            is_initial: n.is_initial,
+            is_unreachable: n.is_unreachable,
+            is_selected: n.is_selected,
+            is_global_target: n.is_global_target,
+        })
+        .collect();
+    let edges: Vec<FsmGraphEdgeChipItem> = proj
+        .layout
+        .edges
+        .into_iter()
+        .map(|e| FsmGraphEdgeChipItem {
+            source_state_id: e.source_state_id.into(),
+            target_state_id: e.target_state_id.into(),
+            edge_index: e.edge_index as i32,
+            kind: e.kind.as_slint_int(),
+            has_transition_region: e.has_transition_region,
+            has_stinger: e.has_stinger,
+            condition_count: e.condition_count as i32,
+            chip_label: e.chip_label.into(),
+            world_label_x: e.label_x as f32,
+            world_label_y: e.label_y as f32,
+            is_selected: e.is_selected,
+            is_connected_to_selected_state: e.is_connected_to_selected_state,
+        })
+        .collect();
+    let global_edges: Vec<FsmGraphGlobalEdgeItem> = proj
+        .layout
+        .global_edges
+        .into_iter()
+        .map(|g| FsmGraphGlobalEdgeItem {
+            index: g.index as i32,
+            target_state: g.target_state.into(),
+            chip_label: g.chip_label.into(),
+            has_transition_region: g.has_transition_region,
+            selected: g.selected,
+        })
+        .collect();
+
+    state.set_music_fsm_state_edge_count(proj.layout.state_edge_count as i32);
+    state.set_music_fsm_unreachable_count(proj.layout.unreachable_count as i32);
+    state.set_music_fsm_graph_has_back_edge(proj.layout.has_back_edge);
+    state.set_music_fsm_graph_has_bridge_edge(proj.layout.has_bridge_edge);
+    state.set_music_fsm_graph_width(cam.viewport_w as f32);
+    state.set_music_fsm_graph_height(cam.viewport_h as f32);
+    state.set_music_fsm_graph_pan_x(cam.pan_x as f32);
+    state.set_music_fsm_graph_pan_y(cam.pan_y as f32);
+    state.set_music_fsm_graph_overscan(proj.edge_overscan as f32);
+    state.set_music_fsm_graph_tile_size(proj.dot_grid_tile_size as f32);
+    state.set_music_fsm_graph_zoom(cam.zoom as f32);
+    state.set_music_fsm_graph_zoom_label(format!("{}%", (cam.zoom * 100.0).round() as i32).into());
+    state.set_music_fsm_graph_dot_tile(dot_tile_image);
+    state.set_music_fsm_graph_image(graph_image);
+    state.set_music_fsm_graph_nodes(to_model(nodes));
+    state.set_music_fsm_graph_edges(to_model(edges));
+    state.set_music_fsm_graph_global_edges(to_model(global_edges));
+}
+
+/// Camera-only sync for pan/zoom/fit/resize/DPR updates — never rebuilds Slint `VecModel`s.
+pub(in crate::ui_bridge) fn sync_music_fsm_graph_camera_only_to_ui(
+    ui: &MainWindow,
+    ctrl: &mut DesktopController,
+) {
+    let state = ui.global::<AppState>();
+    let has_states = ctrl
+        .snapshot
+        .music_fsm
+        .as_ref()
+        .is_some_and(|fsm| !fsm.states.is_empty());
+    if !ctrl.music_fsm_enabled()
+        || (state.get_music_fsm_graph_nodes().row_count() == 0 && has_states)
+    {
+        sync_music_fsm_graph_only_to_ui(ui, ctrl);
+        return;
+    }
+
+    let dpr = window_scale_factor(ui);
+    let _ = ctrl.set_music_fsm_graph_dpr(dpr);
+    let prev_zoom = state.get_music_fsm_graph_zoom();
+    let prev_tile_size = state.get_music_fsm_graph_tile_size();
+    let proj = ctrl.music_fsm_graph_projection(dpr as f32);
+    let cam = proj.camera;
+    let graph_image = slint::Image::from_rgba8(
+        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+            &proj.image.rgba,
+            proj.image.width,
+            proj.image.height,
+        ),
+    );
+    let next_zoom = cam.zoom as f32;
+    let next_tile_size = proj.dot_grid_tile_size as f32;
+
+    state.set_music_fsm_graph_width(cam.viewport_w as f32);
+    state.set_music_fsm_graph_height(cam.viewport_h as f32);
+    state.set_music_fsm_graph_pan_x(cam.pan_x as f32);
+    state.set_music_fsm_graph_pan_y(cam.pan_y as f32);
+    state.set_music_fsm_graph_overscan(proj.edge_overscan as f32);
+    state.set_music_fsm_graph_zoom(next_zoom);
+    state.set_music_fsm_graph_zoom_label(format!("{}%", (cam.zoom * 100.0).round() as i32).into());
+    if (prev_zoom - next_zoom).abs() > 1e-4 || (prev_tile_size - next_tile_size).abs() > 1e-3 {
+        let dot_tile_image = slint::Image::from_rgba8(
+            slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                &proj.dot_grid_tile.rgba,
+                proj.dot_grid_tile.width,
+                proj.dot_grid_tile.height,
+            ),
+        );
+        state.set_music_fsm_graph_tile_size(next_tile_size);
+        state.set_music_fsm_graph_dot_tile(dot_tile_image);
+    }
+    state.set_music_fsm_graph_image(graph_image);
+}
+
+pub(super) fn sync_music_fsm_state(
+    ui: &MainWindow,
+    state: &AppState<'_>,
+    ctrl: &mut DesktopController,
+) {
     // Sync Interactive Music FSM state (options before index)
     let fsm_enabled = ctrl.music_fsm_enabled();
     state.set_music_fsm_enabled(fsm_enabled);
@@ -215,6 +391,10 @@ pub(super) fn sync_music_fsm_state(state: &AppState<'_>, ctrl: &DesktopControlle
     state.set_music_fsm_cond_value_draft(ctrl.music_fsm_form.cond_value_draft.clone().into());
     state.set_music_fsm_cond_hysteresis_draft(
         ctrl.music_fsm_form.cond_hysteresis_draft.clone().into(),
+    );
+    sync_music_fsm_graph_only_to_ui(ui, ctrl);
+    state.set_music_fsm_graph_layout_sync_tick(
+        state.get_music_fsm_graph_layout_sync_tick().wrapping_add(1),
     );
 }
 
