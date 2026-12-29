@@ -7,6 +7,7 @@ mod controller;
 mod dialogs;
 mod fsm_graph;
 mod ui_bridge;
+mod window_chrome;
 
 use std::cell::RefCell;
 use std::error::Error;
@@ -30,13 +31,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     let spotlight_timer = Rc::new(slint::Timer::default());
     ui_bridge::bind_all_actions(&ui, &ctrl, &audition_timer, &spotlight_timer, &dialog_open);
 
-    let run_result = ui.run();
+    ui.show()?;
+    window_chrome::apply_platform_window_chrome(ui.window());
+    let run_result = slint::run_event_loop();
     // M10.2d / M13.1: Explicitly stop timers, drop pending dialog closures,
     // and tear down the WASAPI cpal::Stream before TLS destruction on exit.
     audition_timer.stop();
     spotlight_timer.stop();
     ui_bridge::clear_pending_dialog_completions();
     ctrl.borrow_mut().stop_audition();
+    let hide_result = ui.hide();
     run_result?;
+    hide_result?;
     Ok(())
 }

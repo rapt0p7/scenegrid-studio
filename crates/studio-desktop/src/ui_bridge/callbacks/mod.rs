@@ -98,6 +98,7 @@ fn bind_window_close_and_initial_layout_sync(
         let ui_weak = ui.as_weak();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(ui) = ui_weak.upgrade() {
+                crate::window_chrome::apply_platform_window_chrome(ui.window());
                 let state = ui.global::<AppState>();
                 state.set_rtpc_layout_sync_tick(state.get_rtpc_layout_sync_tick().wrapping_add(1));
                 state.set_music_fsm_graph_layout_sync_tick(

@@ -12,6 +12,8 @@ slint = "1.19"
 studio-core = { path = "../studio-core" }
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+slint = { version = "1.19", features = ["raw-window-handle-06"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_System_Com",
@@ -20,8 +22,16 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Controls_Dialogs"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [build-dependencies]
 lucide-slint = "1.91.0"
 slint-build = "1.19"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

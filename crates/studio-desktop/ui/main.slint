@@ -57,6 +57,7 @@ export component MainWindow inherits Window {
     title: AppState.has-unsaved-changes
         ? "\{AppState.project-name} * — \{AppState.app-name}"
         : "\{AppState.project-name} — \{AppState.app-name}";
+    icon: @image-url("icons/app-icon.png");
     default-font-family: Theme.font-sans;
     default-font-size: Theme.font-md;
     preferred-width: 1280px;
