@@ -1,0 +1,364 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and upload workflow artifacts only (do not publish a GitHub Release)"
+        required: false
+        default: true
+        type: boolean
+      tag_name:
+        description: "Optional tag override matching Cargo.toml version (e.g., v0.1.0)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Validate version & tag
+    runs-on: ubuntu-latest
+    outputs:
+      cargo_version: ${{ steps.version.outputs.cargo_version }}
+      release_tag: ${{ steps.version.outputs.release_tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Verify release tag matches Cargo.toml version
+        id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag_name }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+          import tomllib
+
+          with open("Cargo.toml", "rb") as fh:
+              data = tomllib.load(fh)
+
+          cargo_version = data["workspace"]["package"]["version"]
+          event_name = os.environ["EVENT_NAME"]
+          ref_name = os.environ["REF_NAME"]
+          input_tag = os.environ.get("INPUT_TAG", "").strip()
+
+          tag_pattern = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$")
+
+          if event_name == "push":
+              release_tag = ref_name
+              if not tag_pattern.match(release_tag):
+                  print(f"ERROR: Push tag '{release_tag}' is not a valid semver tag.", file=sys.stderr)
+                  sys.exit(1)
+              tag_version = release_tag[1:]
+              if tag_version != cargo_version:
+                  print(
+                      f"ERROR: Tag '{release_tag}' (version '{tag_version}') does not match Cargo.toml version '{cargo_version}'.",
+                      file=sys.stderr,
+                  )
+                  sys.exit(1)
+          else:
+              if input_tag:
+                  if not tag_pattern.match(input_tag):
+                      print(f"ERROR: Input tag_name '{input_tag}' is not a valid semver tag.", file=sys.stderr)
+                      sys.exit(1)
+                  tag_version = input_tag[1:]
+                  if tag_version != cargo_version:
+                      print(
+                          f"ERROR: Input tag_name '{input_tag}' (version '{tag_version}') does not match Cargo.toml version '{cargo_version}'.",
+                          file=sys.stderr,
+                      )
+                      sys.exit(1)
+                  release_tag = input_tag
+              else:
+                  release_tag = f"v{cargo_version}"
+
+          print(f"Validated cargo_version={cargo_version}, release_tag={release_tag}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"cargo_version={cargo_version}\n")
+              out.write(f"release_tag={release_tag}\n")
+          PY
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs:
+      - prepare
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin_ext: ".exe"
+            archive_ext: "zip"
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bin_ext: ""
+            archive_ext: "tar.gz"
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bin_ext: ""
+            archive_ext: "tar.gz"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libasound2-dev \
+            libfontconfig1-dev \
+            libx11-dev \
+            libx11-xcb-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --locked -p scenegrid-studio -p studio-mcp
+
+      - name: Smoke-check studio-mcp release binary (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          CARGO_VERSION: ${{ needs.prepare.outputs.cargo_version }}
+        run: |
+          version_out="$(./target/release/studio-mcp --version)"
+          echo "studio-mcp --version: ${version_out}"
+          if [[ "${version_out}" != *"${CARGO_VERSION}"* ]]; then
+            echo "ERROR: Expected '${CARGO_VERSION}' in studio-mcp --version output" >&2
+            exit 1
+          fi
+          ./target/release/studio-mcp --help > /dev/null
+
+      - name: Smoke-check studio-mcp release binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CARGO_VERSION: ${{ needs.prepare.outputs.cargo_version }}
+        run: |
+          $versionOut = (& .\target\release\studio-mcp.exe --version | Out-String).Trim()
+          Write-Host "studio-mcp.exe --version: $versionOut"
+          if (-not $versionOut.Contains($env:CARGO_VERSION)) {
+            Write-Error "Expected '$($env:CARGO_VERSION)' in studio-mcp.exe --version output"
+            exit 1
+          }
+          & .\target\release\studio-mcp.exe --help | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "studio-mcp.exe --help exited with $LASTEXITCODE"
+            exit $LASTEXITCODE
+          }
+
+      - name: Stage and package archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          TARGET: ${{ matrix.target }}
+          ARCHIVE_EXT: ${{ matrix.archive_ext }}
+        run: |
+          archive_stem="scenegrid-studio-${RELEASE_TAG}-${TARGET}"
+          archive_name="${archive_stem}.${ARCHIVE_EXT}"
+          stage_dir="staging/${archive_stem}"
+
+          rm -rf staging dist
+          mkdir -p "${stage_dir}/THIRD-PARTY-LICENSES" dist
+
+          cp "target/release/scenegrid-studio" "${stage_dir}/scenegrid-studio"
+          cp "target/release/studio-mcp" "${stage_dir}/studio-mcp"
+          chmod +x "${stage_dir}/scenegrid-studio" "${stage_dir}/studio-mcp"
+
+          cp README.md "${stage_dir}/README.md"
+          cp CHANGELOG.md "${stage_dir}/CHANGELOG.md"
+          cp crates/studio-desktop/ui/fonts/OFL.txt "${stage_dir}/THIRD-PARTY-LICENSES/Medeo-OFL.txt"
+
+          shopt -s nullglob
+          for license_file in LICENSE LICENSE-*; do
+            if [[ -f "${license_file}" ]]; then
+              cp "${license_file}" "${stage_dir}/"
+            fi
+          done
+          shopt -u nullglob
+
+          tar -C staging -czf "dist/${archive_name}" "${archive_stem}"
+
+          if command -v sha256sum >/dev/null 2>&1; then
+            digest="$(sha256sum "dist/${archive_name}" | awk '{print tolower($1)}')"
+          else
+            digest="$(shasum -a 256 "dist/${archive_name}" | awk '{print tolower($1)}')"
+          fi
+          printf '%s  %s\n' "${digest}" "${archive_name}" > "dist/${archive_name}.sha256"
+          cat "dist/${archive_name}.sha256"
+
+      - name: Stage and package archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          TARGET: ${{ matrix.target }}
+          ARCHIVE_EXT: ${{ matrix.archive_ext }}
+        run: |
+          $archiveStem = "scenegrid-studio-$($env:RELEASE_TAG)-$($env:TARGET)"
+          $archiveName = "$archiveStem.$($env:ARCHIVE_EXT)"
+          $stageDir = Join-Path "staging" $archiveStem
+          $licenseDir = Join-Path $stageDir "THIRD-PARTY-LICENSES"
+
+          if (Test-Path "staging") { Remove-Item -Recurse -Force "staging" }
+          if (Test-Path "dist") { Remove-Item -Recurse -Force "dist" }
+          New-Item -ItemType Directory -Force -Path $licenseDir | Out-Null
+          New-Item -ItemType Directory -Force -Path "dist" | Out-Null
+
+          Copy-Item "target\release\scenegrid-studio.exe" (Join-Path $stageDir "scenegrid-studio.exe")
+          Copy-Item "target\release\studio-mcp.exe" (Join-Path $stageDir "studio-mcp.exe")
+          Copy-Item "README.md" (Join-Path $stageDir "README.md")
+          Copy-Item "CHANGELOG.md" (Join-Path $stageDir "CHANGELOG.md")
+          Copy-Item "crates\studio-desktop\ui\fonts\OFL.txt" (Join-Path $licenseDir "Medeo-OFL.txt")
+
+          Get-ChildItem -File -Path . | Where-Object { $_.Name -eq "LICENSE" -or $_.Name -like "LICENSE-*" } | ForEach-Object {
+            Copy-Item $_.FullName (Join-Path $stageDir $_.Name)
+          }
+
+          $archivePath = Join-Path "dist" $archiveName
+          Compress-Archive -Path $stageDir -DestinationPath $archivePath -CompressionLevel Optimal
+
+          $hash = (Get-FileHash -Path $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $shaPath = Join-Path "dist" "$archiveName.sha256"
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllText((Resolve-Path "dist").Path + "\$archiveName.sha256", "$hash  $archiveName`n", $utf8NoBom)
+          Get-Content $shaPath
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs:
+      - prepare
+      - build
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || !inputs.dry_run)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Build and verify SHA256SUMS.txt
+        shell: bash
+        run: |
+          shopt -s nullglob
+          sha_files=(release-assets/*.sha256)
+          if [[ "${#sha_files[@]}" -eq 0 ]]; then
+            echo "ERROR: No .sha256 files downloaded." >&2
+            exit 1
+          fi
+          LC_ALL=C sort -k2 "${sha_files[@]}" > release-assets/SHA256SUMS.txt
+          cat release-assets/SHA256SUMS.txt
+          (cd release-assets && sha256sum -c SHA256SUMS.txt)
+          rm -f "${sha_files[@]}"
+          shopt -u nullglob
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: bash
+        env:
+          CARGO_VERSION: ${{ needs.prepare.outputs.cargo_version }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+
+          version = os.environ["CARGO_VERSION"]
+          release_tag = os.environ["RELEASE_TAG"]
+
+          with open("CHANGELOG.md", "r", encoding="utf-8") as fh:
+              text = fh.read()
+
+          header_re = re.compile(rf"^##\s+\[{re.escape(version)}\](?:\s*-\s*.*)?$", re.MULTILINE)
+          match = header_re.search(text)
+          notes = ""
+          if match:
+              rest = text[match.end():]
+              next_header = re.search(r"^##\s+\[", rest, re.MULTILINE)
+              section = rest[:next_header.start()] if next_header else rest
+              notes = section.strip()
+
+          if not notes:
+              notes = (
+                  f"Release {release_tag} of SceneGrid Studio.\n\n"
+                  "See CHANGELOG.md and README.md inside each archive for full details."
+              )
+
+          with open("release-notes.md", "w", encoding="utf-8") as out:
+              out.write(notes + "\n")
+
+          print(f"Prepared release-notes.md ({len(notes)} chars)")
+          PY
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          assets=(
+            "release-assets/scenegrid-studio-${RELEASE_TAG}-x86_64-pc-windows-msvc.zip"
+            "release-assets/scenegrid-studio-${RELEASE_TAG}-x86_64-unknown-linux-gnu.tar.gz"
+            "release-assets/scenegrid-studio-${RELEASE_TAG}-aarch64-apple-darwin.tar.gz"
+            "release-assets/SHA256SUMS.txt"
+          )
+          for asset in "${assets[@]}"; do
+            if [[ ! -f "${asset}" ]]; then
+              echo "ERROR: Missing release asset '${asset}'" >&2
+              exit 1
+            fi
+          done
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${assets[@]}" --clobber
+            gh release edit "${RELEASE_TAG}" --title "SceneGrid Studio ${RELEASE_TAG}" --notes-file release-notes.md
+          else
+            gh release create "${RELEASE_TAG}" "${assets[@]}" --title "SceneGrid Studio ${RELEASE_TAG}" --notes-file release-notes.md
+          fi

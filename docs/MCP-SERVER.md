@@ -6,6 +6,12 @@
 
 ## Building and Running
 
+### Prebuilt Release Archives (`0.1.0`)
+
+Every `0.1.0` GitHub Release archive ships `scenegrid-studio` and `studio-mcp` **side-by-side** in the same directory. Keep them together after extracting so SceneGrid Studio's **MCP Client Config** panel (`Ctrl+7`) automatically detects the sibling `studio-mcp` (`studio-mcp.exe` on Windows) binary path out of the box with no extra setup.
+
+### Building from Source
+
 Build only the `studio-mcp` binary (pure Rust; no Slint or GUI system libraries required):
 
 ```sh
@@ -94,7 +100,7 @@ On Windows, point `command` to `studio-mcp.exe` (e.g., `C:\\path\\to\\scenegrid-
 
 ## Tool Catalog (60 Tools)
 
-All tool names and schemas are defined deterministically in [`crates/studio-mcp/src/schema.rs`](../crates/studio-mcp/src/schema.rs) and dispatched through [`crates/studio-mcp/src/dispatcher.rs`](../crates/studio-mcp/src/dispatcher.rs).
+All tool names and schemas are defined deterministically in [`crates/studio-mcp/src/schema/mod.rs`](../crates/studio-mcp/src/schema/mod.rs) and dispatched through [`crates/studio-mcp/src/dispatcher/mod.rs`](../crates/studio-mcp/src/dispatcher/mod.rs).
 
 | Group | Count | Tools |
 | --- | ---: | --- |
