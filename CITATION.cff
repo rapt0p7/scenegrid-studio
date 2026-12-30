@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use SceneGrid Studio in your project or research, please cite it using the metadata below."
+type: software
+title: "SceneGrid Studio"
+authors:
+  - family-names: "Zabrodin"
+    given-names: "Igor"
+    alias: "rapt0p7"
+repository-code: "https://github.com/rapt0p7/scenegrid-studio"
+url: "https://github.com/rapt0p7/scenegrid-studio"
+license: MIT
+version: "0.1.0"
+date-released: "2026-12-30"
+abstract: "Native Rust and Slint desktop audio authoring workstation and stdio Model Context Protocol (MCP) server for SceneGrid Console, providing preflight validation, visual DAW editors, local WAV/SmartLoop auditioning, atomic Safe Rename, Undo/Redo, and deterministic runtime package exports."
+keywords:
+  - rust
+  - slint
+  - game-audio
+  - audio-authoring
+  - audio-middleware
+  - daw
+  - model-context-protocol
+  - scenegrid
