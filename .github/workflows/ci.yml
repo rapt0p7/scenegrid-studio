@@ -18,11 +18,12 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   fmt:
     name: Format
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.USE_SELF_HOSTED == 'true' && 'self-hosted' || 'ubuntu-latest' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -30,6 +31,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Rust toolchain
+        if: vars.USE_SELF_HOSTED != 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -39,14 +41,11 @@ jobs:
 
   check:
     name: Build & Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ vars.USE_SELF_HOSTED == 'true' && 'self-hosted' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os:
-          - ubuntu-latest
-          - macos-latest
-          - windows-latest
+        os: ${{ fromJSON(vars.USE_SELF_HOSTED == 'true' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -54,7 +53,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Linux system dependencies
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && vars.USE_SELF_HOSTED != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -65,27 +64,43 @@ jobs:
             libx11-xcb-dev
 
       - name: Install Rust toolchain
+        if: vars.USE_SELF_HOSTED != 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.os }}
 
       - name: Run Clippy
+        if: ${{ !(vars.USE_SELF_HOSTED == 'true' && matrix.os == 'windows-latest') }}
         env:
           CARGO_BUILD_WARNINGS: deny
         run: cargo clippy --workspace --all-targets --all-features --locked
 
       - name: Run tests
+        if: ${{ !(vars.USE_SELF_HOSTED == 'true' && matrix.os == 'windows-latest') }}
         run: cargo test --workspace --all-features --locked
 
       - name: Build workspace
+        if: ${{ !(vars.USE_SELF_HOSTED == 'true' && matrix.os == 'windows-latest') }}
         run: cargo build --workspace --locked
+
+      - name: Run Clippy (Windows cross-compile)
+        if: vars.USE_SELF_HOSTED == 'true' && matrix.os == 'windows-latest'
+        env:
+          CARGO_BUILD_WARNINGS: deny
+        run: cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --all-features --locked
+
+      - name: Build workspace (Windows cross-compile)
+        if: vars.USE_SELF_HOSTED == 'true' && matrix.os == 'windows-latest'
+        run: cargo xwin build --target x86_64-pc-windows-msvc --workspace --locked
 
   msrv:
     name: MSRV (1.100.1)
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.USE_SELF_HOSTED == 'true' && 'self-hosted' || 'ubuntu-latest' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -93,6 +108,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Linux system dependencies
+        if: vars.USE_SELF_HOSTED != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -103,10 +119,18 @@ jobs:
             libx11-xcb-dev
 
       - name: Install Rust 1.100.1 toolchain
+        if: vars.USE_SELF_HOSTED != 'true'
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
           components: rustfmt, clippy
+
+      - name: Select preinstalled Rust 1.100.1 toolchain
+        if: vars.USE_SELF_HOSTED == 'true'
+        shell: bash
+        run: |
+          echo "RUSTUP_TOOLCHAIN=1.100.1" >> "${GITHUB_ENV}"
+          RUSTUP_TOOLCHAIN=1.100.1 rustc --version
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -127,7 +151,7 @@ jobs:
 
   compat-verify:
     name: SceneGrid Compatibility (0.4.0 / 5792402d)
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.USE_SELF_HOSTED == 'true' && 'self-hosted' || 'ubuntu-latest' }}
     steps:
       - name: Checkout scenegrid-studio
         uses: actions/checkout@v7
@@ -154,6 +178,7 @@ jobs:
           fi
 
       - name: Setup Node.js
+        if: vars.USE_SELF_HOSTED != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -171,6 +196,7 @@ jobs:
           test -f packages/engine/dist/engine.es.js
 
       - name: Install Rust toolchain
+        if: vars.USE_SELF_HOSTED != 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Cargo artifacts
@@ -411,7 +437,7 @@ jobs:
 
   ci:
     name: CI
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.USE_SELF_HOSTED == 'true' && 'self-hosted' || 'ubuntu-latest' }}
     if: ${{ always() && !cancelled() }}
     needs:
       - fmt

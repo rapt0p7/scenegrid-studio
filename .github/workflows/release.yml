@@ -26,11 +26,12 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   prepare:
     name: Validate version & tag
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.USE_SELF_HOSTED == 'true' && 'self-hosted' || 'ubuntu-latest' }}
     outputs:
       cargo_version: ${{ steps.version.outputs.cargo_version }}
       release_tag: ${{ steps.version.outputs.release_tag }}
@@ -102,23 +103,11 @@ jobs:
     name: Build (${{ matrix.target }})
     needs:
       - prepare
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ vars.USE_SELF_HOSTED == 'true' && 'self-hosted' || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bin_ext: ".exe"
-            archive_ext: "zip"
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            bin_ext: ""
-            archive_ext: "tar.gz"
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            bin_ext: ""
-            archive_ext: "tar.gz"
+        include: ${{ fromJSON(vars.USE_SELF_HOSTED == 'true' && '[{"os":"windows-latest","target":"x86_64-pc-windows-msvc","bin_ext":".exe","archive_ext":"zip"},{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","bin_ext":"","archive_ext":"tar.gz"}]' || '[{"os":"windows-latest","target":"x86_64-pc-windows-msvc","bin_ext":".exe","archive_ext":"zip"},{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","bin_ext":"","archive_ext":"tar.gz"},{"os":"macos-latest","target":"aarch64-apple-darwin","bin_ext":"","archive_ext":"tar.gz"}]') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -126,7 +115,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Linux system dependencies
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && vars.USE_SELF_HOSTED != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -137,16 +126,24 @@ jobs:
             libx11-xcb-dev
 
       - name: Install Rust toolchain
+        if: vars.USE_SELF_HOSTED != 'true'
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
 
       - name: Build release binaries
+        if: ${{ !(vars.USE_SELF_HOSTED == 'true' && matrix.target == 'x86_64-pc-windows-msvc') }}
         run: cargo build --release --locked -p scenegrid-studio -p studio-mcp
 
+      - name: Build release binaries (Windows cross-compile)
+        if: vars.USE_SELF_HOSTED == 'true' && matrix.target == 'x86_64-pc-windows-msvc'
+        run: cargo xwin build --release --locked --target x86_64-pc-windows-msvc -p scenegrid-studio -p studio-mcp
+
       - name: Smoke-check studio-mcp release binary (Unix)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.target != 'x86_64-pc-windows-msvc'
         shell: bash
         env:
           CARGO_VERSION: ${{ needs.prepare.outputs.cargo_version }}
@@ -178,7 +175,7 @@ jobs:
           }
 
       - name: Stage and package archive (Unix)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && matrix.target != 'x86_64-pc-windows-msvc'
         shell: bash
         env:
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
@@ -255,6 +252,42 @@ jobs:
           [System.IO.File]::WriteAllText((Resolve-Path "dist").Path + "\$archiveName.sha256", "$hash  $archiveName`n", $utf8NoBom)
           Get-Content $shaPath
 
+      - name: Stage and package archive (Windows cross-compile on Linux)
+        if: vars.USE_SELF_HOSTED == 'true' && matrix.target == 'x86_64-pc-windows-msvc'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          TARGET: ${{ matrix.target }}
+          ARCHIVE_EXT: ${{ matrix.archive_ext }}
+        run: |
+          archive_stem="scenegrid-studio-${RELEASE_TAG}-${TARGET}"
+          archive_name="${archive_stem}.${ARCHIVE_EXT}"
+          stage_dir="staging/${archive_stem}"
+
+          rm -rf staging dist
+          mkdir -p "${stage_dir}/THIRD-PARTY-LICENSES" dist
+
+          cp "target/${TARGET}/release/scenegrid-studio.exe" "${stage_dir}/scenegrid-studio.exe"
+          cp "target/${TARGET}/release/studio-mcp.exe" "${stage_dir}/studio-mcp.exe"
+
+          cp README.md "${stage_dir}/README.md"
+          cp CHANGELOG.md "${stage_dir}/CHANGELOG.md"
+          cp crates/studio-desktop/ui/fonts/OFL.txt "${stage_dir}/THIRD-PARTY-LICENSES/Medeo-OFL.txt"
+
+          shopt -s nullglob
+          for license_file in LICENSE LICENSE-*; do
+            if [[ -f "${license_file}" ]]; then
+              cp "${license_file}" "${stage_dir}/"
+            fi
+          done
+          shopt -u nullglob
+
+          (cd staging && zip -9 -r "../dist/${archive_name}" "${archive_stem}")
+
+          digest="$(sha256sum "dist/${archive_name}" | awk '{print tolower($1)}')"
+          printf '%s  %s\n' "${digest}" "${archive_name}" > "dist/${archive_name}.sha256"
+          cat "dist/${archive_name}.sha256"
+
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
@@ -268,10 +301,17 @@ jobs:
       - prepare
       - build
     if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || !inputs.dry_run)
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.USE_SELF_HOSTED == 'true' && 'self-hosted' || 'ubuntu-latest' }}
     permissions:
       contents: write
     steps:
+      - name: Require GitHub-hosted runners for full release publishing
+        if: vars.USE_SELF_HOSTED == 'true'
+        shell: bash
+        run: |
+          echo "ERROR: Publishing a GitHub Release requires macOS and native Windows (with Win32 icon/metadata) builds. Set repository variable USE_SELF_HOSTED=false and rerun, or use workflow_dispatch with dry_run=true." >&2
+          exit 1
+
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
