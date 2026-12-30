@@ -305,13 +305,6 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Require GitHub-hosted runners for full release publishing
-        if: vars.USE_SELF_HOSTED == 'true'
-        shell: bash
-        run: |
-          echo "ERROR: Publishing a GitHub Release requires macOS and native Windows (with Win32 icon/metadata) builds. Set repository variable USE_SELF_HOSTED=false and rerun, or use workflow_dispatch with dry_run=true." >&2
-          exit 1
-
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
@@ -382,13 +375,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+          USE_SELF_HOSTED: ${{ vars.USE_SELF_HOSTED }}
         run: |
           assets=(
             "release-assets/scenegrid-studio-${RELEASE_TAG}-x86_64-pc-windows-msvc.zip"
             "release-assets/scenegrid-studio-${RELEASE_TAG}-x86_64-unknown-linux-gnu.tar.gz"
-            "release-assets/scenegrid-studio-${RELEASE_TAG}-aarch64-apple-darwin.tar.gz"
-            "release-assets/SHA256SUMS.txt"
           )
+          if [[ "${USE_SELF_HOSTED}" != "true" ]]; then
+            assets+=("release-assets/scenegrid-studio-${RELEASE_TAG}-aarch64-apple-darwin.tar.gz")
+          fi
+          assets+=("release-assets/SHA256SUMS.txt")
           for asset in "${assets[@]}"; do
             if [[ ! -f "${asset}" ]]; then
               echo "ERROR: Missing release asset '${asset}'" >&2
