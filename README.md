@@ -108,7 +108,7 @@ On macOS, `Cmd` works interchangeably with `Ctrl`.
 ```text
 scenegrid-studio/
 ├── .cargo/config.toml                    # Windows MSVC stack flag for Slint debug builds
-├── .github/workflows/                    # CI, mutation testing, and 3-platform release workflows
+├── .github/workflows/                    # CI and 3-platform release workflows (mutation testing disabled)
 ├── Cargo.toml                            # Workspace manifest (v0.1.0, edition 2024, MSRV 1.100.1)
 ├── CHANGELOG.md                          # Release history (Keep a Changelog)
 ├── LICENSE                               # MIT License

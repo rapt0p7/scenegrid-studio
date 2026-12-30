@@ -1,3 +1,6 @@
+# Disabled: full scheduled mutation runs (3h+) exhausted GitHub Actions minutes.
+# GitHub Actions ignores this `.yml.disabled` file. To run targeted mutation tests
+# locally instead, see `.cargo/mutants.toml` (e.g. `cargo mutants -p studio-core -f <file>`).
 name: Mutation Testing
 
 on:
@@ -8,15 +11,6 @@ on:
         required: false
         default: ""
         type: string
-  schedule:
-    - cron: "0 4 * * 0"
-  pull_request:
-    branches:
-      - main
-    paths:
-      - "crates/studio-core/**"
-      - "crates/studio-mcp/**"
-      - ".cargo/mutants.toml"
 
 permissions:
   contents: read
@@ -31,6 +25,7 @@ env:
 jobs:
   mutants:
     name: Mutants (studio-core & studio-mcp)
+    if: false
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
